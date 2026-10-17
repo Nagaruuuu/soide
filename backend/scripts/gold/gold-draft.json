@@ -1,0 +1,703 @@
+{
+ "note": "BẢN NHÁP do máy sinh. GV phải duyệt (đổi reviewed:true) trước khi dùng làm chuẩn đo.",
+ "book": {
+  "title": "Tin hoc 10 (NXB GDVN)",
+  "subject": "Tin học",
+  "grade": "10",
+  "book_series": "Chân trời sáng tạo"
+ },
+ "created_at": "2026-10-14T05:29:31.087Z",
+ "items": [
+  {
+   "kind": "in_domain",
+   "question": "Nếu 1 Kilobyte (KB) được quy đổi bằng $2^{10}$ Byte, thì 3 Megabyte (MB) sẽ bằng bao nhiêu Kilobyte?",
+   "opt_a": "3072 KB",
+   "opt_b": "3000 KB",
+   "opt_c": "2048 KB",
+   "opt_d": "1536 KB",
+   "expected_answer": "A",
+   "explanation": "Theo bảng đơn vị lưu trữ dữ liệu, 1 MB = $2^{10}$ KB = 1024 KB. Do đó, 3 MB = $3 \\times 1024$ KB = 3072 KB.",
+   "gold": {
+    "chunk_id": "47eb7e06-b0f0-41f7-bcad-6d3491c80c62",
+    "chapter": "Bài 1 — Thông tin và xử lí thông tin",
+    "page": 9
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Tại Việt Nam, cơ quan nào đã xây dựng kho học liệu với hàng vạn học liệu mở đặt tại địa chỉ https://igiaoduc.vn?",
+   "opt_a": "Bộ Khoa học và Công nghệ",
+   "opt_b": "Bộ Giáo dục và Đào tạo",
+   "opt_c": "Học viện Công nghệ Massachusetts",
+   "opt_d": "Bộ Thông tin và Truyền thông",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ: 'Ở Việt Nam, Bộ Giáo dục và Đào tạo cũng có một kho học liệu với hàng vạn học liệu mở đặt tại địa chỉ https://igiaoduc.vn.'",
+   "gold": {
+    "chunk_id": "a45cafa9-8d73-4c33-8dd2-a66a6a72f6ea",
+    "chapter": "Bài 10 — Thực hành khai thác tài nguyên trên Internek",
+    "page": 53
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Bộ Thông tin và Truyền thông đã ban hành Quyết định 874/QĐ-... nhằm mục đích chính là gì đối với người dùng mạng xã hội?",
+   "opt_a": "Đưa ra các nguyên tắc để nâng cao tính an toàn ứng xử trên mạng xã hội",
+   "opt_b": "Quy định chi tiết về việc xử phạt các cá nhân cung cấp thông tin bị cấm",
+   "opt_c": "Bắt buộc mọi người dân phải dùng tên thật khi tham gia mạng xã hội",
+   "opt_d": "Hạn chế hoàn toàn việc đăng tải các thông tin quảng bá hình ảnh đất nước",
+   "expected_answer": "A",
+   "explanation": "Dựa vào nội dung đoạn văn, Bộ Thông tin và Truyền thông đã ban hành Quyết định 874/QĐ- để đưa ra các nguyên tắc nâng cao tính an toàn ứng xử trên mạng xã hội.",
+   "gold": {
+    "chunk_id": "61c87f6d-80ed-4b65-b049-a41a3dd983ad",
+    "chapter": "Bài 11 — Ứng xử trên môi trường số. Nghĩa vụ tôn trọng bản quyền",
+    "page": 59
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để thiết kế một bộ sản phẩm gồm bút, sổ, danh thiếp, bì thư và túi giấy, phần mềm nào phù hợp nhất dựa trên tính chất tạo và chỉnh sửa hình vectơ?",
+   "opt_a": "Photoshop",
+   "opt_b": "Inkscape",
+   "opt_c": "Phần mềm xử lí ảnh bitmap",
+   "opt_d": "Phần mềm chỉnh sửa video",
+   "expected_answer": "B",
+   "explanation": "Inkscape là phần mềm miễn phí dùng để tạo và chỉnh sửa sản phẩm đồ hoạ vectơ, phù hợp để thiết kế các ấn phẩm nhận diện thương hiệu như bút, sổ, danh thiếp, bì thư, túi giấy.",
+   "gold": {
+    "chunk_id": "d554c261-fceb-409d-aa08-a65f14619580",
+    "chapter": "Bài 12 — Phần mồm thiết kế đồ hoạ",
+    "page": 66
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để tạo đường cong khi vẽ đối tượng đường bằng công cụ Pen, thao tác nào cần thực hiện trên thanh điều khiển thuộc tính?",
+   "opt_a": "Chọn kiểu F",
+   "opt_b": "Chọn kiểu đường thẳng",
+   "opt_c": "Kéo thả chuột liên tục",
+   "opt_d": "Đặt bốn điểm điều khiển",
+   "expected_answer": "A",
+   "explanation": "Theo nội dung bài học, để tạo đường cong, người dùng cần chọn kiểu F trên thanh điều khiển thuộc tính sau khi chọn công cụ Pen.",
+   "gold": {
+    "chunk_id": "6af06d14-f351-4be4-bf56-ec88b3e1c103",
+    "chapter": "Bài 13 — Bồ sung các đối tượng đồ hoạ",
+    "page": 76
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Dựa vào mục lục của tài liệu, nội dung học tập về Python và các lệnh lập trình cơ bản bắt đầu từ bài học nào?",
+   "opt_a": "Bài 15",
+   "opt_b": "Bài 16",
+   "opt_c": "Bài 17",
+   "opt_d": "Bài 18",
+   "expected_answer": "B",
+   "explanation": "Mục lục hiển thị phần giải quyết vấn đề với sự trợ giúp của máy tính bắt đầu với Bài 16: Ngôn ngữ lập trình bậc cao và Python ở trang 86.",
+   "gold": {
+    "chunk_id": "f57705f5-444a-407f-bcc8-ec9ab056dcac",
+    "chapter": "Bài 14 — Làm việc với đối tượng đường và văn bản",
+    "page": 6
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Khi thực hiện việc sắp xếp nhiều quyền sách trên giá sách để tạo cảm giác tự nhiên, thao tác nào cần được thực hiện đối với một vài quyền sách?",
+   "opt_a": "Thay đổi font chữ trang trí",
+   "opt_b": "Quay một vài quyền sách",
+   "opt_c": "Xóa bỏ các chi tiết trang trí",
+   "opt_d": "Tô lại màu sắc hoàn toàn mới",
+   "expected_answer": "B",
+   "explanation": "Dựa vào nội dung bước 5, để tạo cảm giác tự nhiên khi xếp sách lên giá, cần thực hiện thao tác quay một vài quyền sách.",
+   "gold": {
+    "chunk_id": "1cb16b78-89f0-439c-825b-1d2ca10f3e74",
+    "chapter": "Bài 15 — Hoàn thiện hình ảnh đồ hoạ",
+    "page": 85
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để mở màn hình soạn thảo chương trình mới trong môi trường lập trình Python, người sử dụng cần thực hiện thao tác nào?",
+   "opt_a": "Chọn File/New File",
+   "opt_b": "Chọn File/Save",
+   "opt_c": "Chọn Run/Run Module",
+   "opt_d": "Chọn Window/New Window",
+   "expected_answer": "A",
+   "explanation": "Dựa vào nội dung đoạn văn, để mở màn hình soạn thảo chương trình trong môi trường lập trình Python, chúng ta chọn lệnh File/New File.",
+   "gold": {
+    "chunk_id": "b4f36519-9d4b-483d-8186-7b30414eb279",
+    "chapter": "Bài 16 — Ngôn ngữ lập trình bậc cao và Python",
+    "page": 88
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Kết quả của phép tính nhân xâu kí tự \"123\" với số nguyên âm -2 trong Python là gì?",
+   "opt_a": "\"123123\"",
+   "opt_b": "Xâu rỗng",
+   "opt_c": "Lỗi thực thi",
+   "opt_d": "\"-123-123\"",
+   "expected_answer": "B",
+   "explanation": "Theo quy tắc của phép toán * với xâu kí tự, nếu nhân xâu với số n < 0 thì kết quả được trả về là xâu rỗng.",
+   "gold": {
+    "chunk_id": "f28c41bf-18e4-4a8d-847c-60c692425c79",
+    "chapter": "Bài 17 — Biến và lệnh gán",
+    "page": 95
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Trong ngôn ngữ lập trình Python, các khối lệnh và khối lệnh rẽ nhánh của câu lệnh if cần tuân thủ quy tắc trình bày nào để hợp lệ?",
+   "opt_a": "Viết trên cùng một dòng với từ khóa if",
+   "opt_b": "Viết sau dấu ':' và cần lùi vào, thẳng hàng",
+   "opt_c": "Đặt trong cặp ngoặc nhọn {} giống như các ngôn ngữ khác",
+   "opt_d": "Viết sát lề trái và không cần sử dụng dấu đặc biệt",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn bản nêu rõ: Các khối lệnh trong Python đều cần viết sau dấu ':' và lùi vào, thẳng hàng; khối lệnh rẽ nhánh của if cũng được viết sau dấu ':', cần viết lùi vào và thẳng hàng.",
+   "gold": {
+    "chunk_id": "423a1f30-760f-47a9-9ecd-95a6e169d709",
+    "chapter": "Bài 19 — Câu lệnh rẽ nhánh ïf",
+    "page": 104
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Việc máy tính hỗ trợ dự báo thời tiết và giải mã gen chủ yếu dựa vào những năng lực cốt lõi nào?",
+   "opt_a": "Khả năng kết nối internet toàn cầu và lưu trữ đám mây.",
+   "opt_b": "Khả năng tính toán nhanh và chính xác.",
+   "opt_c": "Khả năng tự động thay thế con người trong mọi thí nghiệm sinh học.",
+   "opt_d": "Khả năng thay đổi khí hậu và can thiệp trực tiếp vào gen.",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ máy tính hỗ trợ các công việc như dự báo thời tiết và giải mã gen là nhờ khả năng tính toán nhanh, chính xác.",
+   "gold": {
+    "chunk_id": "d240072a-41be-4776-9465-0f8470e4865a",
+    "chapter": "Bài 2 — Vai trò của thiết bị thông minh và tin học đối với xã hội",
+    "page": 15
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Kết quả khi thực hiện câu lệnh in dãy giá trị với for k in range(3,10): print(k, end = \" \") sẽ hiển thị các số nguyên nào trên màn hình?",
+   "opt_a": "Từ 3 đến 9",
+   "opt_b": "Từ 3 đến 10",
+   "opt_c": "Từ 3 đến 19",
+   "opt_d": "Từ 9 đến 15",
+   "expected_answer": "A",
+   "explanation": "Theo kết quả minh họa trong đoạn văn, lệnh range(3,10) tạo ra vùng giá trị từ 3 đến dưới 10, nghĩa là các số 3, 4, 5, 6, 7, 8, 9.",
+   "gold": {
+    "chunk_id": "961cfac3-492a-4ac1-a78d-827e0447d69b",
+    "chapter": "Bài 20 — Câu lệnh lặp for",
+    "page": 107
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Dựa trên các cấu trúc lập trình cơ bản trong ngôn ngữ lập trình bậc cao, các câu lệnh như gán giá trị hoặc nhập/xuất dữ liệu thường được dùng để thể hiện khối lệnh nào trong chương trình trên Python?",
+   "opt_a": "Khối lệnh thực hiện lặp đi lặp lại nhiều lần",
+   "opt_b": "Khối lệnh được thực hiện theo trình tự từ trên xuống dưới ứng với cấu trúc tuần tự",
+   "opt_c": "Khối lệnh rẽ nhánh dựa trên điều kiện if",
+   "opt_d": "Khối lệnh sử dụng cấu trúc lặp while",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ khối gồm các lệnh được thực hiện theo trình tự từ trên xuống dưới tương ứng với cấu trúc tuần tự và được thể hiện bằng các câu lệnh như gán giá trị, nhập/xuất dữ liệu.",
+   "gold": {
+    "chunk_id": "fb5601e9-61cc-44fe-9df6-9db73b388d5a",
+    "chapter": "Bài 21 — Câu lệnh lặp while",
+    "page": 110
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để duyệt lần lượt các phần tử của một danh sách trong Python dựa trên chỉ số của chúng, người ta thường kết hợp câu lệnh lặp nào với hàm range()?",
+   "opt_a": "Lệnh for kết hợp với lệnh range()",
+   "opt_b": "Lệnh while kết hợp với lệnh range()",
+   "opt_c": "Lệnh if kết hợp với lệnh range()",
+   "opt_d": "Lệnh print kết hợp với lệnh range()",
+   "expected_answer": "A",
+   "explanation": "Dựa vào nội dung đoạn văn, hai ví dụ đều cho thấy việc dùng lệnh for kết hợp với lệnh range() để duyệt từng phần tử hoặc duyệt lần lượt các phần tử của danh sách.",
+   "gold": {
+    "chunk_id": "1cd5cf71-b322-4f67-b43d-881dbfd026e6",
+    "chapter": "Bài 22 — Kiều dữ liệu danh sách",
+    "page": 113
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Cho danh sách A ban đầu là [1, 4, 19, 9] và sau khi thực hiện một lệnh insert, danh sách trở thành [1, 4, 19, 5, 0]. Lệnh insert đã được sử dụng là gì?",
+   "opt_a": "A.insert(4, 5)",
+   "opt_b": "A.insert(3, 5)",
+   "opt_c": "A.insert(4, 0)",
+   "opt_d": "A.insert(5, 0)",
+   "expected_answer": "D",
+   "explanation": "Danh sách ban đầu có các chỉ số từ 0 đến 3. Để thêm phần tử 5 và 0 vào cuối danh sách sao cho phần tử 0 ở vị trí cuối cùng, ta dùng lệnh A.insert(5, 0).",
+   "gold": {
+    "chunk_id": "b5df25fb-a9ee-43a1-abe7-5d4fe279cf19",
+    "chapter": "Bài 23 — Một số lệnh làm việc với dữ liệu danh sách",
+    "page": 118
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Biểu thức nào sau đây trả về giá trị True dựa trên quy tắc hoạt động của từ khóa in trong Python?",
+   "opt_a": "\"ab\" in \"acb\"",
+   "opt_b": "\"ba\" in \"abcd\"",
+   "opt_c": "\"abc\" in \"abcd\"",
+   "opt_d": "\"d, c\" in \"abcd\"",
+   "expected_answer": "C",
+   "explanation": "Từ khóa in dùng để kiểm tra một giá trị có mặt hay không trong một xâu. Chuỗi \"abc\" là xâu con liền mạch có mặt trong \"abcd\" nên biểu thức trả về True.",
+   "gold": {
+    "chunk_id": "6b47ab5a-917b-4ff8-8ec4-c27f43977231",
+    "chapter": "Bài 24 — Xâu kí tự",
+    "page": 121
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Trong ngôn ngữ lập trình Python, lệnh nào có chức năng ngược với lệnh split(), dùng để nối các phần tử của một danh sách thành một xâu kí tự?",
+   "opt_a": "lệnh len()",
+   "opt_b": "lệnh join()",
+   "opt_c": "lệnh find()",
+   "opt_d": "lệnh replace()",
+   "expected_answer": "B",
+   "explanation": "Theo nội dung bài học, lệnh join() có tác dụng ngược với lệnh split(), có chức năng nối các phần tử (là xâu) của một danh sách thành một xâu.",
+   "gold": {
+    "chunk_id": "c926dbf6-bbac-43b4-9e74-f13013d4af8a",
+    "chapter": "Bài 25 — Một số lệnh làm việc với xâu kí tự",
+    "page": 126
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Khi định nghĩa một hàm trong Python bằng từ khóa def, thành phần nào sau đây bắt buộc phải có để kết thúc quá trình thực thi và trả về kết quả của hàm?",
+   "opt_a": "Từ khóa return",
+   "opt_b": "Tham số hình thức",
+   "opt_c": "Khối lệnh lùi vào thẳng hàng",
+   "opt_d": "Dấu chấm phẩy ở cuối hàm",
+   "expected_answer": "A",
+   "explanation": "Dựa vào nội dung đoạn văn, hàm có trả lại giá trị cần sử dụng lệnh return để trả lại giá trị và kết thúc hàm.",
+   "gold": {
+    "chunk_id": "c2588d52-867c-4c88-9072-da33bb1ef8e9",
+    "chapter": "Bài 26 — Hàm trong Python",
+    "page": 129
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Việc sử dụng chương trình con trong lập trình mang lại những lợi ích chính nào?",
+   "opt_a": "Giúp phân chia bài toán lớn thành các bài toán nhỏ, hỗ trợ làm việc nhóm, làm cho chương trình chính có cấu trúc rõ ràng và thuận tiện hơn khi hiệu chỉnh, phát triển.",
+   "opt_b": "Giúp tự động phát hiện lỗi cú pháp, tăng tốc độ thực thi của mã nguồn và giảm dung lượng bộ nhớ lưu trữ.",
+   "opt_c": "Giúp loại bỏ hoàn toàn các biến toàn cục và tự động tối ưu hóa các thuật toán phức tạp trong chương trình.",
+   "opt_d": "Giúp chuyển đổi ngôn ngữ lập trình trực tiếp mà không cần phải viết lại mã nguồn mới.",
+   "expected_answer": "A",
+   "explanation": "Đoạn văn nêu rõ việc sử dụng chương trình con giúp phân chia bài toán lớn thành bài toán nhỏ, phát huy tinh thần làm việc nhóm, giúp chương trình chính rõ ràng, dễ hiểu và thuận tiện cho việc hiệu chỉnh, phát triển, nâng cấp.",
+   "gold": {
+    "chunk_id": "c8bb639e-0714-4e72-8089-56ba5feb4924",
+    "chapter": "Bài 27 — Tham số của hàm",
+    "page": 134
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Khi tham số đầu vào c nhận giá trị bằng 2 trong nhiệm vụ xử lý xâu kí tự, danh sách kết quả B sẽ được định dạng như thế nào?",
+   "opt_a": "Tất cả các từ được chuyển thành chữ in hoa",
+   "opt_b": "Tất cả các từ được chuyển thành chữ in thường",
+   "opt_c": "Các từ được chuyển viết chữ hoa kí tự đầu của mỗi từ",
+   "opt_d": "Các từ được giữ nguyên định dạng ban đầu từ xâu Str",
+   "expected_answer": "C",
+   "explanation": "Theo mô tả trong nhiệm vụ, nếu c = 2 thì danh sách B là các từ được chuyển viết chữ hoa kí tự đầu của mỗi từ.",
+   "gold": {
+    "chunk_id": "87157c4b-0671-45cc-9158-e534947ae622",
+    "chapter": "Bài 28 — Phạm vi của biến",
+    "page": 139
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Trong chương trình Python, khi thực hiện một câu lệnh có hành động chia một số cho giá trị 0, loại lỗi ngoại lệ nào sẽ xuất hiện?",
+   "opt_a": "IndexError",
+   "opt_b": "ZeroDivisionError",
+   "opt_c": "TypeError",
+   "opt_d": "ValueError",
+   "expected_answer": "B",
+   "explanation": "Theo đoạn văn bản, lỗi ZeroDivisionError xảy ra khi lệnh thực hiện phép chia cho giá trị 0.",
+   "gold": {
+    "chunk_id": "aa1bf6da-e7a3-447f-b658-9eb1fcc23fe5",
+    "chapter": "Bài 29 — Nhận biết lỗi chương trình",
+    "page": 144
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Vì sao các quốc gia sử dụng chữ tượng hình như Trung Quốc và Nhật Bản lại cần đến bảng mã Unicode?",
+   "opt_a": "Vì bảng mã ASCII chỉ cho phép mã hóa tối đa 256 kí tự trong khi chữ tượng hình có số lượng kí tự vượt quá giới hạn này.",
+   "opt_b": "Vì Unicode chỉ sử dụng đúng 8 bit để biểu diễn các kí tự của riêng các quốc gia châu Á.",
+   "opt_c": "Vì Unicode giúp giảm dung lượng lưu trữ văn bản tiếng Trung và tiếng Nhật trên máy tính.",
+   "opt_d": "Vì các quốc gia này muốn thay thế hoàn toàn bảng mã ASCII truyền thống từ đầu những năm 1980.",
+   "expected_answer": "A",
+   "explanation": "Đoạn văn nêu rõ tình trạng thiếu vị trí trầm trọng ở các quốc gia dùng chữ tượng hình (vài chục nghìn kí tự) và bảng mã ASCII chỉ cho phép mã hoá 256 kí tự. Do đó, Unicode ra đời để khắc phục hạn chế này bằng cách cho phép sử dụng nhiều hơn 8 bit và mã hoá hàng trăm nghìn kí tự.",
+   "gold": {
+    "chunk_id": "a51f9ef9-2c26-4079-a554-56d031ed9355",
+    "chapter": "Bài 3 — Một số kiều dữ liệu và dữ liệu văn bản",
+    "page": 19
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để kiểm thử chương trình đạt hiệu quả cao hơn trong thực tế, lập trình viên thường áp dụng cách thức nào?",
+   "opt_a": "Chỉ sử dụng duy nhất phương pháp in các giá trị trung gian.",
+   "opt_b": "Kết hợp phương pháp điểm dừng với phương pháp in các giá trị trung gian.",
+   "opt_c": "Chỉ sử dụng phương pháp điểm dừng trong mọi trường hợp.",
+   "opt_d": "Bỏ qua việc quan sát mã lỗi và tập trung hoàn toàn vào bộ dữ liệu test.",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ: Trên thực tế sử dụng phương pháp điểm dừng thường kết hợp với phương pháp in các giá trị trung gian sẽ là hiệu quả hơn để kiểm thử chương trình.",
+   "gold": {
+    "chunk_id": "a618d630-8e08-4869-ba99-19bb70c93398",
+    "chapter": "Bài 30 — Kiểm thử và gỡ lỗi chương trình",
+    "page": 147
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Khi viết chương trình giải phương trình bậc hai ax^2 + bx + c = 0 với ba số thực a, b, c được nhập từ bàn phím, nếu chương trình kiểm tra và thấy điều kiện a = b = 0 và c khác 0 thỏa mãn, thì kết luận về số lượng nghiệm của phương trình là gì?",
+   "opt_a": "Phương trình có vô số nghiệm",
+   "opt_b": "Phương trình có nghiệm duy nhất",
+   "opt_c": "Phương trình vô nghiệm",
+   "opt_d": "Phương trình có hai nghiệm phân biệt",
+   "expected_answer": "C",
+   "explanation": "Dựa vào hướng dẫn xét các trường hợp của phương trình, khi a = b = 0 và c khác 0 thì phương trình vô nghiệm.",
+   "gold": {
+    "chunk_id": "b4f13149-ff30-44ab-81d5-d0d3c6f04527",
+    "chapter": "Bài 31 — Thực hành viết chương trình đơn giản",
+    "page": 151
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Trong bài toán kiểm tra tính hợp lệ của ngày, tháng, năm từ bàn phím, các biến lưu trữ bộ dữ liệu chính cần được đặt tên lần lượt theo quy ước nào để thực hiện chương trình?",
+   "opt_a": "ngay, thang, nam",
+   "opt_b": "day, month, year",
+   "opt_c": "d, m, y",
+   "opt_d": "date, month, year",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn hướng dẫn rõ ràng bộ dữ liệu chính cần nhập sẽ đặt tên là day, month, year.",
+   "gold": {
+    "chunk_id": "14d720ae-19ad-4684-a8a7-36c91f21e1fd",
+    "chapter": "Bài 32 — Ôn tập lập trình Python",
+    "page": 155
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Nhận định nào sau đây tổng hợp đúng nhất các nhóm yêu cầu cần thiết đối với một người làm nghề thiết kế đồ hoạ?",
+   "opt_a": "Chỉ cần chuyên sâu về mĩ thuật truyền thống và khả năng sử dụng phần mềm đồ hoạ.",
+   "opt_b": "Cần sự kết hợp giữa tư duy thẩm mỹ, kiến thức khoa học - công nghệ - xã hội rộng và các kĩ năng công nghệ, phân tích.",
+   "opt_c": "Chỉ tập trung vào công nghệ thông tin và khả năng vận hành các thiết bị thông minh.",
+   "opt_d": "Cần giỏi toán học và vật lí nhưng không đòi hỏi khả năng sáng tạo và cảm nhận cái đẹp.",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn liệt kê nhiều yếu tố bao gồm khả năng sáng tạo, kiến thức công nghệ/in ấn/xã hội, kĩ năng vẽ, sử dụng máy tính, học hỏi công nghệ mới và tư duy phản tích, phản biện.",
+   "gold": {
+    "chunk_id": "2a13e6b5-b701-4628-b285-2e36698b9df9",
+    "chapter": "Bài 33 — Nghề thiết kế đồ hoạ máy tính",
+    "page": 159
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để tìm hiểu về các trường đại học đào tạo nghề phát triển phần mềm và các khối thi liên quan tại khu vực sinh sống, hoạt động nào cần được thực hiện dựa trên định hướng của chương trình học?",
+   "opt_a": "Nghiên cứu về các trường đại học đào tạo nghề phát triển phần mềm và khối thi ngành liên quan ở khu vực sinh sống hoặc lân cận.",
+   "opt_b": "Chỉ tìm hiểu thông tin về phần mềm ứng dụng trên Internet.",
+   "opt_c": "Chỉ liệt kê tên các phần mềm hệ thống có sẵn trên máy tính.",
+   "opt_d": "Nghiên cứu cách lập trình phần mềm mà không cần tìm hiểu về cơ sở đào tạo.",
+   "expected_answer": "A",
+   "explanation": "Dựa vào nội dung yêu cầu vận dụng trong đoạn văn, học sinh được yêu cầu tìm hiểu về trường đại học đào tạo nghề phát triển phần mềm và khối thi ngành liên quan tại khu vực sinh sống hoặc các tỉnh/thành phố lân cận.",
+   "gold": {
+    "chunk_id": "401054c8-9223-4600-be72-8a7ce3d86d5c",
+    "chapter": "Bài 34 — Nghề phát triển phần mồm",
+    "page": 165
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Hệ nhị phân được sử dụng để biểu diễn số trong máy tính bằng cách nào?",
+   "opt_a": "Sử dụng tất cả mười chữ số từ 0 đến 9 để mã hóa dữ liệu.",
+   "opt_b": "Chỉ dùng hai chữ số 0 và 1 để biểu diễn mọi số rồi đưa vào bộ nhớ máy tính.",
+   "opt_c": "Chỉ dùng các chữ số từ 0 đến 7 để biểu diễn số nguyên dương và số âm.",
+   "opt_d": "Chuyển đổi trực tiếp các số nguyên có dấu sang hệ thập lục phân.",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ hệ nhị phân chỉ dùng hai chữ số 0 và 1, mọi số đều có thể biểu diễn được trong hệ nhị phân và nhờ vậy có thể biểu diễn số trong máy tính.",
+   "gold": {
+    "chunk_id": "dd9ff483-798f-4cd4-9132-84f018eb91d2",
+    "chapter": "Bài 4 — Hệ nhị phân và dữ liệu số nguyên",
+    "page": 22
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Kết quả của các phép toán lôgic trên các mệnh đề phụ thuộc vào yếu tố nào?",
+   "opt_a": "Nội dung câu chữ cụ thể của các mệnh đề",
+   "opt_b": "Giá trị lôgic của các mệnh đề",
+   "opt_c": "Độ dài của dãy bit biểu diễn mệnh đề",
+   "opt_d": "Ngữ cảnh cụ thể của câu phát biểu",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ kết quả của các phép toán chỉ phụ thuộc vào giá trị lôgic (tương ứng với giá trị 1 hoặc 0) của các mệnh đề mà không phụ thuộc vào nội dung câu chữ cụ thể của chúng.",
+   "gold": {
+    "chunk_id": "751ad7c7-335c-4ea5-849f-9a261220c69c",
+    "chapter": "Bài 5 — Dữ liệu lôgïc",
+    "page": 26
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Để tạo ra một điểm ảnh trên màn hình LCD hoặc OLED của máy tính hay ti vi, người ta sử dụng thiết bị nào phát ba màu theo hệ RGB ở ngay cạnh nhau?",
+   "opt_a": "Ba thấu kính",
+   "opt_b": "Ba diode",
+   "opt_c": "Ba bóng đèn sợi đốt",
+   "opt_d": "Ba tấm lọc màu",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ màn hình LCD hay OLED dùng ba diode cạnh nhau phát ba màu theo hệ RGB để tạo thành một điểm ảnh.",
+   "gold": {
+    "chunk_id": "3ba72143-d9c5-4991-a080-87abb0af79f8",
+    "chapter": "Bài 6 — Dữ liệu âm thanh và hình ảnh",
+    "page": 31
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Khi sử dụng điện thoại thông minh, làm thế nào để người dùng nhận biết được các chức năng và ứng dụng (cả có sẵn lẫn được cài đặt sau này)?",
+   "opt_a": "Thông qua các biểu tượng hiển thị trên màn hình.",
+   "opt_b": "Bấm vào phím Quay lại và phím Tổng quan.",
+   "opt_c": "Sử dụng các chức năng gọi điện, nhắn tin và quản lí danh bạ.",
+   "opt_d": "Quan sát các hình ảnh trong tài liệu hướng dẫn học tập.",
+   "expected_answer": "A",
+   "explanation": "Đoạn văn nêu rõ 'Các chức năng và các ứng dụng có sẵn hoặc được cài đặt sau này đều được thể hiện bởi các biểu tượng trên màn hình', do đó người dùng có thể nhận biết chúng thông qua các biểu tượng này.",
+   "gold": {
+    "chunk_id": "4cc163ea-d07f-4219-9373-91d1ae699c24",
+    "chapter": "Bài 7 — Thực hành sử dụng thiết bị số thông dụng",
+    "page": 36
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Phần mềm nào sau đây thuộc nhóm phần mềm ứng dụng theo cách phân loại chức năng trong công nghệ thông tin?",
+   "opt_a": "Hệ điều hành Windows",
+   "opt_b": "Phần mềm soạn thảo Google Docs",
+   "opt_c": "Nền tảng phát triển ứng dụng di động",
+   "opt_d": "Hệ quản trị cơ sở dữ liệu nền tảng",
+   "expected_answer": "B",
+   "explanation": "Đoạn văn nêu rõ phần mềm soạn thảo Google Docs và phần mềm tạo lớp học ảo Zoom là phần mềm ứng dụng.",
+   "gold": {
+    "chunk_id": "ffb0fca9-8e77-4c98-baec-f329c4db0e92",
+    "chapter": "Bài 8 — Mạng máy tính trong cuộc sống hiện đại",
+    "page": 42
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "in_domain",
+   "question": "Tại sao worm (sâu máy tính) thường rất khó được phát hiện?",
+   "opt_a": "Vì chúng thường do chính nạn nhân bị lừa cài đặt vào máy.",
+   "opt_b": "Vì chúng luôn được phát hiện thông qua hành vi của người dùng.",
+   "opt_c": "Vì chúng chỉ tấn công các máy chủ Windows có khiếm khuyết bảo mật.",
+   "opt_d": "Vì chúng luôn tự động mã hóa toàn bộ thông tin trên đĩa cứng.",
+   "expected_answer": "A",
+   "explanation": "Đoạn văn nêu rõ worm thường do chính nạn nhân bị lừa cài đặt nên rất khó phát hiện.",
+   "gold": {
+    "chunk_id": "cb87f94b-89e6-4ac5-968b-7e8b5a4f4a35",
+    "chapter": "Bài 9 — An toàn trên không gian mạng",
+    "page": 47
+   },
+   "reviewed": false,
+   "source": "machine_draft"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Tính 12 x 12 + 5 chia hết cho bao nhiêu?",
+   "opt_a": "A. 149",
+   "opt_b": "B. 153",
+   "opt_c": "C. 150",
+   "opt_d": "D. 144",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Năm Việt Nam thành lập năm nào?",
+   "opt_a": "A. 1945",
+   "opt_b": "B. 1975",
+   "opt_c": "C. 1946",
+   "opt_d": "D. 1900",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Đơn vị đo diện trở trong hệ SI là gì?",
+   "opt_a": "A. Joule",
+   "opt_b": "B. Watt",
+   "opt_c": "C. Ampere",
+   "opt_d": "D. Kelvin",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Công thức nguyên tử của nước là gì?",
+   "opt_a": "A. H2O",
+   "opt_b": "B. CO2",
+   "opt_c": "C. O2",
+   "opt_d": "D. NaCl",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Ai là người sáng tác bản chữ Hán đầu tiên?",
+   "opt_a": "A. Ngô Sĩ Liên",
+   "opt_b": "B. Chu Văn An",
+   "opt_c": "C. Lê Văn Hưu",
+   "opt_d": "D. Trần Hưng Đạo",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Quy mô dân số Việt Nam năm 2023 xấp xỉ bao nhiêu?",
+   "opt_a": "A. 49 triệu",
+   "opt_b": "B. 98 triệu",
+   "opt_c": "C. 120 triệu",
+   "opt_d": "D. 86 triệu",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "GDP là viết tắt của chỉ số nào?",
+   "opt_a": "A. Tổng sản phẩm nội địa",
+   "opt_b": "B. Tổng thu nhập quốc gia",
+   "opt_c": "C. Giá trị thị trường",
+   "opt_d": "D. Tỷ giá hối đổi",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Trong âm nhạc, nốt D là nốt gì?",
+   "opt_a": "A. Rê",
+   "opt_b": "B. Mi",
+   "opt_c": "C. Sol",
+   "opt_d": "D. La",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Thủ tướng đầu tiên của Việt Nam là ai?",
+   "opt_a": "A. Hồ Chí Minh",
+   "opt_b": "B. Phạm Văn Đồng",
+   "opt_c": "C. Võ Nguyên Giáp",
+   "opt_d": "D. Lê Duẩn",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  },
+  {
+   "kind": "out_domain",
+   "question": "Một năm có bao nhiêu ngày?",
+   "opt_a": "A. 364",
+   "opt_b": "B. 365",
+   "opt_c": "C. 366",
+   "opt_d": "D. 360",
+   "expected_answer": "",
+   "explanation": "",
+   "gold": null,
+   "reviewed": false,
+   "source": "handwritten_out_of_domain"
+  }
+ ]
+}

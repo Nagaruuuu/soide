@@ -6,6 +6,8 @@ import { extractDocx } from "./docxExtractor.js";
 import { extractPdf } from "./pdfExtractor.js";
 import { extractPptxStub, needsOcr, ocrStub } from "./stubs.js";
 import { fileLimits, bookLimits } from "./limits.js";
+import { probeTextQuality } from "./textQuality.js";
+import { ocrPdf, ocrAvailable } from "./ocrExtractor.js";
 import { createHash } from "node:crypto";
 
 const MAX_TEXT_CHARS = 20000; // đề thi: khớp giới hạn exam_text của POST /api/checks
@@ -28,7 +30,7 @@ export function extractLimits() {
 
 // T14: `profile: "exam" | "book"` chọn bộ giới hạn. Mặc định "exam" (20k ký tự)
 // để mọi đường cũ giữ nguyên hành vi; ingest SGK gọi profile "book" (300k).
-export async function extractFromBuffer(buffer, { originalName = "", mimetype = "", profile = "exam", limits: limitsOverride } = {}) {
+export async function extractFromBuffer(buffer, { originalName = "", mimetype = "", profile = "exam", limits: limitsOverride, onProgress } = {}) {
   const isBook = profile === "book";
   const limits = limitsOverride || (isBook ? bookLimits() : fileLimits());
   const maxChars = isBook ? limits.maxChars : MAX_TEXT_CHARS;
@@ -51,9 +53,36 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
 
   let text = String(out.text ?? "");
   const warnings = [...(out.warnings ?? [])];
+  let ocrInfo;
+  let pageSpans;
 
-  // PDF scan: không có chữ -> stub OCR rõ ràng
-  if (detected.fileType === "pdf" && needsOcr(text)) await ocrStub();
+  // PDF hỏng font: text layer CÓ chữ nhưng là mã glyph rác (vd tin10.pdf: "WKu{QJ EiR").
+  // Trước đây chỉ phát hiện PDF không có chữ; nay đo cả chất lượng chữ.
+  // Không đo thì app sẽ nạp rác và trả trích dẫn trông như thật nhưng sai hoàn toàn.
+  if (detected.fileType === "pdf") {
+    const probe = probeTextQuality(text);
+    if (probe.garbled) {
+      if (ocrAvailable()) {
+        warnings.push(
+          `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) — chuyển sang nhận dạng bằng OCR.`,
+        );
+        const ocr = await ocrPdf(buffer, { maxPages, onProgress });
+        text = ocr.text;
+        warnings.push(...ocr.warnings);
+        ocrInfo = ocr.ocr;
+        out.pageCount = ocr.pageCount;
+        pageSpans = ocr.pageSpans;
+      } else if (needsOcr(text) || probe.likelyFontBroken) {
+        await ocrStub();
+      } else {
+        throw extractError(
+          "PDF_TEXT_UNREADABLE",
+          `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) và chưa bật được OCR để khôi phục.`,
+          422,
+        );
+      }
+    }
+  }
 
   if (!text.trim()) {
     throw extractError("NO_TEXT_EXTRACTED", "Không trích xuất được chữ nào từ file. File có thể rỗng hoặc là bản scan.", 422);
@@ -82,6 +111,14 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
       ...(truncatedAt !== null ? { truncatedAt, fullLength } : {}),
       fullHash,
       extractedAt: new Date().toISOString(),
+      // Gắn cờ nguồn chữ: mọi trích dẫn từ sách OCR phải hiện cảnh báo cho GV.
+      // Tên khoá snake_case để khớp cột `textbooks.text_source` — viết camelCase ở đây
+      // khiến sách OCR bị ghi nhầm là 'text_layer' và im lặng mất cảnh báo.
+      ...(ocrInfo ? { ocr: ocrInfo, text_source: "ocr" } : { text_source: "text_layer" }),
+      // Bản đồ trang THẬT do OCR cung cấp ([{page,start}]). Chỉ có khi nguồn là OCR.
+      // An toàn với việc cắt: cutAtBoundary() chỉ cắt CUỐI văn bản nên mọi offset tính
+      // từ đầu vẫn đúng; span nằm sau điểm cắt sẽ rơi ngoài độ dài và bị bỏ qua khi tra.
+      ...(pageSpans ? { page_spans: pageSpans.map((s) => [s.page, s.start]) } : {}),
     },
   };
 }

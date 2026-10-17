@@ -9,8 +9,14 @@ import {
   IconFileText,
   IconX,
 } from "../components/Icons.jsx";
+import { CitationBox } from "../components/CitationBox.jsx";
 
+// BÁO CÁO MẪU — dữ liệu GIẢ, dùng để xem giao diện khi chưa có đề thật.
+// Nội dung ở đây cố tình KHÔNG trích SGK thật (ví dụ "Diện toán đám mây" không có
+// trong sách), vì nếu để nó trông giống dữ liệu thật thì GV tưởng hệ thống bịa
+// trích dẫn. Báo cáo thật luôn kèm nhãn nguồn + cờ OCR/ước lượng.
 const MOCK_SAMPLE_REPORT = {
+  is_sample: true,
   check: {
     id: "sample-demo",
     title: "Đề kiểm tra Tin học 10",
@@ -100,6 +106,15 @@ const exportMenuItemStyle = {
 const SEVERITY_RANK = { blocker: 3, error: 3, review: 2, warning: 2, hint: 1, info: 0, ok: -1 };
 const getSeverityRank = (sev) => SEVERITY_RANK[sev] ?? 0;
 
+function isAffirmativeFinding(f) {
+  if (!f) return false;
+  if (f.severity === "review" || f.severity === "warning" || f.severity === "blocker" || f.severity === "error") return false;
+  if (f.category === "thuat_ngu_khong_chuan_sgk") return false;
+  if (f.severity === "ok") return true;
+  if (f.category === "dap_an_dung") return true;
+  return false;
+}
+
 export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) {
   const [data, setData] = useState(null);
   const [allChecks, setAllChecks] = useState([]);
@@ -136,16 +151,17 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
 
     findings.forEach((f) => {
       const key = f.ord !== undefined && f.ord !== null ? String(f.ord) : "Khác";
+      const isAff = isAffirmativeFinding(f);
       if (!map.has(key)) {
         const group = {
           key,
           ord: f.ord,
           items: [],
-          highestSeverity: f.severity || "review",
+          highestSeverity: isAff ? "ok" : (f.severity || "review"),
           cognitiveLevel: f.cognitive_level || null,
           expectedAnswer: f.expected_answer || null,
           suggestedAnswer: f.suggested_answer || null,
-          mainTitle: f.title || "",
+          mainTitle: isAff ? "" : (f.title || ""),
         };
         map.set(key, group);
         groups.push(group);
@@ -153,12 +169,14 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
       const g = map.get(key);
       g.items.push(f);
 
-      // Cập nhật mức độ nặng nhất & tiêu đề chính từ finding nặng nhất
-      if (getSeverityRank(f.severity) > getSeverityRank(g.highestSeverity)) {
-        g.highestSeverity = f.severity;
-        if (f.title) g.mainTitle = f.title;
+      // Cập nhật mức độ nặng nhất & tiêu đề chính từ finding nặng nhất (bỏ qua finding khẳng định đúng)
+      if (!isAff) {
+        if (getSeverityRank(f.severity) > getSeverityRank(g.highestSeverity)) {
+          g.highestSeverity = f.severity;
+          if (f.title) g.mainTitle = f.title;
+        }
+        if (!g.mainTitle && f.title) g.mainTitle = f.title;
       }
-      if (!g.mainTitle && f.title) g.mainTitle = f.title;
       if (!g.cognitiveLevel && f.cognitive_level) g.cognitiveLevel = f.cognitive_level;
       if (!g.expectedAnswer && f.expected_answer) g.expectedAnswer = f.expected_answer;
       if (!g.suggestedAnswer && f.suggested_answer) g.suggestedAnswer = f.suggested_answer;
@@ -276,11 +294,19 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
       <h1>BIÊN BẢN HỌP THẨM ĐỊNH & PHẢN BIỆN ĐỀ THI</h1>
       <div class="subtitle">(Định hướng Chương trình Giáo dục phổ thông 2018 - Chuẩn đánh giá mới)</div>
 
+      ${data.is_sample ? `<div class="sample-warning"><strong>BÁO CÁO MẪU — DỮ LIỆU GIẢ.</strong> Dùng để xem giao diện. Không phải kết quả kiểm tra thật, các trích dẫn trong báo cáo này không lấy từ sách nào.</div>` : ""}
+      ${data.citations?.some((x) => x.text_source === "ocr")
+        ? `<div class="sample-warning"><strong>Nguồn lấy từ bản OCR.</strong> Trích dẫn có thể sai chính tả; khi trích vào biên bản chính thức, hãy đối chiếu lại với bản gốc.</div>`
+        : ""}
       <h2>I. THÔNG TIN CHUNG VỀ BÀI KIỂM TRA</h2>
       <ul>
         <li><strong>Tên bài kiểm tra:</strong> ${c.title || "Đề kiểm tra định kỳ"}</li>
         <li><strong>Môn học:</strong> ${c.subject || "Tin học"} ${c.grade ? `(Khối ${c.grade})` : ""}</li>
-        <li><strong>Bộ sách tham chiếu:</strong> Kết nối tri thức / Cánh diều</li>
+        <li><strong>Bộ sách tham chiếu:</strong> ${
+          data.citations?.length
+            ? [...new Set(data.citations.map((x) => x.title).filter(Boolean))].join(" / ") || "—"
+            : "Chưa nạp tài liệu đối chiếu"
+        }</li>
         <li><strong>Tổng số câu hỏi:</strong> ${s.total_questions ?? 0} câu</li>
         <li><strong>Phương thức thẩm định:</strong> Hệ thống Phản biện AI Soi Đề (Rules Engine + Solver Sandbox)</li>
       </ul>
@@ -290,7 +316,23 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
         <li>Số câu đạt chuẩn hoàn toàn: <strong>${s.ok_questions ?? 0}</strong> câu</li>
         <li>Số câu có cảnh báo cần xem lại: <strong>${s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0}</strong> câu</li>
         <li>Số câu có dấu hiệu sai đáp án / dữ liệu: <strong>${s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0}</strong> câu</li>
+        <li>Đã đối chiếu với SGK: <strong>${data.rag?.questions_with_source ?? 0}</strong> câu có nguồn · <strong>${data.rag?.questions_without_source ?? 0}</strong> câu chưa có nguồn</li>
       </ul>
+
+      ${
+        data.citations?.length
+          ? `<h3>Danh mục trích dẫn SGK (${data.citations.length})</h3>` +
+            data.citations
+              .map(
+                (x) =>
+                  `<div class="citation-box"><div class="citation-head"><strong>${x.title || "Tài liệu"}</strong>` +
+                  `${x.chapter ? ` — ${x.chapter}` : ""}${x.page != null ? ` — tr.${x.page}${x.page_source === "real" ? "" : " (ước lượng)"}` : ""}</div>` +
+                  `${x.text_source === "ocr" ? `<div class="citation-warning">Nội dung lấy từ bản OCR — có thể sai chính tả.</div>` : ""}` +
+                  `<div class="citation-content">${x.content || ""}</div></div>`
+              )
+              .join("")
+          : `<p><em>Chưa có trích dẫn SGK. Nạp tài liệu ở màn “Tài liệu SGK” để câu hỏi được đối chiếu với sách.</em></p>`
+      }
 
       <table class="data-table">
         <thead>
@@ -404,19 +446,22 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
 
   // Compute stat counts — ưu tiên lấy từ question_stats (đồng bộ cùng nguồn)
   const qs = summary.question_stats || null;
-  const okCount = qs ? qs.ok : (summary.ok_questions !== undefined ? summary.ok_questions : 0);
-  const reviewCount = qs
-    ? qs.warnings
-    : (summary.severity_counts?.review
-      ?? (summary.review_count !== undefined
-        ? summary.review_count
-        : (summary.pending !== undefined ? summary.pending : 0)));
   const blockerCount = qs
     ? qs.errors
     : (summary.severity_counts?.blocker
       ?? (summary.blocker_count !== undefined
         ? summary.blocker_count
         : (summary.confirmed !== undefined ? summary.confirmed : 0)));
+  const reviewCount = qs
+    ? qs.warnings
+    : (summary.severity_counts?.review
+      ?? (summary.review_count !== undefined
+        ? summary.review_count
+        : (summary.pending !== undefined ? summary.pending : 0)));
+  // Câu chưa phát hiện lỗi: là câu không có lỗi nghiêm trọng (blocker) và không cần xem lại (review).
+  // Các câu chỉ có gợi ý nhẹ (hint) không tính là lỗi, vẫn thuộc nhóm Đạt chuẩn.
+  const totalQuestions = qs?.total ?? (summary.total_questions ?? (check.question_count || groupedFindings.length || 0));
+  const okCount = Math.max(0, totalQuestions - blockerCount - reviewCount);
 
   const hasWarnings = (reviewCount + blockerCount) > 0;
 
@@ -671,17 +716,16 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
         {/* Findings List (Gom theo từng câu) */}
         <div style={{ display: "flex", flexDirection: "column" }}>
           {groupedFindings.map((g, groupIdx) => {
-            const isBlocker = g.highestSeverity === "blocker" || g.highestSeverity === "error";
-            const isReview = g.highestSeverity === "review" || g.highestSeverity === "warning";
-            const pillBg = isBlocker ? "#fee2e2" : isReview ? "#ffedd5" : "#eff6ff";
-            const pillColor = isBlocker ? "#dc2626" : isReview ? "#ea580c" : "#2563eb";
-            const groupHeaderTitle =
-              g.mainTitle ||
-              (isBlocker
-                ? "Lỗi cần xử lý"
-                : isReview
-                ? "Nghi vấn cần kiểm tra"
-                : "Gợi ý kiểm chứng");
+            const issueItems = (g.items || []).filter((item) => !isAffirmativeFinding(item));
+            const hasRealIssues = issueItems.length > 0;
+            const isBlocker = hasRealIssues && (g.highestSeverity === "blocker" || g.highestSeverity === "error");
+            const isReview = hasRealIssues && (g.highestSeverity === "review" || g.highestSeverity === "warning");
+            const isHint = hasRealIssues && !isBlocker && !isReview;
+            const pillBg = isBlocker ? "#fee2e2" : isReview ? "#ffedd5" : isHint ? "#eff6ff" : "#ecfdf5";
+            const pillColor = isBlocker ? "#dc2626" : isReview ? "#ea580c" : isHint ? "#2563eb" : "#16a34a";
+            const groupHeaderTitle = !hasRealIssues
+              ? "Đạt chuẩn — Chưa phát hiện vấn đề"
+              : (g.mainTitle || (isBlocker ? "Lỗi cần xử lý" : isReview ? "Nghi vấn cần kiểm tra" : "Gợi ý kiểm chứng"));
 
             return (
               <React.Fragment key={g.key || groupIdx}>
@@ -713,13 +757,13 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
                       style={{
                         padding: "2.5px 8px",
                         borderRadius: 6,
-                        background: isBlocker ? "#fee2e2" : isReview ? "#ffedd5" : "#eff6ff",
-                        color: isBlocker ? "#dc2626" : isReview ? "#ea580c" : "#2563eb",
+                        background: pillBg,
+                        color: pillColor,
                         fontSize: "11.5px",
                         fontWeight: 700,
                       }}
                     >
-                      {isBlocker ? "Lỗi nghiêm trọng" : isReview ? "Cần xem lại" : "Gợi ý"}
+                      {isBlocker ? "Lỗi nghiêm trọng" : isReview ? "Cần xem lại" : isHint ? "Gợi ý" : "Đạt chuẩn"}
                     </span>
 
                     {g.cognitiveLevel && (
@@ -806,21 +850,26 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
                     </div>
                   )}
 
-                  {/* Danh sách gạch đầu dòng — mỗi issue 1 dòng */}
+                  {/* Danh sách gạch đầu dòng — mỗi issue 1 dòng (bỏ qua finding ok) */}
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-                    {g.items.map((item, itemIdx) => {
-                      const itemIsBlocker = item.severity === "blocker" || item.severity === "error";
-                      const itemIsReview = item.severity === "review" || item.severity === "warning";
-                      const itemPillBg = itemIsBlocker ? "#fee2e2" : itemIsReview ? "#ffedd5" : "#eff6ff";
-                      const itemPillColor = itemIsBlocker ? "#dc2626" : itemIsReview ? "#ea580c" : "#2563eb";
-                      const itemPillLabel = itemIsBlocker ? "Lỗi" : itemIsReview ? "Xem lại" : "Gợi ý";
-                      const itemTitle =
-                        item.title ||
-                        (itemIsBlocker
-                          ? "Lỗi cần xử lý"
-                          : itemIsReview
-                          ? "Nghi vấn cần kiểm tra"
-                          : "Gợi ý kiểm chứng");
+                    {issueItems.length === 0 ? (
+                      <div style={{ color: "#16a34a", fontSize: "13.5px", padding: "6px 0" }}>
+                        ✓ Câu hỏi đạt chuẩn, chưa phát hiện vấn đề cần điều chỉnh.
+                      </div>
+                    ) : (
+                      issueItems.map((item, itemIdx) => {
+                        const itemIsBlocker = item.severity === "blocker" || item.severity === "error";
+                        const itemIsReview = item.severity === "review" || item.severity === "warning";
+                        const itemPillBg = itemIsBlocker ? "#fee2e2" : itemIsReview ? "#ffedd5" : "#eff6ff";
+                        const itemPillColor = itemIsBlocker ? "#dc2626" : itemIsReview ? "#ea580c" : "#2563eb";
+                        const itemPillLabel = itemIsBlocker ? "Lỗi" : itemIsReview ? "Xem lại" : "Gợi ý";
+                        const itemTitle =
+                          item.title ||
+                          (itemIsBlocker
+                            ? "Lỗi cần xử lý"
+                            : itemIsReview
+                            ? "Nghi vấn cần kiểm tra"
+                            : "Gợi ý kiểm chứng");
 
                       return (
                         <div
@@ -885,7 +934,8 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
                           </div>
                         </div>
                       );
-                    })}
+                    })
+                  )}
                   </div>
                 </div>
 

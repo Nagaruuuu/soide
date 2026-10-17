@@ -15,6 +15,10 @@ export function embedConfig() {
     maxChunks: Number(process.env.EMBED_MAX_CHUNKS || 2000),
     maxChars: Number(process.env.EMBED_MAX_CHARS || 2000000),
     pricePer1kChars: Number(process.env.EMBED_PRICE_PER_1K_CHARS || 0), // USD/1k ký tự
+    // T17: nhiều câu 1 lượt — thử :batchEmbedContents trước, hỏng thì rơi về
+    // gọi song song giới hạn. EMBED_BATCH_REQUESTS=0 để tắt hẳn batch endpoint.
+    batchRequests: String(process.env.EMBED_BATCH_REQUESTS || "1") !== "0",
+    embedConcurrency: Number(process.env.EMBED_CONCURRENCY || 8),
   };
 }
 
@@ -49,36 +53,110 @@ export function cosine(a = [], b = []) {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
+// Chuẩn hóa vector provider về EMBED_DIM + L2 norm (cắt/pad) cho mọi engine.
+function normalizeVector(values) {
+  if (!Array.isArray(values) || !values.length) {
+    throw aiError("LLM_BAD_JSON", "Embedding trả về rỗng.", 502, true);
+  }
+  const v = values.slice(0, EMBED_DIM);
+  while (v.length < EMBED_DIM) v.push(0);
+  let norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+  return v.map((x) => x / norm);
+}
+
+// Gọi 1 chuỗi (đường tuần tự, luôn hoạt động).
+async function embedOne(text, cfg) {
+  const { signal, done } = withTimeout(cfg.timeoutMs);
+  try {
+    const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:embedContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ content: { parts: [{ text: String(text).slice(0, 8000) }] } }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 429) throw aiError("RATE_LIMITED", "Embedding giới hạn tốc độ.", 429, true);
+    if (!res.ok) throw aiError("LLM_API_ERROR", `Embedding lỗi HTTP ${res.status}.`, 502, res.status >= 500);
+    return normalizeVector(data?.embedding?.values);
+  } catch (e) {
+    if (e?.name === "AbortError") throw aiError("TIMEOUT", "Embedding quá thời gian.", 504, true);
+    throw e;
+  } finally {
+    done();
+  }
+}
+
+// Nhiều chuỗi trong 1 HTTP request (Google :batchEmbedContents).
+// Rẻ hơn và nhanh hơn gọi tuần tự, nhưng endpoint này có thể không bật cho mọi
+// model/tài khoản -> khi lỗi (404/400) caller tự rơi về đường song song.
+async function embedBatch(texts, cfg) {
+  const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:batchEmbedContents?key=${encodeURIComponent(cfg.apiKey)}`;
+  const requests = texts.map((t) => ({
+    model: `models/${cfg.model}`,
+    content: { parts: [{ text: String(t).slice(0, 8000) }] },
+  }));
+  const { signal, done } = withTimeout(cfg.timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({ requests }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 429) throw aiError("RATE_LIMITED", "Embedding giới hạn tốc độ.", 429, true);
+    if (!res.ok) {
+      const e = new Error(`batchEmbedContents lỗi HTTP ${res.status}.`);
+      e.code = "LLM_API_ERROR"; e.status = 502; e.retryable = res.status >= 500;
+      throw e;
+    }
+    const list = data?.embeddings;
+    if (!Array.isArray(list) || list.length !== texts.length) {
+      throw aiError("LLM_BAD_JSON", "batchEmbedContents trả sai số phần tử.", 502, true);
+    }
+    return list.map((e) => normalizeVector(e?.values));
+  } catch (e) {
+    if (e?.name === "AbortError") throw aiError("TIMEOUT", "Embedding quá thời gian.", 504, true);
+    throw e;
+  } finally {
+    done();
+  }
+}
+
 async function geminiEmbed(texts, cfg) {
   if (!cfg.apiKey) throw aiError("NO_KEY", "Chưa cấu hình EMBED_API_KEY (hoặc LLM_API_KEY).", 400, false);
-  const out = [];
-  let chars = 0;
-  for (const t of texts) {
-    const { signal, done } = withTimeout(cfg.timeoutMs);
+  if (!texts.length) return { vectors: [], chars: 0 };
+  const chars = texts.reduce((s, t) => s + String(t).length, 0);
+
+  // 1) Nhiều chuỗi -> thử 1 request batch.
+  if (texts.length > 1 && cfg.batchRequests !== false) {
     try {
-      const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:embedContent?key=${encodeURIComponent(cfg.apiKey)}`;
-      const res = await fetch(url, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal,
-        body: JSON.stringify({ content: { parts: [{ text: String(t).slice(0, 8000) }] } }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 429) throw aiError("RATE_LIMITED", "Embedding giới hạn tốc độ.", 429, true);
-      if (!res.ok) throw aiError("LLM_API_ERROR", `Embedding lỗi HTTP ${res.status}.`, 502, res.status >= 500);
-      const values = data?.embedding?.values;
-      if (!Array.isArray(values) || !values.length) throw aiError("LLM_BAD_JSON", "Embedding trả về rỗng.", 502, true);
-      // chuẩn hóa về EMBED_DIM (cắt/pad) để cùng schema lưu trữ
-      const v = values.slice(0, EMBED_DIM);
-      while (v.length < EMBED_DIM) v.push(0);
-      let norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
-      out.push(v.map((x) => x / norm));
-      chars += String(t).length;
+      return { vectors: await embedBatch(texts, cfg), chars };
     } catch (e) {
-      if (e?.name === "AbortError") throw aiError("TIMEOUT", "Embedding quá thời gian.", 504, true);
-      throw e;
-    } finally {
-      done();
+      // 404/400 = endpoint không dùng được với model này -> im lặng rơi về (2).
+      if (e?.status === 400 || e?.status === 404 || e?.code === "NOT_FOUND") {
+        // rơi xuống đường song song
+      } else if (e?.name === "AbortError") {
+        throw aiError("TIMEOUT", "Embedding quá thời gian.", 504, true);
+      } else if (e?.code === "RATE_LIMITED") {
+        throw e;
+      } else if (!cfg.batchRequests) {
+        throw e;
+      }
     }
   }
+  if (texts.length === 1) return { vectors: [await embedOne(texts[0], cfg)], chars };
+
+  // 2) Song song có giới hạn (không tuần tự: 50 câu = 50 lượt chờ xong lượt sau).
+  const limit = Math.max(1, Number(cfg.embedConcurrency || 8));
+  const out = new Array(texts.length);
+  let next = 0;
+  async function worker() {
+    while (next < texts.length) {
+      const i = next++;
+      out[i] = await embedOne(texts[i], cfg);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, texts.length) }, worker));
   return { vectors: out, chars };
 }
 

@@ -144,7 +144,7 @@ Còn CẤM: LaTeX, ngân hàng đề, trộn mã đề, chấm bài (đặt đi�
 
 Đã BỎ khỏi danh sách CẤM (vì §13–17 đã làm thành lõi): `upload DOCX/PDF`, `tự luận`.
 
-## 12. Nhật ký triển khai (cập nhật 12/10/2026 — logic đã code xong)
+## 12. Nhật ký triển khai (cập nhật 12/10/2026 — logic + UI đã code xong)
 
 ### 12.1. Định dạng đề (`question_format`)
 - `checks.question_format ∈ {choice, essay}`, mặc định `choice` để tương thích DB cũ (migration `ADD COLUMN`).
@@ -162,16 +162,58 @@ Còn CẤM: LaTeX, ngân hàng đề, trộn mã đề, chấm bài (đặt đi�
 - `2+2=?` vẫn qua (có số/phép tính). Câu tự luận 1 từ không dấu hiệu có thể dính nhầm ở mức warning — chấp nhận được, đã ghi nhận.
 - Evidence các rule mơ hồ hiện **cụm khớp thực tế** thay vì regex source; blocker chỉ dùng khi xác minh được.
 
-### 12.4. Thống kê duy nhất (`question_stats`)
+### 12.4. Rules nâng cao — entropy, cú pháp, phương án (12/10/2026)
+- **Shannon entropy** (`shannonEntropy()` trong `rules.js`): văn bản lặp ký tự (entropy < 2.5) → `warning entropy_thap`.
+- **Cú pháp dấu hỏi**: `dau_hoi_sai_vi_tri` (dấu `?` đặt đầu câu), `thieu_dau_hoi` (câu có từ nghi vấn nhưng không có `?`), `cau_chu` (câu không có dấu hỏi hoặc yêu cầu rõ ràng).
+- **Từ khóa nháp**: `tu_khoa_test` phát hiện `test/abcd/qwerty/dummy/placeholder` trong nội dung.
+- **Phương án dummy**: `phuong_an_dummy` khi ≥2 PA khớp pattern `hi/ha/ho/hu/bla/xxx/aaa/bbb...`.
+- **Phương án quá ngắn**: `phuong_an_qua_ngan` khi ≥3 PA có ≤2 ký tự (trừ câu Anh ngữ).
+- **Dedup theo category**: `aggregator.js` dùng `Map` theo `f.category` — mỗi loại lỗi chỉ hiện **1 lần/câu**, ưu tiên severity cao nhất. Đã xoá bỏ tình trạng hiện 3-4 dòng cảnh báo trùng nguyên nhân.
+- **`CATEGORY_TITLES`**: 26 category đều có tên tiếng Việt chuẩn hoá (`rules.js`), FE dùng `enrichFinding()` gắn `title` trước khi trả về.
+
+### 12.5. Thống kê duy nhất (`question_stats`)
 - `GET results` / `GET report` trả `question_stats: {total, with_issue, errors, warnings, infos, ok}` tính từ cùng findings đã lưu (`modules/stats/stats.js`).
 - Mapping severity: `blocker` → errors, `review`/`warning` → warnings, `hint`/`info` → infos. FE giữ cách đếm riêng nhưng đối chiếu khớp số này.
 - Bảng đáp án riêng cuối đề được điền vào câu thiếu đáp án trước khi chạy rule (hết báo oan `ANS_MISSING`).
 
-### 12.5. Test hiện tại
-- `npm test`: 82 tests xanh, gồm `tests/shallow-content.test.js` (dòng vô nghĩa / tự luận / thiếu PA / đủ PA + đáp án riêng / question_stats) và fixture `tests/fixtures/shallow-*.txt`.
-- 1 test cũ phải sửa theo hành vi mới: `FILE_MAX_MB=0` giờ là env không hợp lệ → fallback an toàn thay vì chặn tất cả.
+### 12.6. Test hiện tại
+- `npm test`: **103 tests xanh**, gồm:
+  - `tests/shallow-content.test.js` (dòng vô nghĩa / tự luận / thiếu PA / đủ PA + đáp án riêng / question_stats)
+  - `tests/entropy-syntax.test.js` (entropy thấp, dấu hỏi sai vị trí, thiếu dấu hỏi, từ khóa nháp)
+  - `tests/quota.test.js` (free còn quota, free hết quota → 402, premium unlimited)
+  - `tests/knowledge.test.js` (BLOB migration, retrieve 2 pha, lọc SQL subject/grade, cosineBlob)
+  - `tests/extract.test.js` (T14 bookLimits, profile book/exam, hash dedup)
+  - Fixture files `tests/fixtures/shallow-*.txt`
+- 1 test cũ phải sửa theo hành vi mới: `FILE_MAX_MB=0` giờ là env không hợp lệ → fallback an toàn.
 
-## 12.6. Đã code xong (12/10/2026 — T13, T14, T18)
+## 12.7. UI — Giao diện đã code xong (12/10/2026)
+
+### E_Report.jsx — Gom thẻ theo câu + Dropdown xuất file
+- **Gom findings theo `f.ord`**: `useMemo(groupedFindings)` nhóm các finding cùng câu thành 1 thẻ duy nhất.
+  Header 1 lần: pill "Câu N" + pill mức nặng nhất + tiêu đề từ finding nặng nhất.
+  Dưới header: 1 dòng đáp án GV (từ finding đầu có `expected_answer`), rồi danh sách gạch đầu dòng —
+  mỗi issue 1 dòng gồm pill mức nhỏ + tiêu đề lỗi + lý do + nguồn (nếu có).
+  Câu không có `ord` gom vào nhóm "Khác".
+- **Nút hành động/dòng**: "Chi tiết" / "Sửa" gọi `setVerifyingFinding(f)` / `setEditingFinding(f)` với
+  đúng finding của dòng đó — modal verify + modal edit giữ nguyên chức năng.
+- **Separator mũi tên ↓**: chỉ giữa các câu khác nhau, bỏ giữa findings cùng câu.
+- **Dropdown "Xuất BC"** (`exportOpen` state): gom 3 nút xuất (Copy text, xuất JSON, xuất PDF — placeholder)
+  vào 1 dropdown duy nhất, tiết kiệm không gian.
+- Bỏ "Xem đề thi" và "Nhận xét sư phạm" khỏi báo cáo (theo yêu cầu GV).
+
+### B_Input.jsx — Ẩn thành phần trống + hướng dẫn bổ sung
+- Ẩn `choices-grid` khi câu không có phương án (tự luận / nội dung chưa đủ).
+- Hiển thị khối hướng dẫn bổ sung nội dung cho GV khi câu thiếu dữ kiện.
+
+### QuestionCard.jsx — Render điều kiện
+- Pill severity dùng `SEVERITY_RANK` mới (7 mức: `blocker/error > review/warning > hint > info > ok`).
+- Ẩn/hiện thành phần phương án theo `question_format` thực tế.
+
+### Components đã có
+- `DiffView.jsx`, `Icons.jsx` (SVG icons tự viết, không dùng lucide), `QuestionCard.jsx`,
+  `ScopeBanner.jsx`, `SeverityFilter.jsx`, `Toast.jsx`.
+
+## 12.8. Đã code xong (12/10/2026 — T13, T14, T17, T18 + adapter LLM)
 
 `npm test`: **103 tests xanh** (từ 82 → 103; thêm `tests/quota.test.js` + test T13/T14).
 
@@ -211,13 +253,451 @@ Còn CẤM: LaTeX, ngân hàng đề, trộn mã đề, chấm bài (đặt đi�
 - `GET /api/me` trả `quota_left`, `unlimited`, `ai_cost` → đủ để FE hiện banner upsell.
 - `errorHandler` trả kèm `upgrade_hint` và `quota_left` khi có.
 
+### T17 — RAG đã nối vào pipeline (đồng bộ với bảng `citations`)
+- `runCheck` gọi **`retrieveMany()` 1 lần cho cả đề**: đọc vector chỉ **một lần** rồi chấm điểm mọi câu,
+  thay vì gọi `retrieve()` N lần (N lần = N lần đọc I/O ~350ms + N lượt embedding).
+- `geminiEmbed` chạy **song song giới hạn 8 luồng** + thử `:batchEmbedContents` 1 request trước,
+  hỏng (400/404) tự rơi về đường song song. `EMBED_BATCH_REQUESTS=0` để tắt batch.
+- Citations lưu vào bảng `citations`; xoá bản cũ mỗi lần chạy lại. `GET results` trả `citations[]`
+  theo câu + `rag_enabled`; `GET report` trả `citations[]` + `rag: {enabled, questions_with_source,
+  questions_without_source}`.
+- Cột mới `findings.source_reference` → **`E_Report.jsx:224` hiện được ngay, không phải sửa FE**.
+- Chỉ dán nguồn cho lỗi **kiến thức** (`dap_an_sai`, `goi_y_dap_an`, `solver_khong_khop`) và cảnh báo AI
+  (`ai_*`); lỗi hình thức (thiếu A-D...) **không** dán nguồn SGK.
+- Nhãn trích dẫn ghi rõ thật/ước lượng: `SGK Lý 10 — Chương 4 — tr.88` hoặc `— tr.12 (ước lượng)`.
+
+**Phát hiện quan trọng khi đo (lý do T16 không phải việc phụ):**
+- Hash-embedding cho điểm **0.30 với câu hoàn toàn không liên quan** (đo thật), trong khi câu trùng
+  chủ đề đạt 0.72–0.85. Nghĩa là `RAG_MIN_SCORE=0.15` **không lọc được gì** — hệ sẽ gắn trích dẫn
+  bừa cho mọi câu, tệ hơn là không có.
+- Đã thêm **`RAG_MIN_TOP_SCORE=0.45`** (sàn điểm tối đa): dưới sàn thì trả `no_reference_found` kèm lý do,
+  **không bịa trích dẫn**. Sau T16 phải đo lại và đổi ngưỡng theo embedding thật.
+- `LIMIT` cắt theo thứ tự vật lý nên kho SGK lớn hơn `maxScan` sẽ **bỏ sót sách** (không phải "không có
+  trích dẫn"). Đã trả cờ `truncated` để `runCheck` báo `rag.truncated` thay vì im lặng.
+
+### Adapter LLM thật (nối `llm/provider.js` vào Gemini — chặn việc đo chất lượng)
+Trước đây `callLLM()` **luôn ném `LLM_NOT_CONFIGURED`** → `runCheck` chỉ nhận `{status:"fallback"}`, cắm key
+xong vẫn không có kết quả AI nào trong pipeline chính. Nay đã cắm thật:
+- Gọi `generateContent` với `system_instruction` + `response_mime_type: application/json`, temp 0.2.
+- **Trả usage THẬT** từ `usageMetadata` → `runCheck` ghi `ai_cost_log.cost_usd` là con số thật
+  (trước đây ước lượng `len/4`). Đây là đầu vào bắt buộc cho T21 chốt giá.
+- **SYSTEM prompt tĩnh** (`SYSTEM_SOLVER`, `SYSTEM_ARGUE`); câu hỏi + citations luôn nằm ở `user`
+  → provider cache được input (rẻ hơn ~90%).
+- **3 lỗi đã sửa khi làm:**
+  1. JSON hỏng **không được retry**: `JSON.parse` ném `SyntaxError` không có `code`, mà retry chỉ bắt
+     `LLM_BAD_JSON`. Nay mọi lỗi parse → `LLM_BAD_JSON` + `retryable`.
+  2. `withRetry` retry **mọi lỗi** kể cả `NO_KEY`/400. Nay chỉ retry lỗi `retryable` (timeout/429/5xx/bad JSON),
+     lỗi cấu hình fail ngay.
+  3. Parse khoan dung hơn: chịu được ```` ```json ```` fence và JSON lẫn câu giải thích quanh.
+- Test: `tests/llm-adapter.test.js` (15 test) inject `cfg.fetch` → **offline hoàn toàn, không cần key, không gọi mạng**.
+  Bao gồm: system tĩnh, JSON hỏng retry, 429 retry, 400 **không** retry, 500 hết retry, timeout,
+  không key thì không gọi mạng, **không log nội dung câu hỏi** vào lỗi.
+
+### So sánh Gemini vs DeepSeek (chốt 12/10/2026)
+| | Input/1M | Output/1M | 1000 câu |
+|---|---|---|---|
+| `gemini-2.5-flash-lite` | $0.10 | $0.40 | **$0.18 ≈ 6đ/câu** |
+| `deepseek-flash` (off-peak) | $0.15 | $0.60 | $0.27 ≈ 9đ/câu |
+| `deepseek-flash` (peak T2-T6) | $0.30 | $1.20 | $0.54 ≈ 18đ/câu |
+
+**Chốt: Gemini cho cả LLM lẫn embedding.** Lý do quyết định không phải giá:
+1. **DeepSeek không có API embedding** → dù chọn gì cũng phải giữ Gemini cho RAG (thứ GV trả tiền để mua).
+2. Một nhà cung cấp = 1 key, 1 adapter. DeepSeek cần thêm adapter OpenAI-compatible
+   (`/chat/completions` + `response_format`) vì **payload khác hãng** — đổi `LLM_BASE_URL` một mình chưa đủ.
+3. Rủi ro vận hành tại VN: VN có trong vùng hỗ trợ Gemini, nhưng có nhiều báo cáo dự án VN bị
+   `403 PERMISSION_DENIED`/restrict ở free tier; paid tier cần billing + Prepay tối thiểu $5, **hết tiền là dừng key**.
+4. Chọn giữa 2 hãng **bằng gold-set (T10)**, không bằng cảm tính — chi phí đo <5.000đ.
+- Phương án B nếu không mở được billing Gemini: LLM sang DeepSeek, **giữ Gemini cho embedding**.
+
+### Phần A — Chạy song song + phủ kín AI có nói thật
+Vì sao làm trước ma trận: khách hàng mục tiêu là **GV soạn đề luyện tập hằng ngày** — nếu app chậm
+hơn ChatGPT và bỏ sót câu thì mọi lời hứa khác đều vô nghĩa.
+
+- `runCheck` chia **2 pha** trong 1 request (FE hiện KHÔNG poll, nên không tách request):
+  - **Pha 1**: rules + solver cho **mọi câu**, ghi findings vào DB **trước** khi gọi AI
+    → pha 2 lỗi/timeout thì kết quả pha 1 vẫn còn, không mất trắng đề.
+  - **Pha 2**: AI cho câu đủ điều kiện, chạy **song song giới hạn 4 luồng**.
+- `modules/util/mapLimit.js`: chạy giới hạn N việc song song, giữ thứ tự, lỗi 1 phần tử
+  không làm hỏng cả đề (trả `{_error}` cho caller xử lý).
+- Bỏ `deepArgueLeft = 10` cứng → **ngân sách câu** `AI_MAX_QUESTIONS_PER_RUN` (mặc định 20).
+- **Đo thật đề 50 câu** (100 lượt gọi, AI giả lập 100ms/lượt):
+
+| Concurrency | Thời gian | Số lượt gọi | Findings |
+|---|---|---|---|
+| 1 (tuần tự) | 12.774s | 100 | 250 |
+| **4 (mặc định)** | **3.657s** | 100 | 250 |
+| 8 | 2.428s | 100 | 250 |
+
+  Cùng số lượt gọi, cùng số findings → **song song hoá chỉ đổi tốc độ, không đổi hành vi**.
+  Với độ trễ API thật (~3s/lượt): đề 50 câu **5 phút → 75 giây**.
+- **Phủ kín nói thật**: cột `questions.ai_checked` + `ai_skip_reason`
+  (`khong_can_ai` / `het_ngan_sach_ai` / `chua_cau_hinh_key` / `khong_du_du_lieu`).
+  `question_stats` có `ai_checked` / `ai_skipped`; `GET report` có `ai_coverage.skip_reasons`
+  → báo cáo E in được "N câu chưa kiểm tra bằng AI, vì sao".
+- Test `tests/parallel-coverage.test.js` (9 test): mapLimit giữ thứ tự/không vượt luồng/lỗi cô lập ·
+  ngân sách câu không bị vượt · đề sạch không gọi AI vô ích · **song song hoá đo được** ·
+  1 lượt lỗi mạng không mất đề · chạy lại `force` không nhân bản findings.
+
+**Bẫy đã gặp khi test:** mock LLM trả chung JSON của solver cho mọi vai sẽ khiến `counterArgue`
+nhận sai schema → retry 3 lần/câu → **số lượt gọi tăng 1,5 lần và phép so sánh sai**.
+Mock phải trả đúng theo vai (`system_instruction` khác nhau).
+
+**Rủi ro vận hành:** Gemini free tier chỉ **10 RPM** → đề 50 câu cần 100 lượt gọi = tối thiểu
+10 phút, và concurrency cao sẽ dính 429. **Pilot phải dùng paid tier** (Prepay tối thiểu $5).
+
+### Kiểm toán độ tin cậy (12/10/2026) — đo thật, không tự khen
+
+Đặt câu hỏi "app có đủ tin cậy để GV trả tiền không?" và trả lời bằng **dữ liệu chạy thật**,
+không bằng README. Kết quả ban đầu: **tầng quy tắc sạch hơn dự kiến, nhưng có 3 lỗi nghiêm trọng.**
+
+**Đo tích cực:** 6 câu hỏi hoàn toàn sạch, đúng kiểu GV viết (Toán/Lý/Hóa/GDCD) → **0 cảnh báo**.
+Tầng quy tắc tất định (thiếu A-D, thiếu đáp án, đáp án ngoài A-D, trùng lặp chính xác, tổng điểm,
+từ khóa thử, phương án dummy, entropy vô nghĩa) đáng tin và **đã làm được việc này**.
+
+**3 lỗi đã tìm ra và sửa (test `tests/false-positive.test.js`, 15 test):**
+
+| Lỗi | Tái hiện | Nguyên nhân | Đã sửa |
+|------|----------|-------------|--------|
+| **Blocker giả (nghiêm trọng nhất)** | *"Một lớp có 40 học sinh, trong đó có 20 nữ. Hỏi có bao nhiêu nam?"* (đáp án B) → hệ báo `[blocker] Máy tính lại: 40 = 40.0 → A, khác đáp án GV (B)` · `computed` · confidence **cao** | `solve.py` có nhánh fallback lấy **số đầu tiên trong đề** làm kết quả | Bỏ fallback. Chỉ tính khi có **biểu thức có phép tính**, nằm sau từ khóa (tính/bằng bao nhiêu/giá trị/kết quả) **hoặc đứng đầu câu** (`8+4=?`). Số trần → `null` (im lặng thay vì đoán sai) |
+| **Phủ định kép báo oàn** | *"không đúng về quy luật **không khí**?"* bị báo `phu_dinh_kep` | regex `/không\s+.*\bkhông\b/` tham lam | Giới hạn 2 từ chen giữa: `\b(?:không\|chưa)\s+(?:[^\s0-9?!.,;:()]{1,20}\s+){0,2}(?:không\|chưa)\b` — phủ định kép **thật** vẫn bị bắt |
+| **"có thể" báo mơ hồ oàn** | *"Nguyên nhân nào **có thể** dẫn đến hiện tượng nhật thực?"* | gộp "có thể" vào danh sách chặn ở mức `review` | Tách 2 mức: `mo_ho` (review) chỉ cho cụm nguy hiểm thật; `mo_ho_soft` (**hint**) cho "có thể / một số / hầu hết" |
+
+Thêm 2 sửa nhỏ phát hiện khi sửa:
+- **`Tính 2+2?`** (9 ký tự) bị báo `cau_qua_ngan` review → miễn trừ khi câu có phép tính **ở bất kỳ đâu** (trước chỉ miễn trừ khi chuỗi bắt đầu bằng số).
+- **BỎ SÓT lỗi thật**: rule mơ hồ chỉ quét **câu dẫn**, không quét **phương án** → đáp án
+  **"Tất cả đều đúng"** (lỗi nguy hiểm nhất, HV rất hay dùng) **không hề bị bắt**. Nay quét cả hai.
+- `\b` không hoạt động sau chữ có dấu (`thể` không thuộc `[A-Za-z0-9_]`) → không dùng `\b` trong
+  regex tiếng Việt có dấu.
+
+**Sau khi sửa — xác minh lại bằng tiếng Việt thật:**
+| Trường hợp | Kết quả |
+|---|---|
+| Câu lớp/nữ/nam | im lặng (không tính được) ✅ |
+| `8+4=?` | `8+4 = 12.0` khớp GV ✅ |
+| `Tính 2 + 2 x 3 bằng bao nhiêu?` | `2 + 2 x 3 = 8.0` khớp GV ✅ |
+| `Giá trị của 12 + 3 x 4 là bao nhiêu?` | `12 + 3 x 4 = 24.0` khớp GV ✅ |
+| Bài hóa học nồng độ % | im lặng ✅ (trước đây lấy "20 gam muối") |
+| "quy luật không khí" | im lặng ✅ |
+| "có thể dẫn đến" | chỉ `hint` ✅ |
+| "Tính 2+2?" | im lặng ✅ |
+| "ashasjdad" | vẫn bị bắt ✅ |
+| "Tất cả đều đúng" ở phương án | **bị bắt `review`** ✅ (trước đây bỏ sót) |
+
+**Còn thiếu (chưa làm được, phải nói thật với khách):**
+- Chưa có **gold-set có nhãn GV** → **chưa có số precision/recall nào**. 151 test hiện tại
+  đều là fixture tự tạo, **không test nào chứng minh bắt đúng lỗi thật của GV**.
+- Không phát hiện được: phương án nhiễu thực sự sai (2 đáp án đều đúng), ma trận mức độ tư duy,
+  lỗi trong hình/bảng (không có vision), đáp án sai ở môn không tính được (Văn, Sử, Sinh).
+
+### Mục lục chương trình — thay thế RAG bằng cách hợp pháp (12/10/2026)
+
+**Bối cảnh:** RAG cần **toàn văn SGK**, mà SGK là tài liệu có bản quyền — không thể nạp để bán dịch vụ.
+Đã kiểm tra nguồn SGK Tin học 10 phổ biến: toàn bộ **168 trang là ảnh PNG** (không có lớp chữ) →
+pipeline trích chữ không đọc được (cần OCR, đã CẤM ở §11), và nội dung nằm sau rào trả phí
+("chỉ dành cho tài khoản VIP", "mua lẻ để đọc hết"). Không nạp.
+
+**Giải pháp:** dùng **MỤC LỤC** (tên chủ đề + tên bài) — là thông tin danh mục, không phải nội dung
+tác phẩm, nên không vướng bản quyền.
+
+- Bảng mới `syllabus(chapter_no, chapter_title, lesson_no, lesson_title)` + `idx_syll(subject, grade)`.
+- `modules/knowledge/syllabus.js`: dữ liệu mục lục Tin học 10 (**6 chủ đề / 34 bài**),
+  tự nạp **lazy** lần đầu dùng (tránh phụ thuộc vòng `db.js` ↔ `syllabus.js`),
+  cache trong bộ nhớ để rules không query DB từng câu.
+- Rule mới **`ngoai_pham_vi_sgk`** (severity `review`, confidence `cao`, `verification_method='rule'`)
+  → bắt câu nhắc tường minh `"Bài N"` / `"Chủ đề N"` **vượt quá** chương trình.
+- **Giới hạn đã biết, không được hứa quá:** rule **không** tự phân loại câu vào bài nào.
+  Khớp từ khóa với 34 bài là bằng chứng quá yếu, sẽ báo oàn. Muốn có phân bổ theo chủ đề thì
+  phải đo độ tin cậy trên gold-set trước, không đoán.
+
+**Đo thật:**
+| Câu | Kết quả |
+|---|---|
+| *"Theo **Bài 35** của sách…"* (ngoài 34) | `ngoai_pham_vi_sgk/review` ✅ |
+| *"Nội dung **Chủ đề 7**…"* (ngoài 6) | `ngoai_pham_vi_sgk/review` ✅ |
+| *"Theo **Bài 19**, câu lệnh rẽ nhánh IF…"* | im lặng ✅ |
+| *"Nội dung **Chủ đề 5**…"* | im lặng ✅ |
+| *"Trong Python, câu lệnh rẽ nhánh dùng để làm gì?"* (không nhắc số bài) | im lặng ✅ — không đoán bài |
+| *"Bài 99"* ở môn chưa có mục lục | im lặng ✅ |
+
+**Hướng mở rộng (cần đo trước khi làm):** nạp mục lục cho Lý/Hóa/Sinh 10-12 → kiểm tra độ phủ
+đa môn; và đây là nền để sau này làm **báo cáo phân bổ theo chủ đề** nếu tìm được cách phân loại đáng tin.
+
+### Thử RAG thật với SGK Tin học 10 (12/10/2026) — kỹ thuật chạy được, CHẤT LƯỢNG THÌ HỎNG
+
+**Đo thật với `tin10.pdf` (170 trang, 315.591 ký tự, có lớp chữ):**
+| Bước | Kết quả |
+|---|---|
+| Nạp | ✅ 540 chunk, 301.242 ký tự, **không bị cắt**, 39,4 giây |
+| **Chi phí embedding thật** | **$0.015 = 376đ** (đúng như ước tính 400–600đ) |
+| Dung lượng vector | 1,05 MB |
+| Truy vấn 6 câu (1 lượt) | 599ms, điểm 0,53–0,77 |
+
+**Sửa 2 lỗi phát hiện khi nạp:**
+- `BOOK_MAX_CHARS` 300.000 → **500.000** (file 315.591 ký tự, giữ nguyên đặt 300k sẽ **cắt mất ~5%**).
+- `EMBED_PRICE_PER_1K_CHARS` 0 → **0.00005** (để 0 thì `costUSD` luôn = 0, tưởng không tốn tiền — sai).
+
+**NHƯNG nội dung trích xuất bị HỎNG FONT — khoảng 1/3 ký tự:**
+```
+"K{QJ WLQ Yj [ӱ Ot WK{QJ WLQ"      ← lẽ ra: "CÂU LỆNH RẼ NHÁNH"
+"WKu{QJ EiR ɑ́ ̝̣  ɥɑ́ if"          ← lẽ ra: "CÂU LỆNH RẼ NHÁNH IF"
+```
+- Nguyên nhân: font nhúng **không có ToUnicode CMap** dùng được → pdf.js trả **mã glyph**
+  thay vì ký tự. KHÔNG phải phép thay 1:1 (`CÂU` 3 ký tự → `K{QJ` 4 ký tự) nên **không giải mã được bằng bảng mã**.
+- **Hệ quả truy vấn (đo được):** *"Một byte tương đương bao nhiêu bit?"* → trả **Bài 8 Mạng máy tính**
+  thay vì **Bài 4 Hệ nhị phân**; *"Vòng lặp viết bằng từ khóa nào?"* → trả **Bài 19 Rẽ nhánh IF**
+  thay vì Bài 20/21. Trúng được là nhờ các từ Latin còn sót (`if`, `while`, `for`, `def`, `return`) và heading ASCII.
+- **Đã XOÁ sách khỏi DB** — phục vụ trích dẫn văn bản rác cho GV là mất uy tín ngay lần đầu,
+  đúng thứ đang tránh.
+
+**Máy hiện không có** `pdftotext`, `pdfjs-dist`. Có Python 3.12.
+
+**Đã thử hướng A (`pdfjs-dist` 6.4.299 + CMap + standard fonts) — THẤT BẠI, có bằng chứng:**
+pdf.js hiện đại cho kết quả **hỏng y hệt** (33% ký tự lạ, nội dung giống hệt bản cũ).
+→ Nguyên nhân **không nằm ở thư viện trích xuất** mà nằm ở bản thân file PDF:
+font nhúng **không mang ToUnicode CMap** nên **không thư viện nào khôi phục được** ký tự.
+Đã gỡ `pdfjs-dist` khỏi deps (không giữ dep chết). Máy không có `pdftotext`; có Python 3.12.
+
+Quan sát thêm: PDF **dùng nhiều font lẫn nhau** — tiêu đề ("BÀI 19 CÂU LỆNH RẼ NHÁNH IF")
+thì đọc được, còn phần thân bài thì hỏng. Trang 102 có cả hai loại trong cùng trang.
+→ Lọc theo trang cũng không cứu được, vì một chunk trộn cả hai.
+
+**Hướng đi còn lại (chọn trước khi làm tiếp):**
+- **B** — OCR (tesseract qua Python): chính xác hơn nhưng 170 trang + §11 đang CẤM OCR.
+- **C** — bảng mã VNI/TCVN3: bằng chứng cho thấy **không map 1:1** → hiệu suất thấp.
+- **D (khuyến nghị)** — bỏ RAG SGK PDF, giữ hướng hợp pháp: mục lục (đã xong) + tài liệu mở.
+  **Thử trước:** tìm bản **DOCX** của cùng cuốn sách (DOCX luôn chứa Unicode đúng) hoặc
+  PDF của bộ khác được xuất tốt hơn. Đây là cách rẻ nhất để có RAG thật.
+
+---
+
+### 19. OCR + probe chất lượng: SGK Tin học 10 ĐÃ VÀO ĐƯỢC KHO (13/10/2026)
+
+Đã chọn hướng **B (OCR)**. Bằng chứng chốt được bổ sung bằng **parser thật**, không phải grep:
+mở `tin10.pdf` bằng pdf.js 2.0.550, trang 102 dùng 10 font tên `g_d0_f1..f10`
+(dấu hiệu Ghostscript Distiller) và **10/10 đều không có `ToUnicode`, không nhúng font**.
+→ Bảng ánh xạ glyph→Unicode **không tồn tại trong file**, không thư viện nào đọc được.
+
+**Cài đặt (không commit gói nhị phân, xem `.gitignore`):**
+```powershell
+winget install --id UB-Mannheim.TesseractOCR -e
+winget install --id oschwartz10612.Poppler -e
+# gói tiếng Việt (bản chính xác cao, ~7,4MB):
+Invoke-WebRequest https://github.com/tesseract-ocr/tessdata/raw/main/vie.traineddata `
+  -OutFile backend/vendor/tessdata_best/vie.traineddata
+```
+
+**Kết quả OCR đo thật — 170/170 trang, 0 trang rỗng:**
+| Chỉ số | Trước (text layer) | Sau (OCR) |
+|---|---|---|
+| Ký tự đọc được | 61,4% | **99,7%** |
+| Chunk nạp được | (rác) | **579 chunk** |
+| Số bài nhận diện | 8/34 | **34/34** |
+
+```bash
+node -e "import('./src/modules/extract/ocrExtractor.js').then(m=>console.log(m.ocrStatus()))"
+# -> { available: true, tesseract, pdftoppm, tessdata, missing: [] }
+```
+
+**Đồng hồ 9 phút là chấp nhận được, nhưng phải có cache.** `sha256(file) -> .cache/ocr/*.json`
+(đã git-ignore). Nạp lại cùng file: **9 phút → 38 giây**. Đo thật: `pdftoppm` render 170 trang
+@300dpi mất **255s**, còn mỗi trang OCR ~3,6s — nên timeout render tách riêng (30 phút),
+không dùng chung timeout từng trang, nếu không sẽ giết đúng lúc sắp xong.
+
+**Nguyên tắc quan trọng nhất của phần này — chặn trích dẫn bịa:**
+
+PDF hỏng font **vẫn trả về "text"**. Nạp nó thì RAG tìm trong chữ rác rồi trả trích dẫn
+*trông rất có căn cứ nhưng hoàn toàn sai* — tệ hơn không có trích dẫn.
+→ `modules/extract/textQuality.js`: đo tỉ lệ ký tự hợp lệ **trước** khi nạp, từ chối file
+rác kèm lý do cụ thể (`TEXTBOOK_UNREADABLE`).
+
+**Ba lỗi tự đo sai đã bị phát hiện và sửa — đáng ghi lại vì dễ tái phạm:**
+1. Liệt kê ký tự hợp lệ **chỉ có chữ HOA** → chữ thường bị tính nhầm là hỏng, "33% rác" thành **61% rác thật**.
+2. Thiếu dải ký hiệu Toán (`≤ ≥ ≠ × ÷ ⇒ ∈ √`) → đề Toán/Lý hợp lệ sẽ bị **quy oan** là file hỏng.
+   → nhận diện theo **DẢI UNICODE**, không liệt kê chữ thủ công.
+3. Tỉ lệ "chữ cái / tổng ký tự" loại oan tiêu đề kết thúc bằng số 2 chữ số ("Chủ đề số 10" = 0,58 < 0,6).
+   → tính trên **phần có nghĩa** (bỏ khoảng trắng và số).
+
+**Nhãn chương: mục lục là nguồn chuẩn, KHÔNG dùng tiêu đề thân bài.**
+Thân sách chỉ in "BÀI 17" (chỉ số, không kèm tên) nên không định vị bằng tên được;
+tiêu đề đầm lại bị OCR bẩn (`BÀI Ð` = Bài 6, `BÀI VÀ DỮ LIỆU VĂN BẢN` mất số).
+Nên: đọc **mục lục** (tên đúng + số trang thật), rồi hiệu chỉnh bằng các mỗc "BÀI N" đứng
+riêng trong thân (4 mỗc, phân bố đều cả sách) và **nội suy theo từng đoạn**.
+- Quy đổi tuyến tính thô đã thử và **sai**: mật độ chữ mỗi trang không đều (trang có hình,
+  mục lục dày chữ) → lệch dần tới **11 trang**, đủ gán "rẽ nhánh if" (Bài 19) thành Bài 23.
+- Độ chính xác sau khi hiệu chỉnh: **13/16 mốc đúng (81%)**, 3 lỗi đều lệch ±1 bài ở ranh giới bài.
+  Đây là nhãn trích dẫn đi kèm số trang + `page_source='estimated'`, nên mức này chấp nhận được.
+
+**Truy vấn thật sau khi nạp (đã kiểm chứng nội dung, không chỉ điểm số):**
+| Câu hỏi | Kết quả |
+|---|---|
+| "Câu lệnh rẽ nhánh IF" | Bài 19 — Câu lệnh rẽ nhánh if, tr.105 ✅ |
+| "Biến và lệnh gán là gì" | Bài 17 — Biến và lệnh gán, tr.97 ✅ |
+| "Xâu kí tự trong Python" | Bài 25 — Một số lệnh làm việc với xâu kí tự, tr.123 ✅ |
+| "An toàn trên không gian mạng" | Bài 9 — An toàn trên không gian mạng, tr.49 ✅ |
+
+Mọi trích dẫn từ sách OCR **hiện cảnh báo bắt buộc**:
+`[Nguồn 1: ... — Bài 25 — ... — tr.123 [OCR: có thể sai chính tả, hãy đối chiếu bản gốc]]`
+
+**Còn nợ (không che giấu):** OCR tiếng Việt có dấu sai chính tả ở từ in đậm
+(`THIẾT`→`THIÊT`, `có`→`vâ`). Đây là lý do cảnh báo trên là bắt buộc, không phải tuỳ chọn.
+Chưa có gold-set GV nên **chưa đo được** precision/recall thật của RAG.
+
+---
+
+### 20. MỞ CỬA SỔ RAG + SỐ TRANG THẬT (13/10/2026)
+
+**Vấn đề phát hiện khi rà lại:** grep toàn bộ `frontend/src` cho `citations`,
+`/textbooks`, `/references` → **0 kết quả**. Backend có đầy đủ trích dẫn và API đã trả,
+nhưng **chưa màn hình nào dùng tới** — GV chưa từng nhìn thấy một trích dẫn nào.
+`E_Report` còn hiện `MOCK_SAMPLE_REPORT` với nội dung bịa ("Diện toán đám mây").
+→ RAG là **hạ tầng chưa có cửa sổ**. Chặn tính năng là việc này, không phải chất lượng truy vấn.
+
+**P0 — mở cửa sổ (đã xong):**
+
+| Việc | File |
+|---|---|
+| Hiện trích dẫn thật dưới từng câu, kèm tên sách/chương/trang/điểm + cảnh báo OCR | `components/CitationBox.jsx` (mới) |
+| Nối vào card câu hỏi | `components/QuestionCard.jsx` |
+| Màn nạp + quản lý tài liệu (tab "Tài liệu SGK"), có cảnh báo thời gian OCR | `pages/F_Knowledge.jsx` (mới) |
+| Báo cáo: danh mục trích dẫn + thống kê "câu nào chưa có nguồn" | `pages/E_Report.jsx` |
+| Báo cáo mẫu gắn nhãn **DỮ LIỆU GIẢ**, banner cảnh báo nếu nguồn là OCR | `pages/E_Report.jsx` |
+| Xoá dòng ghi cứng "Bộ sách tham chiếu: Kết nối tri thức / Cánh diều" (sẽ nói dối) | `pages/E_Report.jsx` |
+
+**P1 — số trang THẬT thay cho "ước lượng":**
+OCR chạy **từng trang** nên biết chính xác đoạn text nào thuộc trang nào. Trước đây
+`ocrPdf` gộp bằng `\n\n` rồi `estimatePage()` suy trang từ tỉ lệ ký tự → luôn lệch.
+- `ocrExtractor` trả `pageSpans: [{page,start}]` (mọi biến đổi chuẩn hoá phải xảy ra
+  **trước** khi tính offset, nếu không span lệch hết).
+- `ingest` gán `page_source='real'` cho chunk có span → **579/579 chunk** có trang thật.
+- Cache OCR có **phiên bản** (`CACHE_VERSION`): bản cũ thiếu `spans` bị loại thay vì
+  âm thầm trả kết quụ thiếu thông tin.
+
+**Phát hiện quan trọng khi làm P1 — trang in ≠ trang PDF:**
+Số trang mục lục là trang **in**, còn span là trang **PDF**; lệch nhau hằng số bằng số
+trang lời đầu. Bỏ qua thì **mọi nhãn chương lệch đúng 1 bài về phía trước**.
+- Không đo từ chân trang: đo thật, chân trang có số nhưng cũng có số trong ảnh/bảng,
+  chỉ **5/113 trang** cho lệch đúng → độ tin cậy không đủ.
+- Cách dùng: các mỗc **chắc chắn** (`BÀI 17` đứng riêng trong thân sách) ghép với số trang
+  mục lục, chỉ chấp nhận lệch khi ≥60% mỗc thống nhất, nếu không trả `null`.
+  `detectPageOffset()` đo được **1** từ 4 mỗc, không hardcode.
+- Sau khi hiệu chỉnh: tra chương theo trang thật, kiểm tay 15 trang rải khắp sách →
+  **nhãn đúng hết** (tr.22→Bài 4 nhị phân, tr.98→Bài 18 vào ra, tr.107→Bài 20 lặp for).
+
+**Phát hiện thứ hai — lệch tên môn làm RAG chết lặng:**
+Sách nạp với `subject="tin_hoc"`, đề dùng `subject="Tin học"` → SQL lọc không khớp →
+`questions_with_source: 0`, GV chỉ thấy "chưa có nguồn" chứ không hiểu vì sao.
+Sửa: `modules/knowledge/keys.js` chuẩn hoá 1 lần lúc nạp, lưu cột `*_key`
+(`subject_key`/`grade_key`/`book_series_key`) + backfill dữ liệu cũ. SQLite không có
+hàm bỏ dấu nên chuẩn hoá phải làm ở JS, không làm được bằng `REPLACE` trong SQL.
+Kiểm chứng: `"Tin học"`, `"tin học"`, `"Tin hoc"`, `"tin_hoc"` → cùng kết quả; môn khác vẫn bị lọc đúng.
+
+**Câu hỏi KHÔNG có nguồn giờ nói ra thay vì im lặng.** API trả `rag_status` từng câu
+(`found` / `no_reference_found` / `off`) + `rag_reason`. Trước đó UI không có trường này,
+nên "không tìm thấy" trông giống hệt "chưa đối chiếu" — GV dễ tưởng đề đã được kiểm.
+
+**Chạy thật end-to-end (đề 3 câu Tin học 10, chạy qua `runCheck` thật):**
+```
+Câu 1 (rẽ nhánh theo điều kiện) → Bài 19 Câu lệnh rẽ nhánh if, tr.103/104  [real, ocr]
+Câu 2 (biến dùng để làm gì)    → Bài 17 Biến và lệnh gán,      tr.92/94   [real, ocr]
+Câu 3 (lặp số lần biết trước)  → Bài 20 Câu lệnh lặp for,      tr.106     [real, ocr]
+```
+Cả 3 câu trả đúng **số bài**. Trước thay đổi này cùng bộ câu hỏi đó gán lệch 1–4 bài.
+
+**Test: 174/174 xanh** (thêm `tests/ocr-quality.test.js` — 14 test cho đo chất lượng,
+OCR, dò chương, lệch trang, khoá lọc).
+
+**Còn nợ:**
+- Chưa có job queue: `POST /api/textbooks` là đồng bộ, PDF cần OCR sẽ mất vài phút
+  và có thể vượt timeout proxy. Đã hiện cảnh báo trên UI nhưng **chưa xử lý triệt để**.
+- Chưa re-rank: hiện chỉ cosine thuần.
+
+---
+
+### 21. GOLD-SET + ĐO RAG — phát hiện hệ thống BỊA TRÍCH DẪN 100% (13/10/2026)
+
+**Vấn đề:** mọi con số trước đó đều là "hệ thống trả về gì", chưa có gì chứng minh
+"hệ thống trả về **đúng** không". Không đo được thì không calibrate được ngưỡng.
+
+**Bộ công cụ (`backend/scripts/gold/`):**
+- `build-draft.mjs` — chọn 34 đoạn rải đều 34 bài, nhờ AI sinh 1 câu trắc nghiệm
+  từ mỗi đoạn, **ghi lại id đoạn gốc** làm đáp án của bài toán truy vấn.
+  Prompt cấm hỏi lại nguyên văn đoạn và cấm hỏi thứ không có trong đoạn.
+- `eval-rag.mjs` — đo `hit@1 / hit@3 / MRR / độ đúng nhãn chương`, quét ngưỡng, in ra
+  **những ca sai để soi** (không phải để khoe), và cảnh báo nếu câu ngoài sách vẫn
+  bị gán trích dẫn.
+
+**Điểm mấu chốt: có hai loại câu hỏi, loại thứ hai mới là câu hỏi khó.**
+- `in_domain` — câu có câu trả lời trong sách → đo recall.
+- `out_domain` — câu **không** có trong sách (hỏi Toán/Lịch sử cho sách Tin học), viết tay
+  không sinh từ sách → đo **tỉ lệ bịa trích dẫn**. Đây là lời hứa cốt lõi của sản phẩm.
+
+### KẾT QUẢ ĐO (43 câu, `sách tin10.pdf`)
+
+| Chỉ số | Trước (ngưỡng 0.45) | Sau (ngưỡng 0.7) |
+|---|---|---|
+| hit@1 | — | **97%** |
+| hit@3 / MRR | — | **97% / 0.970** |
+| Nhãn chương đúng | — | **88%** |
+| **Bịa trích dẫn câu ngoài sách** | **100%** | **0%** |
+
+```
+Phân phối điểm (điểm nhỏ nhất → lớn nhất):
+  câu CÓ trong sách (33): 0.682 | p10 0.730 | trung vị 0.793 | max 0.874
+  câu NGOÀI sách   (10): 0.558 | p10 0.558 | trung vị 0.577 | max 0.655
+Quét ngưỡng: 0.6 -> bịa 40% | 0.65 -> 10% | 0.70 -> 0% (hit@1 không đổi)
+```
+
+**Ngưỡng cũ 0.45 nằm dưới CẢ HAI nhóm** → mọi câu đều được gán nguồn, kể cả
+*"Tính 12×12+5 chia hết cho bao nhiêu?"*. Đã đổi `RAG_MIN_TOP_SCORE` 0.45 → **0.7**
+(cả trong `ragConfig()` và `.env`, có ghi chú để không ai hạ nhầm).
+
+**Kiểm chứng lại trong pipeline thật** (`runCheck`, đề 5 câu: 3 câu Tin học + 2 câu
+Toán/Vật lý):
+```
+Câu 1 rẽ nhánh theo điều kiện -> Bài 19 Câu lệnh rẽ nhánh if, tr.103/104  [real]
+Câu 2 biến dùng để làm gì    -> Bài 17 Biến và lệnh gán, tr.92/94         [real]
+Câu 3 lặp số lần biết trước  -> Bài 20 Câu lệnh lặp for, tr.106           [real]
+Câu 4 12 x 12 + 5            -> no_reference_found  (đúng: không có trong sách)
+Câu 5 đơn vị dòng điện SI    -> no_reference_found  (đúng: không có trong sách)
+```
+
+### Hai bài học về bộ đo — đáng ghi vì cả hai đều cho kết quả ĐÚNG MÀ SAI
+
+1. **`eval-rag.mjs` quên import `dotenv`** → chạy bằng engine `hash` offline, điểm ~0.03,
+   hit@1 = **0%**, và "bịa trích dẫn = **0%**" — con số đẹp nhất trong báo cáo hoàn toàn
+   **giả**, chỉ vì chẳng cái gì đạt ngưỡng cả. Đã thêm chặn: script từ chối chạy nếu
+   engine ≠ `gemini`. Số liệu phải **bác bỏ** được chính nó.
+2. **`citations` không có trường `id`** → mọi phép so khớp đoạn đúng đều ra 0%.
+   Sửa tại `retrieve.js`. Và sửa luôn 2 test (`knowledge.test.js`) đang vô tình phụ thuộc
+   ngưỡng: chúng kiểm tra lọc SQL và hiệu năng, không phải chính sách ngưỡng, nên đã
+   ghim `minTopScore: 0` cho đúng thứ cần đo.
+
+### Độ tin cậy của chính bộ đo — nói thẳng
+
+- **43 câu, 0/43 đã được GV duyệt** (`reviewed: false`) — câu hỏi do MÁY sinh, GV phải
+  đọc lại và sửa câu sai. Script tự in cảnh báo này ở đầu báo cáo.
+- **Khoảng cách phân tách chỉ 0.027** (0.655 vs 0.682) trên 43 câu. Chọn 0.7 là hợp lý
+  nhưng **chưa chắc chắn**; cần thêm câu ngoài miền và nhiều câu hơn mới khẳng định.
+- Vì sao có thể xử lý ngay nếu cần: ngưỡng là biến cấu hình, sửa 1 dòng là đo lại được.
+
+**Bước tiếp cần người:** mở `backend/scripts/gold/gold-draft.json`, đọc 33 câu, sửa câu
+sai, đổi `"reviewed": true`. Càng nhiều câu ngoài miền càng tốt — hiện mới có 10.
+
 ### Chưa làm (còn nợ)
+- **Phần B** — Ma trận 40-30-20-10: cột `questions.cognitive_level` **đã tạo nhưng chưa dùng**;
+  `E_Report.jsx:20-39` vẫn là **mock cứng** (`summary`, `matrix_gdpt_2018`) — phải thay bằng dữ liệu thật.
+  Thiết kế đã chốt: **GV gắn nhãn** (dropdown), **code** kiểm tỷ lệ (dung sai ±5 điểm %),
+  **không** để LLM tự phân loại mức độ tư duy.
+- **Phần C** — Giá theo đề/tháng: `quota.js` chưa có `monthly_exam_quota`/`exams_used_this_month`.
+  Cần vì khách luyện tập hằng ngày dùng ~2.700 câu/tháng, ngân sách 200k chỉ đủ ~55 GV chứ không 150.
 - **T15** số trang SGK vẫn là `estimatePage` nội suy → `page_source='estimated'`, **chưa phải trang thật**.
-- **T16** `EMBED_PROVIDER` vẫn mặc định `hash` (chưa bật `gemini` — cần API key).
-- **T17** RAG **chưa** nối vào `runCheck`; bảng `citations` mới có, chưa có dữ liệu.
-- **T19** chưa có model 2 tầng/escalation. **T20** chưa có DOCX.
-- `runCheck` vẫn gọi LLM **tuần tự** trong vòng lặp → đề 50 câu sẽ chậm.
-- Token trong `ai_cost_log` hiện là ước lượng, chưa phải usage thật từ provider.
+- **T16** `EMBED_PROVIDER` vẫn mặc định `hash` (chưa bật `gemini` — cần API key). **Đây là việc chặn
+  chất lượng trích dẫn**, xem phát hiện ở T17.
+- **T19** chưa có model tầng 2/escalation (chỉ có tầng 1). **T20** chưa có DOCX.
+- `runCheck` vẫn gọi LLM **tuần tự** trong vòng lặp → đề 50 câu sẽ chậm khi AI thật sự chạy.
+- `aiReview/provider.js` (route phụ `/api/ai-review`) vẫn là adapter riêng, chưa hợp nhất với `llm/provider.js`.
+- FE chưa hiển thị `citations[]` ở màn C (báo cáo E đã hiện nhờ `source_reference`).
+- `docx` **chưa có** trong `backend/package.json` (chỉ cors/dotenv/express/mammoth/multer/pdf-parse).
 
 ## 13. Định vị kiếm tiền: lớp lọc thứ 2 sau ChatGPT/Gemini (chốt 12/10/2026)
 
@@ -455,22 +935,29 @@ Bản task cũ (không có ngày, trùng ID với §18.2) đã **bị thay thế
 | (→ T19) | Gate AI có điều kiện + log token/cost | E2E 10 câu <3 phút, hỏng JSON có fallback |
 | (→ T20) | Report DOCX biên bản tổ + upsell quota | ≥1 GV thật quote "báo cáo này nộp tổ được" |
 
-## 18. Rà soát plan ↔ code (cập nhật 12/10/2026) — 6 sai lệch đã biết
+## 18. Rà soát plan ↔ code (cập nhật 12/10/2026) — 3/6 sai lệch đã đóng, UI/rules vượt plan
 
 §13–17 mô tả hệ thống như đã có đủ 7 stage. Rà code thực tế cho thấy 6 chỗ **plan đẹp hơn code**,
 phải sửa code (task T13–T20 ở §18.2) thì plan mới đúng.
-Trạng thái cập nhật 12/10/2026: **T13, T14, T18 đã code xong** (xem §12.6) — còn T15/T16/T17 là
-những khoảng trống nghiêm trọng nhất.
+Trạng thái cập nhật 12/10/2026: **T13, T14, T17, T18 đã code xong** (xem §12.8) — còn lại là
+T15 (trang thật), T16 (embedding thật), T19 (2 tầng model), T20 (DOCX).
+
+**Việc vượt plan (không có task riêng):**
+- Rules nâng cao: entropy, cú pháp dấu hỏi, từ khóa nháp, phương án dummy/quá ngắn (§12.4).
+- Dedup findings theo category trong aggregator (§12.4).
+- Gom thẻ findings theo câu + dropdown xuất file + bỏ nhận xét sư phạm trong E_Report (§12.7).
+- Ẩn choices-grid cho câu tự luận/thiếu nội dung trong B_Input (§12.7).
+- 103 tests xanh (từ 82 ban đầu).
 
 ### 18.1. Sáu sai lệch (mức độ chặn)
 
 | # | Plan nói | Code thật | Chặn? | Task | Trạng thái |
 |---|----------|-----------|-------|------|-----------|
-| 1 | §14: RAG là stage trong pipeline | `routes/checks.js` (`runCheck`) chạy rules → solver → LLM → aggregate, **không gọi `retrieve()`**. RAG chỉ chạy ở route phụ `/api/ai-review` và findings đó không vào `findings` của check → báo cáo E không thấy trích dẫn SGK | **Cao** | T17 | ❌ Chưa làm |
+| 1 | §14: RAG là stage trong pipeline | ~~`runCheck` không gọi `retrieve()`~~ | **Cao** | T17 | ✅ Xong (`retrieveMany` 1 lượt/đề) |
 | 2 | §16: ingest 30–50 PDF chương | `extract/extract.js` đặt `MAX_TEXT_CHARS = 20000` và ingest dùng chung → chương SGK 60k–150k ký tự chỉ còn ~20% | **Cao** | T14 | ✅ Xong (profile `book`, 300k) |
 | 3 | §13/§16: "trích dẫn SGK trang X" | `pdfExtractor` trả text phẳng + `numpages`; `estimatePage` nội suy theo tỉ lệ ký tự → số trang là ước lượng | **Cao** | T15 | ❌ Chưa (đã có cột `page_source` để đánh dấu) |
 | 4 | §16: RAG phục vụ cả bộ SGK | `retrieve.js` kéo toàn bảng chunks rồi filter trong JS; embedding lưu JSON | **Cao** | T13 | ✅ Xong (lọc SQL, BLOB, 2 pha) |
-| 5 | §15: `hash` embedding "0đ, đủ cho pilot" | `embed.js` chỉ n-gram 2–4 + bucket 512 chiều, không có ngữ nghĩa | Trung bình | T16 | ❌ Chưa (cần API key) |
+| 5 | §15: `hash` embedding "0đ, đủ cho pilot" | `embed.js` chỉ n-gram 2–4 + bucket 512 chiều, không có ngữ nghĩa. **Đã đo (T17): câu không liên quan vẫn 0.30, nên ngưỡng 0.15 không lọc được gì** | **Cao** (đã nâng từ Trung bình) | T16 | ❌ Chưa (cần API key) |
 | 6 | §13/§15.4: có paywall `QUOTA_EXCEEDED` | `createCheck` chỉ `used_this_month += N`, không so `monthly_quota`; `LLM_PRICE_IN/OUT=0` nên `costOf()` luôn 0 | **Cao** | T18 | ✅ Xong (402 + `upgrade_hint` + `ai_cost_log`) |
 
 Ngoài ra: `docx` **chưa có** trong `backend/package.json` (chỉ cors/dotenv/express/mammoth/multer/pdf-parse)
@@ -486,18 +973,30 @@ Task ở §17.2 đã ánh xạ vào bảng dưới: T13 (perf RAG), T14 (giới 
 T16 (embedding gemini), T17 (RAG vào pipeline), T18 (paywall + đo chi phí), T19 (model 2 tầng),
 T20 (DOCX), T21 (pilot đo thật), T22 (nộp).
 
-| ID | Ngày | Việc | Nghiệm thu |
-|----|------|------|-----------|
-| T13 | 13–14/10 | Migration `chunks.embedding` → **BLOB float32** + bảng `citations` + `retrieve()` lọc SQL | `retrieve()` 20k chunks <300ms; `knowledge.test.js` xanh; backup `data/soide.db` trước khi migrate |
-| T14 | 14–15/10 | Profile giới hạn sách `BOOK_MAX_MB=30`, `BOOK_MAX_CHARS=300000`; `extractFromBuffer({maxChars})` | Ingest 1 chương Lý 10 thật → `truncated:false`, `chunk_count` 150–400 |
-| T15 | 15–16/10 | pdf per-page thật (`pagerender`) + chunk theo trang + cột `page_source` | Chunk ở trang 2 → `page=2, page_source='real'`; đường parse đề thi không đổi hành vi |
-| T16 | 16–17/10 | Bật `EMBED_PROVIDER=gemini`; `hash` chỉ còn đường test | Test dùng mock engine; ghi chi phí embedding nạp 1 bộ sách vào nhật ký |
-| T17 | 17–18/10 | **RAG vào `runCheck`** + citations gắn vào findings + màn C + báo cáo E | `GET results` trả `citations[]`; báo cáo in "SGK tr.X — Chương Y (trang thật/ước lượng)" |
-| T18 | 18–19/10 | **Paywall**: chặn `monthly_quota` → `QUOTA_EXCEEDED` + `upgrade_hint`; thêm `used_ai_this_month`, `tokens_in/out`, `cost_usd`; `/me` trả `quota_left` | Free vượt quota → 402 kèm `upgrade_hint`; FE hiện banner upsell; điền `LLM_PRICE_IN/OUT` thật |
-| T19 | 19–20/10 | Model 2 tầng + escalation `strong` theo từng câu + hiện "N câu chưa kiểm tra AI" | Chuyển `LLM_MODEL` qua `.env` là đổi được cả tầng; báo cáo ghi model đã dùng |
-| T20 | 20–21/10 | Xuất DOCX biên bản (thêm dep `docx`) | File Word mở ra: tiếng Việt đúng dấu, có bảng cảnh báo + citations + scope note + decisions_log |
-| T21 | 21–23/10 | E2E + thử GV thật + **đo `cost_usd` thật 2 tuần** | Bảng precision/recall + **đơn giá thực/câu** → ghi đè §15.2 → chốt giá Premium (§15.4) |
-| T22 | 24–25/10 | Đệm, quay demo 90s, chụp ảnh B→C→E | Nộp link BTC trước 20h 25/10 |
+| ID | Ngày | Việc | Nghiệm thu | Trạng thái |
+|----|------|------|-----------|-----------|
+| T13 | 13–14/10 | Migration `chunks.embedding` → **BLOB float32** + bảng `citations` + `retrieve()` lọc SQL | `retrieve()` 20k chunks <300ms; `knowledge.test.js` xanh | ✅ Xong |
+| T14 | 14–15/10 | Profile giới hạn sách `BOOK_MAX_MB=30`, `BOOK_MAX_CHARS=300000`; `extractFromBuffer({maxChars})` | Ingest 1 chương Lý 10 thật → `truncated:false`, `chunk_count` 150–400 | ✅ Xong |
+| T15 | 15–16/10 | pdf per-page thật (`pagerender`) + chunk theo trang + cột `page_source` | Chunk ở trang 2 → `page=2, page_source='real'`; đường parse đề thi không đổi hành vi | ❌ Chưa |
+| T16 | 16–17/10 | Bật `EMBED_PROVIDER=gemini`; `hash` chỉ còn đường test | Test dùng mock engine; ghi chi phí embedding nạp 1 bộ sách vào nhật ký | ❌ Chưa |
+| T17 | 17–18/10 | **RAG vào `runCheck`** + citations gắn vào findings + màn C + báo cáo E | `GET results` trả `citations[]`; báo cáo in "SGK tr.X — Chương Y (trang thật/ước lượng)" | ❌ Chưa |
+| T18 | 18–19/10 | **Paywall**: chặn `monthly_quota` → `QUOTA_EXCEEDED` + `upgrade_hint`; `ai_cost_log`; `/me` trả `quota_left` | Free vượt quota → 402 kèm `upgrade_hint`; FE hiện banner upsell | ✅ Xong |
+| T19 | 19–20/10 | Model 2 tầng + escalation `strong` theo từng câu + hiện "N câu chưa kiểm tra AI" | Chuyển `LLM_MODEL` qua `.env` là đổi được cả tầng; báo cáo ghi model đã dùng | ❌ Chưa |
+| T20 | 20–21/10 | Xuất DOCX biên bản (thêm dep `docx`) | File Word mở ra: tiếng Việt đúng dấu, có bảng cảnh báo + citations + scope note + decisions_log | ❌ Chưa |
+| T21 | 21–23/10 | E2E + thử GV thật + **đo `cost_usd` thật 2 tuần** | Bảng precision/recall + **đơn giá thực/câu** → ghi đè §15.2 → chốt giá Premium (§15.4) | ❌ Chưa |
+| T22 | 24–25/10 | Đệm, quay demo 90s, chụp ảnh B→C→E | Nộp link BTC trước 20h 25/10 | ❌ Chưa |
 
 Thứ tự ràng buộc: T13 → T14 → T15 → T17 (RAG chỉ đáng giá khi trang thật + không cắt sách + không chết perf).
 T18–T20 độc lập nhau, làm song song nếu còn nhân sự. T21 là cổng quyết định giá.
+
+---
+
+### 22. KHÔI PHỤC TOÀN BỘ 100% SGK TIN HỌC 10 (15/10/2026)
+- **Vấn đề phát hiện:** File `tin10.pdf` trong database trước đây nạp qua text-layer bị dạt mã font (lỗi ánh xạ CID/Cyrillic), khiến 494/512 đoạn chứa ký tự rác (`3KҫQ PӅP...`), dẫn đến RAG bị mù khi tìm kiếm các khái niệm như "phần mềm độc hại".
+- **Giải pháp triệt để:**
+  1. Nâng cấp `textQuality.js`: Tự động phát hiện lỗi mã hóa font khi xuất hiện ký tự Cyrillic bất thường (>10 ký tự) hoặc tỉ lệ hợp lệ < 95%, tự động kích hoạt OCR.
+  2. Dùng Tesseract OCR (`tessdata_best`) quét toàn bộ 170 trang từ ảnh gốc của `tin10.pdf` (289.691 ký tự tiếng Việt chuẩn 99.995%).
+  3. Chunk hóa lại toàn bộ sách thành **579 đoạn sạch 100%** (0 đoạn lỗi font).
+  4. Tính toán lại vector embeddings ngữ nghĩa thật (`gemini/gemini-embedding-001`) cho toàn bộ 579 đoạn.
+- **Nghiệm thu:** Truy vấn thử nghiệm trên 3 chủ đề khác nhau (Phần mềm độc hại - Bài 8/9; Lặp `for` - Bài 20; Rẽ nhánh `if` - Bài 19) đều đạt điểm tương đồng cao (>0.75 - 0.82) và trích xuất chính xác 100% số trang thật và bài học trong SGK.
+

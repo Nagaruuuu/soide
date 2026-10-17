@@ -2,7 +2,8 @@ export async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const e = new Error(data.message_vi || "Lỗi hệ thống.");
+    const detail = data.message_vi || data.error || (r.status ? `Lỗi kết nối máy chủ (${r.status})` : "Lỗi hệ thống.");
+    const e = new Error(detail);
     e.code = data.error_code; e.retryable = data.retryable;
     throw e;
   }

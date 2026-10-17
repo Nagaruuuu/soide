@@ -60,5 +60,24 @@ test("question_stats: cùng nguồn findings, phân biệt câu lỗi/cảnh bá
       { question_id: "b", severity: "hint" },
     ]
   );
-  assert.deepEqual(st, { total: 3, with_issue: 2, errors: 1, warnings: 0, infos: 1, ok: 1 });
+  assert.deepEqual(st, {
+    total: 3, with_issue: 2, errors: 1, warnings: 0, infos: 1, ok: 1,
+    ai_checked: 0, ai_skipped: 3,
+  });
+});
+
+// 5b. Phủ kín AI: câu đã gọi AI đếm vào ai_checked, còn lại là ai_skipped.
+test("question_stats: ai_checked/ai_skipped phản ánh đúng câu đã qua AI", async () => {
+  const { buildQuestionStats } = await import("../src/modules/stats/stats.js");
+  const st = buildQuestionStats(
+    [{ id: "a", ai_checked: 1 }, { id: "b", ai_checked: 1 }, { id: "c", ai_checked: 0 }],
+    [{ question_id: "c", severity: "review" }]
+  );
+  assert.equal(st.ai_checked, 2);
+  assert.equal(st.ai_skipped, 1);
+  assert.equal(st.ai_checked + st.ai_skipped, st.total, "tổng phải khớp số câu");
+  // Câu chưa có cột ai_checked (dữ liệu cũ) vẫn phải đếm đúng, không NaN
+  const old = buildQuestionStats([{ id: "x" }], []);
+  assert.equal(old.ai_checked, 0);
+  assert.equal(old.ai_skipped, 1);
 });

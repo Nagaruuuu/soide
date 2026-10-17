@@ -24,9 +24,16 @@ backend/data/*.db
 *.db
 backend/uploads/
 
-# Logs
+# Logs & Scratch
 logs/
 *.log
+scratch*
+*.scratch.*
+
+# OCR cache (sinh ra lại được, theo sha256 file) + gói ngôn ngữ Tesseract tải về
+# Xem PLAN-CODE.md mục "Cài OCR" để tạo lại hai thư mục này.
+backend/.cache/
+backend/vendor/
 
 # OS & Editor Files
 .DS_Store

@@ -1,14 +1,17 @@
-// Quản lý tài liệu kiến thức (user upload, có quyền sử dụng — không crawl SGK).
+﻿// Quản lý tài liệu kiến thức (user upload, có quyền sử dụng — không crawl SGK).
 // POST /api/textbooks (multipart file + subject/grade/bookSeries/title)
 // GET /api/textbooks, DELETE /api/textbooks/:id, POST /api/references
 import { Router } from "express";
 import { db } from "../db/db.js";
 import { uploadBook, TEXTBOOK_ROUTE_MAX_MB } from "../middleware/upload.js";
-import { ingestTextbook } from "../modules/knowledge/ingest.js";
 import { retrieve } from "../modules/knowledge/retrieve.js";
+import { createJob, enqueue, getJob } from "../modules/knowledge/jobs.js";
 
 const r = Router();
 
+// Nạp sách chạy NỀN, trả 202 ngay.
+// Lý do đo được: OCR 170 trang mất ~9 phút; POST đồng bộ sẽ bị proxy cắt timeout
+// và GV thấy lỗi mạng trong khi server vẫn đang nạp.
 r.post("/textbooks", (req, res, next) => {
   uploadBook(req, res, async (multerErr) => {
     try {
@@ -29,20 +32,36 @@ r.post("/textbooks", (req, res, next) => {
         e.code = "UNSUPPORTED_TYPE"; e.status = 415;
         throw e;
       }
-      const out = await ingestTextbook({
-        buffer: req.file.buffer,
+      const job = createJob({
         originalName,
-        mimetype: req.file.mimetype,
+        buffer: req.file.buffer,
         meta: {
           subject: req.body?.subject, grade: req.body?.grade,
           bookSeries: req.body?.bookSeries, title: req.body?.title,
         },
       });
-      // P0-2: giải phóng buffer upload ngay sau ingest
+      // P0-2: giải phóng buffer upload ngay — job đã có bản sao trên đĩa.
       req.file.buffer = null;
-      res.status(201).json(out);
+      enqueue(job.id);
+      res.status(202).json({
+        job_id: job.id,
+        status: "queued",
+        message_vi: "Đã nhận tài liệu, đang xử lý nền. Có thể mất vài phút nếu phải nhận dạng chữ bằng OCR.",
+        poll_url: `/api/textbooks/jobs/${job.id}`,
+      });
     } catch (e) { next(e); }
   });
+});
+
+// Theo dõi tiến độ nạp. FE poll endpoint này.
+r.get("/textbooks/jobs/:id", (req, res, next) => {
+  try {
+    const job = getJob(req.params.id);
+    if (!job) {
+      return res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy phiên nạp.", retryable: false });
+    }
+    res.json(job);
+  } catch (e) { next(e); }
 });
 
 r.get("/textbooks", (_req, res, next) => {

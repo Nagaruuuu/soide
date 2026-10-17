@@ -4,9 +4,21 @@ import { parseExamText } from "../modules/parser/parser.js";
 import { runRules, CATEGORY_TITLES } from "../modules/rules/rules.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
 import { solveNumeric } from "../modules/solver/solver.js";
-import { solveBlind, counterArgue, llmConfig, solverPrompt, arguePrompt } from "../modules/llm/provider.js";
+import { solveBlind, counterArgue, llmConfig } from "../modules/llm/provider.js";
 import { buildQuestionStats } from "../modules/stats/stats.js";
 import { checkQuota, consumeQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
+import { retrieveMany, ragConfig, hasAnyTextbook } from "../modules/knowledge/retrieve.js";
+import { questionTextOf } from "../modules/knowledge/attach.js";
+import { mapLimit } from "../modules/util/mapLimit.js";
+
+// T18/adapter: usage lấy thật từ provider. Cộng dồn vào bộ đếm của lần chạy.
+function addUsage(acc, u) {
+  if (!u) return;
+  acc.inputTokens += u.inputTokens || 0;
+  acc.outputTokens += u.outputTokens || 0;
+  acc.latencyMs += u.latencyMs || 0;
+  acc.calls += 1;
+}
 
 const MAX_QUESTIONS = 50;
 
@@ -112,63 +124,155 @@ export async function runCheck(req, res, next) {
       const qids = questions.map((q) => q.id);
       for (const qid of qids) db.prepare("DELETE FROM findings WHERE question_id=?").run(qid);
     }
+    // T17: xoá trích dẫn SGK cũ của các câu sắp chạy lại, để không còn dữ liệu cũ.
+    for (const q of questions) db.prepare("DELETE FROM citations WHERE question_id=?").run(q.id);
     const started = Date.now();
-    const finsIns = db.prepare("INSERT INTO findings(id,question_id,severity,category,evidence,expected_answer,suggested_answer,fix_suggestion,confidence,verification_method,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    const finsIns = db.prepare("INSERT INTO findings(id,question_id,severity,category,evidence,expected_answer,suggested_answer,fix_suggestion,confidence,verification_method,status,source_reference) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    const delFins = db.prepare("DELETE FROM findings WHERE question_id=?");
+    const setAi = db.prepare("UPDATE questions SET ai_checked=?, ai_skip_reason=? WHERE id=?");
     let count = 0;
-    // deep: giải mù + phản biện cho mọi câu (tối đa 10 câu tốn token), standard: chỉ khi cần
-    const deep = check.level_expect === "deep";
-    let deepArgueLeft = 10;
-    const allQs = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
-    const cfg = llmConfig();
-    // T18: đếm usage để ghi log chi phí. llmConfig chưa trả usage thật (callLLM
-    // chưa cắm provider) nên ước lượng theo độ dài prompt (~4 ký tự/token) —
-    // đủ để biết đơn giá/câu thực tế, sẽ thay bằng usage thật khi cắm provider.
-    const usage = { inputTokens: 0, outputTokens: 0, calls: 0 };
-    const est = (s) => Math.ceil(String(s ?? "").length / 4);
-    for (const q of questions) {
-      const ruleFindings = runRules(q, check, allQs);
-      let solver = null, llm = null;
-      const isInsufficient = ruleFindings.some((f) => f.category === "noi_dung_chua_du");
-
-      if (!isInsufficient && check.group_kind === "T") {
-        solver = await solveNumeric(q).catch((e) => ({ value: null, steps: "", method: "computed", error: e }));
-        if (solver?.error?.code === "SOLVER_TIMEOUT") {
-          llm = { status: "fallback", confidence: "thấp", note: "solver timeout — chưa thể kết luận" };
-        }
-      }
-      // Phản biện có điều kiện: solver lệch đáp án GV HOẶC rules confidence thấp / thiếu đáp án
-      // deep: luôn phản biện (tối đa 10 câu) để kiểm tra sâu
-      // đề không đáp án: không kích argue chỉ vì thiếu đáp án (tránh tốn token vô ích)
-      const hasAns = Number(check.has_answer ?? 1) !== 0;
-      const needArgue = solver?.matchLetter && q.expected_answer && solver.matchLetter !== q.expected_answer;
-      const lowConf = ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an"));
-      const wantDeep = deep && deepArgueLeft > 0;
-      if (!isInsufficient && llmConfig().hasKey && (needArgue || lowConf || wantDeep)) {
-        if (wantDeep && !needArgue && !lowConf) deepArgueLeft--;
-        const blind = await solveBlind(q);
-        if (!blind?.status) llm = await counterArgue(q, blind.answer || "");
-        else if (blind?.status === "fallback") llm = blind;
-        if (blind && !blind.status) {
-          usage.inputTokens += est(solverPrompt(q)) + est(arguePrompt(q, blind.answer || ""));
-          usage.outputTokens += est(blind.steps) + est(llm?.evidence) + 200;
-          usage.calls += 2;
-        } else if (blind?.status === "solved" || blind?.answer) {
-          usage.inputTokens += est(solverPrompt(q));
-          usage.outputTokens += est(blind.steps) + 200;
-          usage.calls += 1;
-        }
-      }
-      const final = aggregate(q, check, ruleFindings, { solver, llm });
-      for (const f of final) {
-        finsIns.run(randomUUID(), q.id, f.severity, f.category, f.evidence, f.expected_answer ?? "", f.suggested_answer ?? "", f.fix_suggestion ?? "", f.confidence ?? "vừa", f.verification_method ?? "rule", "pending");
+    const writeFindings = (q, list) => {
+      for (const f of list) {
+        finsIns.run(randomUUID(), q.id, f.severity, f.category, f.evidence, f.expected_answer ?? "", f.suggested_answer ?? "", f.fix_suggestion ?? "", f.confidence ?? "vừa", f.verification_method ?? "rule", "pending", f.source_reference ?? null);
         count++;
       }
+    };
+    const deep = check.level_expect === "deep";
+    const allQs = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
+    const cfg = llmConfig();
+    // A: ngân sách câu được gọi AI mỗi lần chạy. Thay cho `deepArgueLeft=10` cứng:
+    // số 10 khiến đề 50 câu bị bỏ sót 40 câu mà không nói với GV.
+    const aiBudget = Number(process.env.AI_MAX_QUESTIONS_PER_RUN || 20);
+    const llmConc = Number(process.env.LLM_CONCURRENCY || 4);
+    const solverConc = Number(process.env.SOLVER_CONCURRENCY || 4);
+    // T18 + adapter: đếm usage THẬT (input/output tokens + số lượt gọi + độ trễ).
+    const usage = { inputTokens: 0, outputTokens: 0, latencyMs: 0, calls: 0 };
+
+    // ---- T17: RAG trong pipeline, 1 lượt cho cả đề ----
+    // Fail-soft: lỗi RAG KHÔNG được làm hỏng cả đợt — thiếu sách/timeout/embedding
+    // hỏng thì câu đó chỉ không có trích dẫn, các rule/solver vẫn chạy như cũ.
+    let ragOn = ragConfig().inPipeline;
+    let ragTruncated = false;
+    const citationsByQ = new Map();
+    if (ragOn && questions.length) {
+      try {
+        if (!hasAnyTextbook()) {
+          ragOn = false;
+        } else {
+          const items = questions.map((q) => ({ key: q.id, text: questionTextOf(q) }));
+          const res = await Promise.race([
+            retrieveMany({ items, subject: check.subject, grade: check.grade, bookSeries: check.book_series }),
+            new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error("RAG timeout"), { code: "RAG_TIMEOUT" })), ragConfig().timeoutMs)),
+          ]);
+          for (const [k, v] of res) {
+            // `truncated` = kho SGK lớn hơn giới hạn quét, KHÔNG phải "không có nguồn".
+            // Phải báo ra thay vì im lặng để GV không tưởng đã đối chiếu hết.
+            if (v?.truncated) ragTruncated = true;
+            if (v?.status === "found" && v.citations?.length) citationsByQ.set(k, v.citations);
+          }
+          const cinIns = db.prepare("INSERT INTO citations(id,question_id,ord,textbook_id,title,chapter,page,page_source,score,content,text_source,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+          const now = new Date().toISOString();
+          questions.forEach((q, i) => {
+            for (const c of citationsByQ.get(q.id) || []) {
+              cinIns.run(randomUUID(), q.id, i + 1, c.textbook_id || null, c.title || "", c.chapter || null, c.page ?? null, c.page_source || "estimated", c.score ?? null, c.content || "", c.text_source || null, now);
+            }
+          });
+        }
+      } catch (e) {
+        ragOn = false;
+        console.error("[rag] bỏ qua RAG trong pipeline:", e?.code || e?.message || e);
+      }
     }
+
+    // ================= PHA 1: rules + solver (nhanh, chạy cho MỌI câu) =================
+    // Solver nhóm T spawn tiến trình Python nên cũng phải giới hạn số luồng.
+    const phase1Items = questions.map((q) => {
+      const ruleFindings = runRules(q, check, allQs);
+      return {
+        q,
+        ruleFindings,
+        myCitations: citationsByQ.get(q.id) || null,
+        isInsufficient: ruleFindings.some((f) => f.category === "noi_dung_chua_du"),
+        solver: null,
+        solverNote: null,
+      };
+    });
+    await mapLimit(
+      phase1Items.filter((it) => !it.isInsufficient && check.group_kind === "T"),
+      solverConc,
+      async (it) => {
+        const r = await solveNumeric(it.q).catch((e) => ({ value: null, steps: "", method: "computed", error: e }));
+        it.solver = r;
+        if (r?.error?.code === "SOLVER_TIMEOUT") {
+          it.solverNote = { status: "fallback", confidence: "thấp", note: "solver timeout — chưa thể kết luận" };
+        }
+      }
+    );
+    // Ghi kết quả pha 1 vào DB TRƯỚC khi gọi AI: nếu pha 2 lỗi/timeout thì câu nào
+    // đã có kết luận vẫn còn, thay vì mất trắng cả đợt.
+    for (const it of phase1Items) {
+      writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, { solver: it.solver, llm: it.solverNote, citations: it.myCitations }));
+      setAi.run(0, "pending", it.q.id);
+    }
+    const phase1Ms = Date.now() - started;
+
+    // ================= PHA 2: AI (I/O chậm, chạy SONG SONG, có ngân sách câu) =================
+    const hasAns = Number(check.has_answer ?? 1) !== 0;
+    const candidates = [];
+    let aiLeft = cfg.hasKey ? aiBudget : 0;
+    for (const it of phase1Items) {
+      const q = it.q;
+      if (it.isInsufficient) { setAi.run(0, "khong_du_du_lieu", q.id); continue; }
+      if (!cfg.hasKey) { setAi.run(0, "chua_cau_hinh_key", q.id); continue; }
+      const needArgue = it.solver?.matchLetter && q.expected_answer && it.solver.matchLetter !== q.expected_answer;
+      const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an"));
+      const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
+      const wantDeep = deep && aiLeft > 0;
+      if (!(needArgue || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
+      if (aiLeft <= 0) { setAi.run(0, "het_ngan_sach_ai", q.id); continue; }
+      aiLeft--;
+      candidates.push(it);
+    }
+
+    await mapLimit(candidates, llmConc, async (it) => {
+      const blind = await solveBlind(it.q, it.myCitations);
+      let llm = null;
+      if (!blind?.status) {
+        if (it.q.expected_answer) {
+          llm = await counterArgue(it.q, blind.answer || "", it.myCitations);
+        } else {
+          llm = blind;
+        }
+      } else if (blind?.status === "fallback") {
+        llm = blind;
+      }
+      addUsage(usage, blind?.usage);
+      addUsage(usage, llm?.usage);
+      // Ghi đè findings của câu: xoá bản pha 1 rồi insert bản đầy đủ (không nhân bản).
+      delFins.run(it.q.id);
+      writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, { solver: it.solver, llm, citations: it.myCitations }));
+      setAi.run(1, null, it.q.id);
+    });
+    const aiSkipped = phase1Items.filter((it) => {
+      const row = db.prepare("SELECT ai_checked FROM questions WHERE id=?").get(it.q.id);
+      return !row?.ai_checked;
+    }).length;
     // Ghi log chi phí AI (T18). costUSD = 0 nếu chưa điền LLM_PRICE_IN/OUT.
     const costUSD = (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
     recordCost({ checkId: id, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", ...usage, costUSD });
     db.prepare("UPDATE checks SET status='done' WHERE id=?").run(id);
-    res.json({ check_id: id, status: "done", finding_count: count, elapsed_ms: Date.now() - started, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", usage: { ...usage, costUSD } });
+    res.json({
+      check_id: id,
+      status: "done",
+      finding_count: count,
+      elapsed_ms: Date.now() - started,
+      phase1_ms: phase1Ms,
+      model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only",
+      usage: { ...usage, costUSD },
+      rag: { enabled: ragOn, questions_with_source: citationsByQ.size, truncated: ragTruncated },
+      // Phủ kín AI: nói rõ đã kiểm bao nhiêu câu, bỏ qua bao nhiêu. Không hứa "kiểm cả đề".
+      ai: { checked: candidates.length, skipped: aiSkipped, budget: aiBudget, total_questions: questions.length },
+    });
   } catch (e) { next(e); }
 }
 
@@ -193,12 +297,36 @@ export function getResults(req, res, next) {
     const questions = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
     const rawFindings = db.prepare("SELECT * FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").all(id);
     const findings = rawFindings.map(enrichFinding);
-    const byQ = new Map(questions.map((q) => [q.id, { ...q, findings: [] }]));
+    const byQ = new Map(questions.map((q) => [q.id, { ...q, findings: [], citations: [] }]));
     for (const f of findings) byQ.get(f.question_id)?.findings.push(f);
+    // T17: trích dẫn SGK theo từng câu (màn C hiển thị nguồn cho từng câu).
+    for (const c of db.prepare(
+      "SELECT question_id, ord, textbook_id, title, chapter, page, page_source, score, content, text_source FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) ORDER BY ord, score DESC"
+    ).all(id)) {
+      byQ.get(c.question_id)?.citations.push(c);
+    }
     const counts = { blocker: 0, review: 0, warning: 0, hint: 0, info: 0, ok: 0 };
     for (const f of findings) if (counts[f.severity] !== undefined) counts[f.severity]++;
+    const stats = buildQuestionStats(questions, findings);
     const done = questions.filter((q) => byQ.get(q.id)?.findings.length).length;
-    res.json({ check, questions: [...byQ.values()], counts, question_stats: buildQuestionStats(questions, findings), progress: { done, total: questions.length } });
+    const ragOn = ragConfig().inPipeline && hasAnyTextbook();
+    // Trạng thái RAG từng câu. Suy ra lúc đọc thay vì lưu: rẻ hơn và không lệch khỏi
+    // dữ liệu citations thật. Câu KHÔNG có trích dẫn phải nói rõ là không có —
+    // im lặng khiến GV tưởng hệ thống đã đối chiếu rồi (nguy hiểm hơn nói thật).
+    for (const q of byQ.values()) {
+      q.rag_status = !ragOn ? "off" : q.citations.length ? "found" : "no_reference_found";
+      if (q.rag_status === "no_reference_found") {
+        q.rag_reason = "Không tìm thấy đoạn SGK đủ tin cậy cho câu này — KHÔNG có trích dẫn.";
+      }
+    }
+    res.json({
+      check,
+      questions: [...byQ.values()],
+      counts,
+      question_stats: stats,
+      progress: { done, total: questions.length, ai_done: stats.ai_checked, ai_total: questions.length },
+      rag_enabled: ragOn,
+    });
   } catch (e) { next(e); }
 }
 
@@ -236,11 +364,36 @@ export function getReport(req, res, next) {
     const severity_counts = { blocker: 0, review: 0, warning: 0, hint: 0, info: 0 };
     for (const r of sev) if (severity_counts[r.severity] !== undefined) severity_counts[r.severity] = r.c;
     const cfg = llmConfig();
+    // T17: trích dẫn SGK theo câu + thống kê RAG (bao nhiêu câu có/không có nguồn).
+    const citations = db.prepare(
+      "SELECT question_id, ord, textbook_id, title, chapter, page, page_source, score, content, text_source FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) ORDER BY ord, score DESC"
+    ).all(id);
+    const citedQids = new Set(citations.map((c) => c.question_id));
+    // Lý do bỏ qua AI theo mã (hang_dieu_ke... -> số câu) để báo cáo nói rõ.
+    const skipReasons = {};
+    for (const q of questions) {
+      if (Number(q.ai_checked ?? 0) === 1) continue;
+      const k = q.ai_skip_reason || "chua_chay";
+      skipReasons[k] = (skipReasons[k] || 0) + 1;
+    }
     res.json({
       check,
       summary: { total_questions: nQ, confirmed: confirmed.length, pending: pending.length, needs_expert: needsExpert.length, ok_questions: okQ, severity_counts, question_stats: buildQuestionStats(questions, findings) },
       findings,
       confirmed, pending, needs_expert: needsExpert,
+      citations,
+      rag: {
+        enabled: ragConfig().inPipeline && hasAnyTextbook(),
+        questions_with_source: citedQids.size,
+        questions_without_source: nQ - citedQids.size,
+      },
+      // Phủ kín AI — báo cáo E in để GV biết đề đã kiểm tới đâu.
+      ai_coverage: {
+        total_questions: nQ,
+        ai_checked: questions.filter((q) => Number(q.ai_checked ?? 0) === 1).length,
+        ai_skipped: questions.filter((q) => Number(q.ai_checked ?? 0) !== 1).length,
+        skip_reasons: skipReasons,
+      },
       scope_note: scopeNote(check),
       model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only",
       generated_at: new Date().toISOString(),
@@ -263,10 +416,10 @@ export function getMe(req, res, next) {
     const u = ensureUser();
     const quota = Number(u.monthly_quota ?? 30);
     const used = Number(u.used_this_month ?? 0);
-    const premium = String(u.plan || "free").toLowerCase() === "premium";
+    const premium = String(u.plan || "free").toLowerCase() === "premium" || String(process.env.QUOTA_UNLIMITED || "") === "1";
     res.json({
       user: {
-        id: u.id, display_name: u.display_name, plan: u.plan,
+        id: u.id, display_name: u.display_name, plan: premium ? "premium" : u.plan,
         monthly_quota: quota, used_this_month: used,
         // FE dùng để hiện banner upsell + chặn sớm trước khi gọi API.
         quota_left: premium ? null : Math.max(0, quota - used),

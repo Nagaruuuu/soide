@@ -20,6 +20,12 @@ app.get("/", (_req, res) => res.json({ ok: true, service: "soide-backend", api: 
 
 initDb();
 try { const n = purgeOld(30); if (n) console.log(`[soide] purged ${n} checks >30d`); } catch {}
+// Job nạp sách chạy trong RAM; sau restart phải nối lại hoặc báo thất bại,
+// không được để người dùng nhìn thanh tiến độ đứng yên mãi.
+try {
+  const { recoverJobs } = await import("./modules/knowledge/jobs.js");
+  recoverJobs();
+} catch (e) { console.error("[job] không khôi phục được job cũ:", e?.message || e); }
 app.use("/api", apiRouter);
 app.use((_req, res) => res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy API.", retryable: false }));
 app.use(errorHandler);

@@ -1,6 +1,19 @@
+import { syllabusFor } from "../knowledge/syllabus.js";
+
 // Rules lõi chung + theo nhóm môn (không tốn token). Nhóm H chỉ gợi ý.
-const VAGUE = [/có thể/i, /một số/i, /hầu hết/i, /tất cả đều đúng/i, /tất cả các đáp án/i];
-const DOUBLE_NEG = [/không\s+.*\bkhông\b/i, /chưa\s+.*\bchưa\b/i, /không phải là không/i, /không\s+không/i];
+// Từ ngữ MƠ HỒ — tách 2 mức vì mức độ báo oàn khác nhau rất xa.
+// Nguyên nhân tách: regex cũ gộp "có thể" vào danh sách chặn nhưng "có thể dẫn đến
+// hiện tượng nhật thực" là cách diễn đạt khoa học HOÀN TOÀN HỢP LỆ -> báo oàn hàng loạt.
+// STRICT: phương án "tất cả đều đúng" — lỗi thật, phải chặn (review).
+const VAGUE_STRICT = [/tất cả\s+(?:đều|các|phương\s+án)/i];
+// SOFT: dùng cách nói phép nhuần — chỉ nhắc ở mức gợi ý (hint), không chặn GV.
+// KHÔNG dùng \b ở cuối pattern: \b dựa trên [A-Za-z0-9_] nên "thể" (có dấu) không tạo
+// được word boundary với dấu cách -> pattern không bao giờ khớp.
+const VAGUE_SOFT = [/có thể/i, /một số/i, /hầu hết/i];
+// Phủ định kép: chỉ nhận khi 2 từ phủ định CÁCH NHAU TỐI ĐA 2 TỪ.
+// Regex cũ `/không\s+.*\bkhông\b/` tham lam -> bắt nhầm câu hợp lệ
+// "không đúng về quy luật không khí" (rất phổ biến ở Lý/Hóa/Sử/Địa).
+const DOUBLE_NEG = [/\b(?:không|chưa)\s+(?:[^\s0-9?!.,;:()]{1,20}\s+){0,2}(?:không|chưa)\b/i];
 const MISSING_MEDIA = [/hình (vẽ|dưới|trên|bên)/i, /đồ thị/i, /bảng số liệu/i, /đoạn trích/i, /hình vẽ kèm theo/i, /như hình/i];
 const MISSING_CTX_H = [/năm nào/i, /thời (gian|kì|kỳ)/i, /ở đâu/i, /tác giả/i, /nguồn/i];
 const EN_TENSE = [/\b(is|are|was|were|has|have|had)\b/i];
@@ -72,6 +85,8 @@ export const CATEGORY_TITLES = {
   en_article: "Lặp mạo từ tiếng Anh",
   en_agreement: "Nghi vấn hòa hợp chủ-vị tiếng Anh",
   thieu_ngu_canh: "Gợi ý bổ sung ngữ cảnh thời gian / địa điểm",
+  thuat_ngu_khong_chuan_sgk: "Định nghĩa không khớp với SGK",
+  dap_an_khong_chuan_sgk: "Đáp án không khớp định nghĩa SGK",
   dap_an_sai: "Máy tính lại khác đáp án GV",
   goi_y_dap_an: "Gợi ý đáp án từ máy tính",
   solver_khong_khop: "Kết quả tính không khớp các phương án",
@@ -80,6 +95,7 @@ export const CATEGORY_TITLES = {
   ai_no_true: "Nghi vấn không có đáp án đúng (AI góp ý)",
   ai_typo: "Nghi ngờ lỗi chính tả / thuật ngữ (AI góp ý)",
   ai_factual: "Nghi vấn kiến thức thực tế (AI góp ý)",
+  ngoai_pham_vi_sgk: "Nội dung nằm ngoài chương trình môn học",
   on: "Đạt chuẩn",
   ok: "Đạt chuẩn",
 };
@@ -141,7 +157,10 @@ export function runRules(q, check = {}, siblings = []) {
   }
 
   // 2. Kiểm tra độ dài câu hỏi & nội dung quá ngắn
-  if (trimmed.length > 0 && trimmed.length < 10 && !/^\d+\s*[\+\-\*\/]\s*\d+/.test(trimmed)) {
+  // Miễn trừ nếu câu CÓ phép tính ở bất kỳ đâu — "Tính 2+2?" là câu hợp lệ 9 ký tự,
+  // trước đây chỉ được miễn trừ khi chuỗi BẮT ĐẦU bằng số-phép tính nên vẫn bị báo oàn.
+  const hasCalc = /\d\s*[+\-*/]\s*\d/.test(trimmed);
+  if (trimmed.length > 0 && trimmed.length < 10 && !hasCalc) {
     push("review", "cau_qua_ngan", `Câu hỏi quá ngắn (${trimmed.length} ký tự), nghi ngờ là văn bản nháp chưa hoàn thiện.`, "Bổ sung đầy đủ nội dung câu dẫn và câu hỏi.", "rule", "cao");
   }
 
@@ -174,9 +193,22 @@ export function runRules(q, check = {}, siblings = []) {
     const m = content.match(re);
     if (m) { push("review", "phu_dinh_kep", `Câu có thể chứa phủ định kép ("${m[0].slice(0, 60)}") — HS dễ hiểu nhầm.`, "Viết lại khẳng định hoặc chỉ giữ 1 phủ định.", "rule", "vừa"); break; }
   }
-  for (const re of VAGUE) {
+for (const re of VAGUE_STRICT) {
+    const mc = content.match(re);
+    const mo = mc ? null : [q.opt_a, q.opt_b, q.opt_c, q.opt_d].filter(Boolean).join(" | ").match(re);
+    const m = mc || mo;
+    if (m) {
+      push("review", "mo_ho",
+        `Phát hiện cụm "${m[0]}" ${mo ? "trong phương án" : "trong câu hỏi"} — kiểu diễn đạt này khiến HS đoán mẹo.`,
+        "Bỏ cách trả lời chung chung, thay bằng nội dung cụ thể.", "rule", "cao");
+      break;
+    }
+  }
+  // Mơ hồ MỨC GỢI Ý: "có thể"/"một số" là cách nói phép nhuần trong câu khoa học
+  // (vd "Nguyên nhân nào có thể dẫn đến hiện tượng nhật thực?") — chỉ nhắc ở hint.
+  for (const re of VAGUE_SOFT) {
     const m = content.match(re);
-    if (m) { push("review", "mo_ho", `Cụm từ có thể gây mơ hồ: "${m[0]}" — mỗi GV/HS có thể hiểu khác nhau.`, "Viết lại cụ thể, tránh từ mơ hồ.", "rule", "vừa"); break; }
+    if (m) { push("hint", "mo_ho_soft", `Câu dùng cụm "${m[0]}" — nên viết cụ thể hơn để tránh hiểu nhiều nghĩa.`, "Cân nhắc thay bằng cách diễn đạt dứt khoát.", "rule", "thấp"); break; }
   }
   for (const re of MISSING_MEDIA) {
     if (re.test(content)) { push("review", "thieu_du_kien", "Câu nhắc tới hình/đồ thị/bảng nhưng đề dán thiếu dữ kiện kèm theo.", "Bổ sung hình hoặc mô tả dữ kiện đầy đủ."); break; }
@@ -189,6 +221,24 @@ export function runRules(q, check = {}, siblings = []) {
     push("hint", "leech_do_dai", "Một phương án dài bất thường — HS dễ đoán mẹo.", "Cân bằng độ dài các phương án.", "rule", "vừa");
   if (/đơn vị|tính .* (m|kg|s|mol|lít)/i.test(content) && !/(m|kg|s|mol|cm|km\/h)\b/i.test([q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ") + " " + content))
     push("review", "thieu_don_vi", "Câu tính toán nhưng chưa thấy đơn vị rõ ràng.", "Bổ sung đơn vị cho số liệu và đáp án.", "rule", "vừa");
+  // Độ phủ chương trình: câu nhắc TƯỜNG MINH "Bài N" / "Chủ đề N" vượt quá chương trình.
+  // Cố ý hẹp: chỉ bắt khi chắc chắn sai. Tự phân loại câu vào bài nào thì KHÔNG làm —
+  // khớp từ khóa với 34 bài là bằng chứng quá yếu, báo oàn sẽ làm mất niềm tin.
+  const syl = syllabusFor(check.subject, check.grade);
+  if (syl) {
+    const mCh = content.match(/chủ\s*đề\s*(\d{1,2})/i);
+    const mLr = content.match(/\bbài\s*(\d{1,2})\b/i);
+    if (mCh && Number(mCh[1]) > syl.maxChapter) {
+      push("review", "ngoai_pham_vi_sgk",
+        `Câu hỏi nhắc "Chủ đề ${mCh[1]}" nhưng chương trình ${check.subject} ${check.grade} chỉ có ${syl.maxChapter} chủ đề.`,
+        `Kiểm tra lại phạm vi: nội dung có thể nằm ngoài chương trình đã học, hoặc nhập nhầm số chủ đề.`, "rule", "cao");
+    } else if (mLr && Number(mLr[1]) > syl.maxLesson) {
+      push("review", "ngoai_pham_vi_sgk",
+        `Câu hỏi nhắc "Bài ${mLr[1]}" nhưng chương trình ${check.subject} ${check.grade} chỉ có ${syl.maxLesson} bài.`,
+        `Kiểm tra lại phạm vi: nội dung có thể nằm ngoài chương trình đã học, hoặc nhập nhầm số bài.`, "rule", "cao");
+    }
+  }
+
   // trùng lặp trong cùng lần kiểm tra (cosine >= 0.88)
   for (const s of siblings) {
     if (!s || s === q) continue;

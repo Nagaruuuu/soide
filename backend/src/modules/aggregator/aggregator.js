@@ -1,5 +1,25 @@
+// T17: chỉ dán nguồn SGK cho cảnh báo về KIẾN THỨC/ĐÁP ÁN.
+// Lỗi hình thức (thiếu A-D, thiếu đáp án, trùng câu...) không dán — nguồn SGK
+// không liên quan và sẽ làm GV mất niềm tin vào trích dẫn.
+const KNOWLEDGE_CATEGORIES = new Set([
+  "dap_an_sai",          // solver tính lại lệch đáp án GV
+  "goi_y_dap_an",        // solver gợi ý đáp án cho đề không kèm đáp án
+  "solver_khong_khop",   // kết quả tính không khớp phương án nào
+]);
+
 // Gộp findings rules + solver sandbox + LLM, xếp severity, gắn nhãn trung thực.
 const ORDER = { blocker: 0, error: 0, review: 1, warning: 1, hint: 2, info: 2, ok: 3 };
+
+// T17: rút 1 dòng trích dẫn SGK từ citations để dán vào finding.
+// Ghi rõ trang là "thật" hay "ước lượng" để không hứa sai với GV (xem plan §16.2).
+export function citationLabel(citations = []) {
+  const c = citations?.[0];
+  if (!c) return "";
+  const parts = [c.title || "SGK"];
+  if (c.chapter) parts.push(c.chapter);
+  if (c.page != null) parts.push(`tr.${c.page}${c.page_source === "real" ? "" : " (ước lượng)"}`);
+  return parts.join(" — ");
+}
 
 export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
   // Nếu nội dung chưa đủ để đánh giá: CHỈ trả duy nhất 1 warning này, không chạy thêm solver/LLM hay kết luận sai
@@ -56,15 +76,26 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
     }
   }
 
-  // LLM: chỉ nhận khi có verification llm-suggest, confidence thấp -> giữ nguyên cảnh báo vàng
+  // LLM: chỉ nhận khi phát hiện vấn đề (blocker/review/hint). Nếu AI xác nhận đáp án đúng (severity ok)
+  // hoặc khẳng định đáp án chính xác thì không tạo finding cảnh báo để tránh bắt GV sửa.
   if (extra.llm && extra.llm.category && !extra.llm.status) {
-    const sev = group === "H" && extra.llm.severity === "blocker" ? "review" : extra.llm.severity;
-    out.push({
-      severity: sev, category: extra.llm.category, evidence: extra.llm.evidence,
-      fix_suggestion: extra.llm.fix_suggestion || "chưa thể kết luận — cần GV quyết",
-      verification_method: "llm-suggest", confidence: extra.llm.confidence || "thấp",
-      expected_answer: q.expected_answer, suggested_answer: extra.llm.suggested_answer || "",
-    });
+    const isAffirmative =
+      extra.llm.severity === "ok" ||
+      extra.llm.category === "dap_an_dung";
+    if (!isAffirmative && extra.llm.severity && extra.llm.severity !== "ok") {
+      const sev = group === "H" && extra.llm.severity === "blocker" ? "review" : extra.llm.severity;
+      out.push({
+        severity: sev, category: extra.llm.category, evidence: extra.llm.evidence,
+        fix_suggestion: extra.llm.fix_suggestion || "chưa thể kết luận — cần GV quyết",
+        verification_method: "llm-suggest", confidence: extra.llm.confidence || "thấp",
+        expected_answer: q.expected_answer, suggested_answer: extra.llm.suggested_answer || "",
+      });
+    }
+    if (extra.llm.suggested_answer) {
+      for (const f of out) {
+        if (!f.suggested_answer) f.suggested_answer = extra.llm.suggested_answer;
+      }
+    }
   }
   if (extra.llm?.status === "fallback" || extra.llm?.status === "no-key") {
     // không thêm finding giả; rules đã đủ. UI hiển thị banner "chưa cấu hình key" riêng.
@@ -89,5 +120,15 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
       }
     }
   }
-  return [...byCategory.values()].sort((a, b) => (ORDER[a.severity] ?? 9) - (ORDER[b.severity] ?? 9));
+  // T17: dán nguồn SGK lên các cảnh báo có căn cứ kiến thức (không phải lỗi hình thức).
+  // Không bịa: chỉ ghi khi RAG thật sự trả về trích dẫn cho câu này.
+  const ref = citationLabel(extra.citations);
+  const merged = [...byCategory.values()].map((f) => {
+    // Nguồn SGK hợp lý cho lỗi kiến thức/đáp án VÀ cho cảnh báo AI (tiền tố ai_),
+    // vì AI cũng có thể bám vào kiến thức SGK.
+    const canRef = KNOWLEDGE_CATEGORIES.has(f.category) || String(f.category || "").startsWith("ai_");
+    if (!ref || !canRef) return f;
+    return { ...f, source_reference: ref, verification_method: f.verification_method || "rule" };
+  });
+  return merged.sort((a, b) => (ORDER[a.severity] ?? 9) - (ORDER[b.severity] ?? 9));
 }

@@ -1,5 +1,5 @@
-// eslint-disable-next-line no-unused-vars
 export function errorHandler(e, _req, res, _next) {
+  console.error('[SERVER ERROR]', e);
   const status = e.status || 500;
   const body = {
     error_code: e.code || "INTERNAL",

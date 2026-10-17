@@ -8,7 +8,7 @@ export function questionTextOf(q = {}) {
 
 export function referencesBlock(citations = []) {
   if (!citations?.length) return "";
-  return `<references>\n${formatCitations(citations)}\n(NGUỒN THẬT duy nhất được phép viện dẫn: chỉ ghi đúng [Nguồn N] kèm tên/chương/trang như trên. Không có trong danh sách thì KHÔNG được bịa nguồn khác.)</references>`;
+  return `<references>\n${formatCitations(citations)}\n(NGUỒN THẬT DUY NHẤT: Bắt buộc đối chiếu vi mô từng từ khóa và vế điều kiện với nguồn trên. Nếu câu hỏi dùng từ hạn định khác với SGK như 'qua Internet' thay vì 'qua mạng', hoặc cắt xén điều kiện SGK, phải báo lỗi CONTRADICTION/AMBIGUOUS kèm trích dẫn [Nguồn N]. Không có trong danh sách thì KHÔNG được bịa nguồn khác.)</references>`;
 }
 
 // refProvider(questionText, question) -> citations[]; used thu lại để trả về response.

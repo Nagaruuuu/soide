@@ -29,9 +29,9 @@ export function checkQuota(questionsCount, userId = CURRENT_USER) {
   const u = ensureUser(userId);
   const quota = Number(u.monthly_quota ?? 30);
   const used = Number(u.used_this_month ?? 0);
-  const unlimited = String(u.plan || "free").toLowerCase() === "premium";
+  const unlimited = String(u.plan || "free").toLowerCase() === "premium" || String(process.env.QUOTA_UNLIMITED || "") === "1";
   if (unlimited) {
-    return { ok: true, plan: u.plan, quota_left: null, unlimited: true };
+    return { ok: true, plan: u.plan || "premium", quota_left: null, unlimited: true };
   }
   const left = quota - used;
   if (left < questionsCount) {

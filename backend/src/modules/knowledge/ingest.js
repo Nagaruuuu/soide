@@ -1,18 +1,44 @@
-// Ingest sách: tái dùng extractFromBuffer (không viết lại đọc file) ->
+﻿// Ingest sách: tái dùng extractFromBuffer (không viết lại đọc file) ->
 // chunk -> metadata chương/trang -> embed -> SQLite. Chống trùng bằng sha256.
 import { randomUUID } from "node:crypto";
 import { db } from "../../db/db.js";
 import { extractFromBuffer } from "../extract/extract.js";
+import { probeTextQuality } from "../extract/textQuality.js";
 import { chunkText, sha256norm } from "./chunk.js";
-import { detectChapterMarks, chapterAt, estimatePage, bookMeta } from "./metadata.js";
+import { detectChapterMarks, chapterAt, estimatePage, bookMeta, chaptersByPage, chapterForPage, parseTocChapters, detectPageOffset } from "./metadata.js";
 import { embedTexts, embedConfig, packVector } from "./embed.js";
+import { normKey } from "./keys.js";
 
-export async function ingestTextbook({ buffer, originalName = "", mimetype = "", meta = {}, embedCfg } = {}) {
+// Tra trang THẬT theo bản đồ trang của OCR. `page_source` = 'real' -> UI được
+// phép hiện trang chắc chắn thay vì "ước lượng". Không có bản đồ -> lùi về
+// estimatePage() và gắn 'estimated' (không được bịa số trang).
+function pageFromSpans(spans, charOffset) {
+  let page = null;
+  for (const [n, start] of spans) {
+    if (start > charOffset) break;
+    page = n;
+  }
+  return page;
+}
+
+export async function ingestTextbook({ buffer, originalName = "", mimetype = "", meta = {}, embedCfg, onProgress } = {}) {
   const cfg = embedCfg || embedConfig();
   // T14: profile "book" — dùng bộ giới hạn riêng cho SGK (BOOK_MAX_CHARS=300k,
   // BOOK_MAX_MB=30, BOOK_MAX_PAGES=400) thay vì giới hạn đề thi 20k/10MB/50trang.
   // Nếu dùng chung, 1 chương 30-60 trang chỉ giữ ~20% nội dung.
-  const extracted = await extractFromBuffer(buffer, { originalName, mimetype, profile: "book" });
+  const extracted = await extractFromBuffer(buffer, { originalName, mimetype, profile: "book", onProgress });
+  // Chặn nạp nội dung không đọc được. RAG tìm trong chữ rác vẫn trả kết quả
+  // "trông rất có căn cứ" — GV sẽ tin nhầm. Thà không có trích dẫn còn hơn
+  // trích dẫn bịa, nên ở đây ta từ chối thay vì cảnh báo rồi nạp.
+  const quality = probeTextQuality(extracted.text);
+  if (quality.garbled) {
+    const e = new Error(
+      `Nội dung sách không đọc được (${(quality.ratio * 100).toFixed(0)}% ký tự hợp lệ): ${quality.reasons.join("; ")}. ` +
+        "Sách chưa được nạp để tránh trích dẫn sai.",
+    );
+    e.code = "TEXTBOOK_UNREADABLE"; e.status = 422; e.retryable = false;
+    throw e;
+  }
   // Giới hạn pilot: extract cắt ~20k ký tự theo ranh câu. Dedup theo hash TOÀN VĂN
   // (metadata.fullHash) để 2 sách khác nhau mà chung phần đầu không bị trùng oan.
   const digest = extracted.metadata?.fullHash || sha256norm(extracted.text);
@@ -22,7 +48,21 @@ export async function ingestTextbook({ buffer, originalName = "", mimetype = "",
     e.code = "TEXTBOOK_DUPLICATE"; e.status = 409; e.retryable = false;
     throw e;
   }
-  const marks = detectChapterMarks(extracted.text);
+  const marks = detectChapterMarks(extracted.text, { pageCount: extracted.pageCount || 0 });
+  const spans = extracted.metadata?.page_spans || null;
+  // Số trang mục lục là trang IN, còn span là trang PDF. Hiệu chỉnh lệch bằng các mỗc
+  // "BÀI N" chắc chắn; nếu các mỗc không thống nhất thì để null và ghi cảnh báo
+  // thay vì áp lệch sai cho cả cuốn sách.
+  const tocMap = new Map(parseTocChapters(extracted.text).map((c) => [c.number, c.page]));
+  const measured = spans
+    ? detectPageOffset({
+        text: extracted.text,
+        toc: tocMap,
+        pageAt: (o) => pageFromSpans(spans, o),
+      })
+    : null;
+  const pageOffset = measured ?? (spans ? Number(process.env.BOOK_PAGE_OFFSET || 1) : 0);
+  const chapters = chaptersByPage(extracted.text, pageOffset);
   const chunks = chunkText(extracted.text);
   if (chunks.length > cfg.maxChunks) {
     const e = new Error(`Tài liệu tách ra ${chunks.length} đoạn, vượt giới hạn ${cfg.maxChunks} (EMBED_MAX_CHUNKS). Hãy chia nhỏ file.`);
@@ -30,6 +70,7 @@ export async function ingestTextbook({ buffer, originalName = "", mimetype = "",
     throw e;
   }
   const { vectors, costUSD, chars, engine } = await embedTexts(chunks, cfg);
+  onProgress?.({ stage: "Đang lưu vào kho tri thức", progress: 99 });
   const info = bookMeta(meta);
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -42,25 +83,33 @@ export async function ingestTextbook({ buffer, originalName = "", mimetype = "",
     const pos = at >= 0 ? at : offset;
     offset = pos + content.length;
     const inner = marks.find((m) => m.charOffset >= pos && m.charOffset < pos + content.length);
+    const realPage = spans ? pageFromSpans(spans, pos) : null;
+    // Có trang thật -> tra chương theo mục lục (chính xác). Chỉ khi thiếu trang thật
+    // mới lùi về mốc ước lượng theo vị trí ký tự.
+    const chapterByPage = realPage != null ? chapterForPage(chapters, realPage) : null;
     return {
       content,
-      chapter: inner ? inner.chapter : chapterAt(pos, marks),
-      page: estimatePage(pos, extracted.text.length, extracted.pageCount || null),
-      page_source: "estimated",
+      chapter: chapterByPage || (inner ? inner.chapter : chapterAt(pos, marks)),
+      page: realPage ?? estimatePage(pos, extracted.text.length, extracted.pageCount || null),
+      page_source: realPage != null ? "real" : "estimated",
       embedding: JSON.stringify(vectors[i]),
       vec: packVector(vectors[i]),
     };
   });
-  db.prepare("INSERT INTO textbooks(id,subject,grade,book_series,title,chapter_info,file_type,sha256,chunk_count,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
-    .run(id, info.subject, info.grade, info.book_series, info.title || originalName, marks.length ? `${marks.length} mục` : null, extracted.fileType, digest, rows.length, now);
+  db.prepare("INSERT INTO textbooks(id,subject,grade,book_series,title,chapter_info,file_type,sha256,chunk_count,text_source,subject_key,grade_key,book_series_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(id, info.subject, info.grade, info.book_series, info.title || originalName, marks.length ? `${marks.length} mục` : null, extracted.fileType, digest, rows.length, extracted.metadata?.text_source || "text_layer", normKey(info.subject), normKey(info.grade), normKey(info.book_series), now);
   // T13: ghi BOTH BLOB `vec` (đường đọc nhanh) và TEXT `embedding` (fallback/rollback).
   // `page_source` = 'estimated' vì đường này dùng estimatePage nội suy theo tỉ lệ ký tự,
   // chưa phải trang thật (task T15 mới lấy per-page từ PDF).
   const cins = db.prepare("INSERT INTO chunks(id,textbook_id,ord,content,chapter,page,embedding,vec,page_source,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)");
   rows.forEach((r, i) => cins.run(randomUUID(), id, i + 1, r.content, r.chapter, r.page, r.embedding, r.vec, r.page_source || "estimated", now));
   return {
-    textbook: { id, ...info, file_type: extracted.fileType, chunk_count: rows.length },
+    textbook: {
+      id, ...info, file_type: extracted.fileType, chunk_count: rows.length,
+      text_source: extracted.metadata?.text_source || "text_layer",
+    },
     ingested: { chunks: rows.length, engine, chars, costUSD, truncated: !!extracted.metadata?.truncated },
+    quality: { readableRatio: quality.ratio, garbled: false },
     warnings: [...(extracted.warnings || []), ...(extracted.metadata?.truncated
       ? [`Phần sách dài hơn BOOK_MAX_CHARS nên bị cắt còn ~${Math.round(100 * extracted.text.length / (extracted.metadata.fullLength || 1))}% — nạp từng chương riêng để không mất nội dung.`]
       : [])],

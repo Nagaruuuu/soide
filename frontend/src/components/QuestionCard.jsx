@@ -1,5 +1,6 @@
 import React from "react";
 import { IconCheck, IconX, IconHelp, IconAlertCircle, IconAlertTriangle, IconInfo, IconCheckCircle } from "./Icons.jsx";
+import { QuestionCitations } from "./CitationBox.jsx";
 
 const SEV_CONFIG = {
   blocker: { label: "Chặn lại", badgeClass: "badge-blocker", Icon: IconAlertCircle },
@@ -153,6 +154,8 @@ export default function QuestionCard({ q, filter = "all", onReview, onRetry }) {
           </div>
         );
       })}
+
+      <QuestionCitations citations={q.citations} status={q.rag_status} reason={q.rag_reason} />
     </div>
   );
 }

@@ -14,6 +14,7 @@ import { reviewQuestions } from "../src/modules/aiReview/review.js";
 import { solveQuestions } from "../src/modules/independentSolver/solver.js";
 import { createMockProvider } from "../src/modules/aiReview/provider.js";
 import { db, initDb } from "../src/db/db.js";
+import { normKey } from "../src/modules/knowledge/keys.js";
 
 const sampleTxt = fs.readFileSync(new URL("./fixtures/textbook-sample.txt", import.meta.url), "utf8");
 
@@ -102,7 +103,7 @@ test("integration: ingest TXT mẫu -> retrieve trúng + trích dẫn đủ ngu�
     ingestTextbook({ buffer: Buffer.from(sampleTxt, "utf8"), originalName: "copy.txt", mimetype: "text/plain", meta: { title } }),
     (e) => e.code === "TEXTBOOK_DUPLICATE"
   );
-  const found = await retrieve({ query: "dữ liệu trong máy tính biểu diễn dạng gì, bit byte là gì", subject: "Tin học", grade: "10", bookSeries: "Kết nối tri thức" });
+  const found = await retrieve({ query: "dữ liệu trong máy tính biểu diễn dạng gì, bit byte là gì", subject: "Tin học", grade: "10", bookSeries: "Kết nối tri thức", minTopScore: 0 });
   assert.equal(found.status, "found");
   assert.ok(found.citations.length >= 1 && found.citations.length <= 3);
   const c0 = found.citations[0];
@@ -156,7 +157,9 @@ test("T13: ingest ghi cả vec BLOB và page_source; retrieve đọc được BL
     assert.equal(r.page_source, "estimated", "ingest hiện tại chưa lấy trang thật -> phải đánh dấu estimated");
     assert.equal(unpackVector(r.vec).length, EMBED_DIM);
   }
-  const found = await retrieve({ query: "nhị phân dữ liệu bit byte", subject: "Toán", grade: "10" });
+  // minTopScore hạ về 0: test này kiểm tra đường đọc BLOB, không kiểm tra chất lượng
+  // khớp (ngưỡng chất lượng thật kiểm ở rag-pipeline.test.js).
+  const found = await retrieve({ query: "nhị phân dữ liệu bit byte", subject: "Toán", grade: "10", minTopScore: 0 });
   assert.equal(found.status, "found");
   assert.equal(found.citations[0].page_source, "estimated", "citation phải mang page_source");
 });
@@ -182,7 +185,10 @@ test("T13: lọc SQL — sai môn/lớp/bộ không lọt chunk của sách khá
     assert.deepEqual(r.citations, []);
   }
   // đúng cả 3 khoá -> vẫn thấy
-  assert.equal((await retrieve({ query: q, subject: "Tin học", grade: "10", bookSeries: "Kết nối tri thức" })).status, "found");
+  // Ghim ngưỡng về 0: test này kiểm tra LỌC SQL, không kiểm tra chính sách ngưỡng.
+  // Engine `hash` cho điểm thấp hơn embedding thật, nên để mặc định sẽ fail vì
+  // lý do không liên quan (thêm vào đó sau này sẽ hỏng âm thầm khi đổi ngưỡng).
+  assert.equal((await retrieve({ query: q, subject: "Tin học", grade: "10", bookSeries: "Kết nối tri thức", minTopScore: 0 })).status, "found");
 });
 
 test("T13: bảng citations tồn tại, lưu/đọc/đếm theo câu", (t) => {
@@ -211,8 +217,8 @@ test("T13: retrieve chịu được 20k chunks (mục tiêu <300ms, lọc SQL kh
   const txid = `PERF-${Date.now()}`;
   const N = 20000;
   const dim = EMBED_DIM;
-  db.prepare("INSERT INTO textbooks(id,subject,grade,book_series,title,file_type,sha256,chunk_count,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
-    .run(txid, "Toán", "10", "Kết nối tri thức", "Sách lớn", "txt", `perf-${Date.now()}`, N, "t");
+  db.prepare("INSERT INTO textbooks(id,subject,grade,book_series,title,file_type,sha256,chunk_count,created_at,subject_key,grade_key,book_series_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(txid, "Toán", "10", "Kết nối tri thức", "Sách lớn", "txt", `perf-${Date.now()}`, N, "t", normKey("Toán"), normKey("10"), normKey("Kết nối tri thức"));
   const insChunk = db.prepare("INSERT INTO chunks(id,textbook_id,ord,content,chapter,page,embedding,vec,page_source,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)");
   // 20k chunk CÙNG một cuốn sách (Toán 10). Ý nghĩa: SQL phải lọc theo khoá sách
   // và chỉ đọc 20k dòng khớp — nếu ai đó lỡ bỏ ngoặc OR/AND hoặc lọc sai, số dòng
@@ -228,7 +234,8 @@ test("T13: retrieve chịu được 20k chunks (mục tiêu <300ms, lọc SQL kh
     db.prepare("DELETE FROM textbooks WHERE id=?").run(txid);
   });
   const t0 = Date.now();
-  const r = await retrieve({ query: "nội dung số về Toán", subject: "Toán", grade: "10", bookSeries: "Kết nối tri thức", topK: 3, embedCfg: { provider: "hash" } });
+  // Ghim ngưỡng về 0: đây là test HIỆU NĂNG (20k chunks), không kiểm tra ngưỡng.
+  const r = await retrieve({ query: "nội dung số về Toán", subject: "Toán", grade: "10", bookSeries: "Kết nối tri thức", topK: 3, minTopScore: 0, embedCfg: { provider: "hash" } });
   const ms = Date.now() - t0;
   assert.equal(r.status, "found");
   assert.ok(r.citations.length > 0 && r.citations.every((c) => c.title === "Sách lớn"));

@@ -1,8 +1,7 @@
 // Quota + chi phí (T18). Một nguồn sự thật cho paywall và log cost.
 // Bảng users giữ nguyên plan/monthly_quota/used_this_month; thêm cột đo chi phí AI.
 import { db } from "../../db/db.js";
-
-const CURRENT_USER = "demo-teacher";
+import { CURRENT_USER, freeQuota, quotaUnlimited } from "../../config.js";
 
 // Reset số đã dùng nếu sang tháng mới (so sánh chuỗi YYYY-MM để không cần cột tháng).
 function currentMonth() {
@@ -11,9 +10,14 @@ function currentMonth() {
 
 export function ensureUser(id = CURRENT_USER) {
   let u = db.prepare("SELECT * FROM users WHERE id=?").get(id);
+  // Không hardcode premium cho user demo. Mở khoá không giới hạn phải do
+  // QUOTA_UNLIMITED=1 (hoặc plan='premium' trong DB) quyết định.
+  const unlimited = quotaUnlimited();
+  const defaultPlan = unlimited ? "premium" : "free";
+  const defaultQuota = unlimited ? 999999 : freeQuota();
   if (!u) {
     db.prepare("INSERT INTO users(id, display_name, plan, monthly_quota, used_this_month, quota_month) VALUES(?,?,?,?,?,?)")
-      .run(id, "GV Demo", "free", 30, 0, currentMonth());
+      .run(id, id === CURRENT_USER ? "GV Demo" : "User " + id, defaultPlan, defaultQuota, 0, currentMonth());
     u = db.prepare("SELECT * FROM users WHERE id=?").get(id);
   } else if (u.quota_month && u.quota_month !== currentMonth()) {
     // Sang tháng mới -> reset quota, KHÔNG đụng tổng AI đã dùng (để thống kê dài hạn).
@@ -27,9 +31,9 @@ export function ensureUser(id = CURRENT_USER) {
 // Free = giới hạn theo câu/tháng. Premium (plan='premium') = không giới hạn (gói tháng).
 export function checkQuota(questionsCount, userId = CURRENT_USER) {
   const u = ensureUser(userId);
-  const quota = Number(u.monthly_quota ?? 30);
+  const quota = Number(u.monthly_quota ?? freeQuota());
   const used = Number(u.used_this_month ?? 0);
-  const unlimited = String(u.plan || "free").toLowerCase() === "premium" || String(process.env.QUOTA_UNLIMITED || "") === "1";
+  const unlimited = String(u.plan || "free").toLowerCase() === "premium" || quotaUnlimited();
   if (unlimited) {
     return { ok: true, plan: u.plan || "premium", quota_left: null, unlimited: true };
   }
@@ -49,6 +53,20 @@ export function checkQuota(questionsCount, userId = CURRENT_USER) {
 // Ghi nhận sau khi tạo check thành công (chỉ trừ câu thực tế tạo).
 export function consumeQuota(questionsCount, userId = CURRENT_USER) {
   db.prepare("UPDATE users SET used_this_month = used_this_month + ? WHERE id=?").run(questionsCount, userId);
+}
+
+// Hoàn quota khi chạy nền thất bại. Chỉ hoàn 1 lần (quota_charged về 0) và
+// chỉ hoàn nếu đề được tạo trong tháng hiện tại (tránh trừ nhầm tháng mới).
+export function refundQuota(checkId) {
+  const c = db.prepare("SELECT user_id, quota_charged, created_at FROM checks WHERE id=?").get(checkId);
+  if (!c || !Number(c.quota_charged)) return 0;
+  const charged = Number(c.quota_charged);
+  const sameMonth = !c.created_at || String(c.created_at).slice(0, 7) === currentMonth();
+  if (sameMonth) {
+    db.prepare("UPDATE users SET used_this_month = MAX(0, used_this_month - ?) WHERE id=?").run(charged, c.user_id);
+  }
+  db.prepare("UPDATE checks SET quota_charged=0 WHERE id=?").run(checkId);
+  return sameMonth ? charged : 0;
 }
 
 // Ghi log chi phí AI (USD). tokens optional. Không chặn luồng chính nếu lỗi.

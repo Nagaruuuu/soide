@@ -5,7 +5,10 @@
 // Đây là con số phải hiện ra, vì quảng cáo "kiểm cả đề" chỉ đúng khi ai_checked = tổng.
 export function buildQuestionStats(questions, findings) {
   const byQ = new Map(questions.map((q) => [q.id, []]));
-  for (const f of findings) if (byQ.has(f.question_id)) byQ.get(f.question_id).push(f.severity);
+  for (const f of findings) {
+    if (f.category === "khong_kem_dap_an" || f.severity === "info") continue;
+    if (byQ.has(f.question_id)) byQ.get(f.question_id).push(f.severity);
+  }
   let withIssue = 0, errors = 0, warnings = 0, infos = 0;
   for (const sevs of byQ.values()) {
     if (!sevs.length || sevs.every((s) => s === "ok")) continue;

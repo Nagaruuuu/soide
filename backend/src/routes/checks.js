@@ -6,10 +6,11 @@ import { aggregate } from "../modules/aggregator/aggregator.js";
 import { solveNumeric } from "../modules/solver/solver.js";
 import { solveBlind, counterArgue, llmConfig } from "../modules/llm/provider.js";
 import { buildQuestionStats } from "../modules/stats/stats.js";
-import { checkQuota, consumeQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
+import { checkQuota, consumeQuota, refundQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
 import { retrieveMany, ragConfig, hasAnyTextbook } from "../modules/knowledge/retrieve.js";
 import { questionTextOf } from "../modules/knowledge/attach.js";
 import { mapLimit } from "../modules/util/mapLimit.js";
+import { CURRENT_USER, freeQuota, quotaUnlimited } from "../config.js";
 
 // T18/adapter: usage lấy thật từ provider. Cộng dồn vào bộ đếm của lần chạy.
 function addUsage(acc, u) {
@@ -34,7 +35,8 @@ function cleanText(s, maxLen) {
 }
 
 // TODO(auth): thay bằng user từ session/JWT khi có đăng nhập thật.
-export const CURRENT_USER = "demo-teacher";
+// hiện tại user lấy từ server (APP_USER_ID) — xem config.js.
+export { CURRENT_USER };
 
 function err(code, message_vi, status = 400, retryable = false) {
   const e = new Error(message_vi);
@@ -51,17 +53,18 @@ export function getOwnedCheck(id) {
 
 export function listChecks(req, res, next) {
   try {
-    const rows = db.prepare("SELECT id,title,subject,grade,level_expect,group_kind,has_answer,question_format,status,created_at,(SELECT COUNT(*) FROM questions WHERE check_id=checks.id) AS question_count FROM checks WHERE user_id=? ORDER BY created_at DESC LIMIT 50").all(CURRENT_USER);
+    const rows = db.prepare("SELECT id,title,subject,grade,book_series,level_expect,group_kind,has_answer,question_format,status,created_at,(SELECT COUNT(*) FROM questions WHERE check_id=checks.id) AS question_count FROM checks WHERE user_id=? ORDER BY created_at DESC LIMIT 50").all(CURRENT_USER);
     res.json({ checks: rows });
   } catch (e) { next(e); }
 }
 
 export function createCheck(req, res, next) {
   try {
-    const { title = "Bài kiểm tra", subject = "Toán", grade = "", level_expect = "", check_level = "", group_kind = "", exam_text = "", questions = [], has_answer = "auto", question_format = "auto" } = req.body ?? {};
+    const { title = "Bài kiểm tra", subject = "Toán", grade = "", book_series = "", level_expect = "", check_level = "", group_kind = "", exam_text = "", questions = [], has_answer = "auto", question_format = "auto" } = req.body ?? {};
     // Làm sạch tên đề/môn/lớp: chống tên rác, ký tự điều khiển, chuỗi quá dài
     const cleanTitle = cleanText(title, 120) || "Bài kiểm tra";
     const cleanSubject = cleanText(subject, 30) || "Toán";
+    const cleanBookSeries = cleanText(book_series, 80);
     if (!ALLOWED_SUBJECTS.some((s) => s.toLowerCase() === cleanSubject.toLowerCase())) {
       throw err("BAD_SUBJECT", `Môn không hợp lệ. Chọn trong: ${ALLOWED_SUBJECTS.join(", ")}.`, 400);
     }
@@ -92,21 +95,19 @@ export function createCheck(req, res, next) {
     const format = question_format === "auto" || question_format == null
       ? detectedFormat
       : (question_format === "essay" ? "essay" : "choice");
-    db.prepare("INSERT INTO checks(id,user_id,title,subject,grade,level_expect,group_kind,has_answer,question_format,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-      .run(id, CURRENT_USER, cleanTitle, cleanSubject, cleanGrade, level, group, hasAnswer ? 1 : 0, format, "created", new Date().toISOString());
+    db.prepare("INSERT INTO checks(id,user_id,title,subject,grade,book_series,level_expect,group_kind,has_answer,question_format,quota_charged,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(id, CURRENT_USER, cleanTitle, cleanSubject, cleanGrade, cleanBookSeries || null, level, group, hasAnswer ? 1 : 0, format, parsed.length, "created", new Date().toISOString());
     const qins = db.prepare("INSERT INTO questions(id,check_id,ord,content,opt_a,opt_b,opt_c,opt_d,expected_answer,explanation) VALUES(?,?,?,?,?,?,?,?,?,?)");
     parsed.forEach((q, i) => qins.run(randomUUID(), id, i + 1, q.content ?? "", q.opt_a ?? "", q.opt_b ?? "", q.opt_c ?? "", q.opt_d ?? "", q.expected_answer ?? "", q.explanation ?? ""));
     consumeQuota(parsed.length);
-    res.json({ check_id: id, question_count: parsed.length, group_kind: group, level_expect: level, has_answer: hasAnswer, answer_detected: detectedHasAnswer, question_format: format, format_detected: detectedFormat, quota_left: quota.unlimited ? null : quota.quota_left });
+    res.json({ check_id: id, question_count: parsed.length, group_kind: group, book_series: cleanBookSeries || null, level_expect: level, has_answer: hasAnswer, answer_detected: detectedHasAnswer, question_format: format, format_detected: detectedFormat, quota_left: quota.unlimited ? null : quota.quota_left });
   } catch (e) { next(e); }
 }
 
-export async function runCheck(req, res, next) {
-  try {
-    const { id } = req.params;
-    const { criteria = [], force = false, only_ord = null } = req.body ?? {};
+export async function runCheckPipeline({ id, criteria = [], force = false, only_ord = null, onProgress = null } = {}) {
     void criteria;
     const check = getOwnedCheck(id);
+    onProgress?.({ stage: "Đang đọc đề & đối chiếu SGK", progress: 10 });
     let questions = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
     if (only_ord != null) questions = questions.filter((q) => q.ord === Number(only_ord));
     if (!force) {
@@ -115,7 +116,7 @@ export async function runCheck(req, res, next) {
       const pending = questions.filter((q) => !doneIds.has(q.id));
       if (!pending.length) {
         const n = db.prepare("SELECT COUNT(*) AS c FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").get(id).c;
-        return res.json({ check_id: id, status: "done", finding_count: n });
+        return { check_id: id, status: "done", finding_count: n, elapsed_ms: 0 };
       }
       questions = pending;
     } else if (only_ord == null) {
@@ -160,10 +161,19 @@ export async function runCheck(req, res, next) {
           ragOn = false;
         } else {
           const items = questions.map((q) => ({ key: q.id, text: questionTextOf(q) }));
-          const res = await Promise.race([
-            retrieveMany({ items, subject: check.subject, grade: check.grade, bookSeries: check.book_series }),
-            new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error("RAG timeout"), { code: "RAG_TIMEOUT" })), ragConfig().timeoutMs)),
-          ]);
+          const ragAbort = new AbortController();
+          const ragTimer = setTimeout(() => ragAbort.abort(), ragConfig().timeoutMs);
+          let res;
+          try {
+            // Abort thật sự cuộc gọi embedding/HTTP, không chỉ bỏ Promise.race
+            // (nếu không, request Gemini vẫn chạy nền và tiếp tục tốn quota).
+            res = await retrieveMany({
+              items, subject: check.subject, grade: check.grade, bookSeries: check.book_series,
+              embedCfg: { signal: ragAbort.signal },
+            });
+          } finally {
+            clearTimeout(ragTimer);
+          }
           for (const [k, v] of res) {
             // `truncated` = kho SGK lớn hơn giới hạn quét, KHÔNG phải "không có nguồn".
             // Phải báo ra thay vì im lặng để GV không tưởng đã đối chiếu hết.
@@ -215,6 +225,7 @@ export async function runCheck(req, res, next) {
       setAi.run(0, "pending", it.q.id);
     }
     const phase1Ms = Date.now() - started;
+    onProgress?.({ stage: "Đã kiểm tra rules + solver", progress: 45 });
 
     // ================= PHA 2: AI (I/O chậm, chạy SONG SONG, có ngân sách câu) =================
     const hasAns = Number(check.has_answer ?? 1) !== 0;
@@ -234,6 +245,10 @@ export async function runCheck(req, res, next) {
       candidates.push(it);
     }
 
+    onProgress?.({
+      stage: candidates.length ? "Đang gọi AI phản biện" : "Không câu nào cần AI",
+      progress: candidates.length ? 60 : 90,
+    });
     await mapLimit(candidates, llmConc, async (it) => {
       const blind = await solveBlind(it.q, it.myCitations);
       let llm = null;
@@ -261,7 +276,8 @@ export async function runCheck(req, res, next) {
     const costUSD = (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
     recordCost({ checkId: id, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", ...usage, costUSD });
     db.prepare("UPDATE checks SET status='done' WHERE id=?").run(id);
-    res.json({
+    onProgress?.({ stage: "Hoàn tất", progress: 100 });
+    return {
       check_id: id,
       status: "done",
       finding_count: count,
@@ -272,8 +288,134 @@ export async function runCheck(req, res, next) {
       rag: { enabled: ragOn, questions_with_source: citationsByQ.size, truncated: ragTruncated },
       // Phủ kín AI: nói rõ đã kiểm bao nhiêu câu, bỏ qua bao nhiêu. Không hứa "kiểm cả đề".
       ai: { checked: candidates.length, skipped: aiSkipped, budget: aiBudget, total_questions: questions.length },
-    });
+    };
+}
+
+// Route đồng bộ (giữ cho tương thích + test). FE dùng run-async để không bị timeout.
+export async function runCheck(req, res, next) {
+  try {
+    const out = await runCheckPipeline({ id: req.params.id, ...(req.body ?? {}) });
+    res.json(out);
   } catch (e) { next(e); }
+}
+
+// ================= Chạy thẩm định NỀN (job + polling) =================
+// runCheck có thể mất hàng chục giây (AI/RAG). Chạy trong HTTP request dễ bị
+// proxy/browser cắt timeout -> GV thấy lỗi dù server vẫn đang làm. Job lưu DB
+// để FE poll và để khôi phục sau restart.
+let checkQueue = [];
+let checkRunning = null;
+
+function nowISO() {
+  return new Date().toISOString();
+}
+
+function getCheckJobRow(id) {
+  return db.prepare("SELECT * FROM check_jobs WHERE id=?").get(id);
+}
+
+function patchCheckJob(id, fields) {
+  const keys = Object.keys(fields);
+  db.prepare(`UPDATE check_jobs SET ${keys.map((k) => `${k}=?`).join(", ")}, updated_at=? WHERE id=?`)
+    .run(...keys.map((k) => fields[k]), nowISO(), id);
+}
+
+function publicCheckJob(row) {
+  if (!row) return null;
+  let result = null;
+  if (row.result) {
+    try { result = JSON.parse(row.result); } catch { result = null; }
+  }
+  return {
+    job_id: row.id,
+    check_id: row.check_id,
+    status: row.status,
+    stage: row.stage || "",
+    progress: row.progress ?? 0,
+    error_code: row.error_code || null,
+    message_vi: row.message_vi || null,
+    result,
+    created_at: row.created_at,
+    finished_at: row.finished_at || null,
+  };
+}
+
+export function createCheckJob(checkId) {
+  getOwnedCheck(checkId);
+  const existing = db.prepare(
+    "SELECT * FROM check_jobs WHERE check_id=? AND status IN ('queued','processing') ORDER BY created_at DESC LIMIT 1"
+  ).get(checkId);
+  if (existing) return { job: publicCheckJob(existing), reused: true };
+
+  const id = randomUUID();
+  const now = nowISO();
+  db.prepare(
+    "INSERT INTO check_jobs(id,check_id,user_id,status,stage,progress,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)"
+  ).run(id, checkId, CURRENT_USER, "queued", "Đang chờ xử lý", 0, now, now);
+  checkQueue.push(id);
+  scheduleCheckJobs();
+  return { job: publicCheckJob(getCheckJobRow(id)), reused: false };
+}
+
+export function getCheckJob(jobId) {
+  return publicCheckJob(getCheckJobRow(jobId));
+}
+
+function scheduleCheckJobs() {
+  if (checkRunning) return checkRunning;
+  checkRunning = (async () => {
+    while (checkQueue.length) {
+      const id = checkQueue.shift();
+      try {
+        await runCheckJob(id);
+      } catch (e) {
+        console.error("[check-job] lỗi ngoài dự kiến:", e?.message || e);
+      }
+    }
+  })().finally(() => { checkRunning = null; });
+  return checkRunning;
+}
+
+async function runCheckJob(id) {
+  const row = getCheckJobRow(id);
+  if (!row || row.status !== "queued") return;
+  patchCheckJob(id, { status: "processing", stage: "Bắt đầu thẩm định", progress: 5 });
+  try {
+    const out = await runCheckPipeline({
+      id: row.check_id,
+      onProgress: (p) => patchCheckJob(id, p),
+    });
+    patchCheckJob(id, {
+      status: "done", stage: "Hoàn tất", progress: 100,
+      result: JSON.stringify(out), finished_at: nowISO(),
+    });
+  } catch (e) {
+    patchCheckJob(id, {
+      status: "error", stage: "Thất bại",
+      error_code: e?.code || "CHECK_FAILED",
+      message_vi: e?.message || "Không chạy được thẩm định đề.",
+      finished_at: nowISO(),
+    });
+    // Không để GV mất quota vì lỗi hệ thống: hoàn đúng số câu đã trừ khi tạo đề.
+    const refunded = refundQuota(row.check_id);
+    if (refunded) console.error(`[check-job] hoàn ${refunded} câu quota cho check ${row.check_id}`);
+    console.error(`[check-job] ${id} thất bại: ${e?.code || ""} ${e?.message || e}`);
+  }
+}
+
+// Khôi phục job dở dang sau restart. runCheckPipeline bỏ qua câu đã có findings
+// nên chạy lại an toàn và tiếp tục đúng chỗ đã làm.
+export function recoverCheckJobs() {
+  const rows = db.prepare("SELECT id FROM check_jobs WHERE status IN ('queued','processing')").all();
+  for (const r of rows) {
+    patchCheckJob(r.id, { status: "queued", stage: "Tiếp tục sau khi khởi động lại", progress: 0 });
+    checkQueue.push(r.id);
+  }
+  if (rows.length) {
+    console.log(`[check-job] khôi phục ${rows.length} việc sau restart`);
+    scheduleCheckJobs();
+  }
+  return { resumed: rows.length };
 }
 
 // Thống kê DUY NHẤT từ findings đã lưu: số câu có vấn đề, số lỗi xác định (blocker),
@@ -358,7 +500,7 @@ export function getReport(req, res, next) {
     const confirmed = findings.filter((f) => f.status === "confirmed");
     const pending = findings.filter((f) => f.status === "pending");
     const needsExpert = findings.filter((f) => f.status === "needs_expert");
-    const okQ = db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=? AND id NOT IN (SELECT question_id FROM findings WHERE severity != 'ok')").get(id).c;
+    const okQ = db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=? AND id NOT IN (SELECT question_id FROM findings WHERE severity NOT IN ('ok', 'info') AND category != 'khong_kem_dap_an')").get(id).c;
     // Đếm theo MỨC ĐỘ để bảng tổng khớp màu thẻ cảnh báo (không theo trạng thái duyệt)
     const sev = db.prepare("SELECT severity, COUNT(*) AS c FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) GROUP BY severity").all(id);
     const severity_counts = { blocker: 0, review: 0, warning: 0, hint: 0, info: 0 };
@@ -404,7 +546,9 @@ export function getReport(req, res, next) {
 export function removeCheck(req, res, next) {
   try {
     getOwnedCheck(req.params.id); // chặn xóa đề của người khác
+    db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
     db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
+    db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
     db.prepare("DELETE FROM questions WHERE check_id=?").run(req.params.id);
     db.prepare("DELETE FROM checks WHERE id=?").run(req.params.id);
     res.json({ ok: true });
@@ -414,9 +558,9 @@ export function removeCheck(req, res, next) {
 export function getMe(req, res, next) {
   try {
     const u = ensureUser();
-    const quota = Number(u.monthly_quota ?? 30);
+    const quota = Number(u.monthly_quota ?? freeQuota());
     const used = Number(u.used_this_month ?? 0);
-    const premium = String(u.plan || "free").toLowerCase() === "premium" || String(process.env.QUOTA_UNLIMITED || "") === "1";
+    const premium = String(u.plan || "free").toLowerCase() === "premium" || quotaUnlimited();
     res.json({
       user: {
         id: u.id, display_name: u.display_name, plan: premium ? "premium" : u.plan,

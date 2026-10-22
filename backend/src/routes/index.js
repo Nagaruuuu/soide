@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createCheck, runCheck, getResults, review, getReport, removeCheck, listChecks, getMe } from "./checks.js";
+import { createCheck, runCheck, createCheckJob, getCheckJob, getResults, review, getReport, removeCheck, listChecks, getMe } from "./checks.js";
 import filesRouter from "./files.js";
 import validateRouter from "./validate.js";
 import aiReviewRouter from "./aiReview.js";
@@ -22,6 +22,20 @@ r.post("/checks/preview", (req, res) => {
   res.json({ questions: parsed.slice(0, 50), warnings: parsed.warnings || [] });
 });
 r.post("/checks/:id/run", runCheck);
+// Chạy nền: trả 202 ngay + job_id; FE poll /api/check-jobs/:jobId.
+r.post("/checks/:id/run-async", (req, res, next) => {
+  try {
+    const { job, reused } = createCheckJob(req.params.id);
+    res.status(reused ? 200 : 202).json({ ...job, reused });
+  } catch (e) { next(e); }
+});
+r.get("/check-jobs/:jobId", (req, res, next) => {
+  try {
+    const job = getCheckJob(req.params.jobId);
+    if (!job) return res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy phiên chạy.", retryable: false });
+    res.json(job);
+  } catch (e) { next(e); }
+});
 r.get("/checks/:id/results", getResults);
 r.patch("/results/:qid", review);
 r.get("/checks/:id/report", getReport);

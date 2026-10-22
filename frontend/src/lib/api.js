@@ -15,6 +15,9 @@ export const getMe = () => api("/api/me");
 export const previewExam = (exam_text) => api("/api/checks/preview", { method: "POST", body: JSON.stringify({ exam_text }) });
 export const createCheck = (payload) => api("/api/checks", { method: "POST", body: JSON.stringify(payload) });
 export const runCheck = (id, body = {}) => api(`/api/checks/${id}/run`, { method: "POST", body: JSON.stringify(body) });
+// Chạy nền: trả { job_id, check_id, reused } ngay; poll getCheckJob tới khi done/error.
+export const runCheckAsync = (id, body = {}) => api(`/api/checks/${id}/run-async`, { method: "POST", body: JSON.stringify(body) });
+export const getCheckJob = (jobId) => api(`/api/check-jobs/${jobId}`);
 export const getResults = (id) => api(`/api/checks/${id}/results`);
 export const reviewFinding = (qid, finding_id, action) => api(`/api/results/${qid}`, { method: "PATCH", body: JSON.stringify({ finding_id, action }) });
 export const getReport = (id) => api(`/api/checks/${id}/report`);

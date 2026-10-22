@@ -101,13 +101,14 @@ async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = 
   if (typeof doFetch !== "function") {
     throw aiError("LLM_API_ERROR", "Môi trường không có fetch.", 500, false);
   }
-  const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+  // Key nằm ở HEADER, không nhét vào URL: tránh lọt vào access log/proxy history.
+  const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
   const started = Date.now();
   let res;
   try {
     res = await doFetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
       signal,
       body: JSON.stringify({
         system_instruction: { parts: [{ text: system }] },

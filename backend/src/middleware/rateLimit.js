@@ -8,7 +8,8 @@ export function rateLimit({ windowMs = 60_000, max = 30 } = {}) {
     }
   }, windowMs).unref?.();
   return (req, res, next) => {
-    const key = req.header("x-user-id") || req.ip || "local";
+    // Key lấy từ user do server xác định (req.user) — KHÔNG tin header client.
+    const key = req.user?.id || req.ip || "local";
     const now = Date.now();
     const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
     arr.push(now); hits.set(key, arr);

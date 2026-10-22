@@ -66,11 +66,11 @@ function normalizeVector(values) {
 
 // Gọi 1 chuỗi (đường tuần tự, luôn hoạt động).
 async function embedOne(text, cfg) {
-  const { signal, done } = withTimeout(cfg.timeoutMs);
+  const { signal, done } = withTimeout(cfg.timeoutMs, cfg.signal);
   try {
-    const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:embedContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:embedContent`;
     const res = await fetch(url, {
-      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey }, signal,
       body: JSON.stringify({ content: { parts: [{ text: String(text).slice(0, 8000) }] } }),
     });
     const data = await res.json().catch(() => ({}));
@@ -89,16 +89,16 @@ async function embedOne(text, cfg) {
 // Rẻ hơn và nhanh hơn gọi tuần tự, nhưng endpoint này có thể không bật cho mọi
 // model/tài khoản -> khi lỗi (404/400) caller tự rơi về đường song song.
 async function embedBatch(texts, cfg) {
-  const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:batchEmbedContents?key=${encodeURIComponent(cfg.apiKey)}`;
+  const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:batchEmbedContents`;
   const requests = texts.map((t) => ({
     model: `models/${cfg.model}`,
     content: { parts: [{ text: String(t).slice(0, 8000) }] },
   }));
-  const { signal, done } = withTimeout(cfg.timeoutMs);
+  const { signal, done } = withTimeout(cfg.timeoutMs, cfg.signal);
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
       signal,
       body: JSON.stringify({ requests }),
     });
@@ -162,6 +162,8 @@ async function geminiEmbed(texts, cfg) {
 
 // texts[] -> { vectors[][], costUSD, chars }. Mock: vector giả ổn định theo text.
 export async function embedTexts(texts = [], cfg = embedConfig()) {
+  // Cho phép override một phần (vd { signal } từ pipeline RAG) mà không mất cấu hình.
+  cfg = { ...embedConfig(), ...(cfg || {}) };
   if (cfg.provider === "mock") {
     return {
       vectors: texts.map((t) => hashEmbed("mock:" + t).map((x) => -x)),

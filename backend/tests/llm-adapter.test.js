@@ -85,7 +85,8 @@ test("adapter: solveBlind trả đáp án + usage THẬT từ usageMetadata", as
   assert.equal(out.usage.outputTokens, 300);
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /gemini-2\.5-flash-lite:generateContent/);
-  assert.match(calls[0].url, /key=test-key/);
+  assert.ok(!calls[0].url.includes("key="), "API key KHÔNG được nằm trong URL (lọt log)");
+  assert.equal(calls[0].init.headers["x-goog-api-key"], "test-key", "key phải đi qua header");
   // phải yêu cầu JSON + system_instruction
   assert.equal(calls[0].body.generationConfig.response_mime_type, "application/json");
   assert.ok(calls[0].body.system_instruction, "phải gửi system_instruction riêng");

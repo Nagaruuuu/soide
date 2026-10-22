@@ -1,0 +1,50 @@
+// Cấu hình dùng chung. App hiện chạy CHẾ ĐỘ MỘT NGƯỜI DÙNG tường minh:
+// user lấy từ server (APP_USER_ID), KHÔNG tin header x-user-id do client gửi.
+// Khi có đăng nhập thật, chỉ cần thay resolveUser bằng session/JWT.
+export const CURRENT_USER = process.env.APP_USER_ID || "demo-teacher";
+
+function envNumber(name, fallback) {
+  const raw = process.env[name];
+  if (raw == null || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+export function freeQuota() {
+  return Math.floor(envNumber("QUOTA_FREE", 30));
+}
+
+export function quotaUnlimited() {
+  return String(process.env.QUOTA_UNLIMITED || "") === "1";
+}
+
+export function corsOrigins() {
+  const raw = process.env.CORS_ORIGIN;
+  if (raw && raw.trim()) {
+    return raw.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  return ["http://localhost:5176", "http://127.0.0.1:5176"];
+}
+
+// Kiểm tra sớm các biến số/bắt buộc. Trả về danh sách lỗi cấu hình nghiêm trọng.
+export function validateEnv() {
+  const problems = [];
+  const numeric = [
+    "PORT", "QUOTA_FREE", "RATE_LIMIT_MAX", "RATE_LIMIT_WINDOW_MS",
+    "LLM_TIMEOUT_MS", "LLM_MAX_OUTPUT_TOKENS", "LLM_SOLVE_MAX_OUTPUT_TOKENS",
+    "LLM_CONCURRENCY", "SOLVER_CONCURRENCY", "AI_MAX_QUESTIONS_PER_RUN",
+    "RAG_TOP_K", "RAG_MIN_SCORE", "RAG_MIN_TOP_SCORE", "RAG_TIMEOUT_MS",
+    "FILE_MAX_MB", "FILE_MAX_PAGES", "BOOK_MAX_MB", "BOOK_MAX_PAGES",
+  ];
+  for (const key of numeric) {
+    const raw = process.env[key];
+    if (raw == null || raw === "") continue;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) problems.push(`${key}="${raw}" không phải số không âm`);
+  }
+  const port = Number(process.env.PORT || 8010);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    problems.push(`PORT="${process.env.PORT}" không hợp lệ (1-65535)`);
+  }
+  return problems;
+}

@@ -29,10 +29,22 @@ export function estimateTokens(s = "") {
   return Math.max(1, Math.ceil(String(s ?? "").length / 4));
 }
 
-export function withTimeout(ms) {
+export function withTimeout(ms, parentSignal = null) {
   const c = new AbortController();
   const timer = setTimeout(() => c.abort(), ms);
-  return { signal: c.signal, done: () => clearTimeout(timer) };
+  let onAbort = null;
+  if (parentSignal) {
+    onAbort = () => c.abort();
+    if (parentSignal.aborted) c.abort();
+    else parentSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: c.signal,
+    done: () => {
+      clearTimeout(timer);
+      if (parentSignal && onAbort) parentSignal.removeEventListener("abort", onAbort);
+    },
+  };
 }
 
 // MockAdapter: responses có thể là:
@@ -77,13 +89,13 @@ export function createGeminiProvider(cfg = aiConfig()) {
   return {
     name: `gemini/${cfg.model}`,
     async completeJSON({ system = "", user = "", maxTokens = 800, signal } = {}) {
-      const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+      const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
       const started = Date.now();
       let res;
       try {
         res = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
           signal,
           body: JSON.stringify({
             system_instruction: { parts: [{ text: system }] },

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch --watch-path=src src/index.js",
-    "test": "node --test tests/smoke.test.js tests/features.test.js tests/extract.test.js tests/validator.test.js tests/aiReview.test.js tests/aiSolve.test.js tests/knowledge.test.js tests/no-answer.test.js tests/entropy-syntax.test.js tests/quota.test.js tests/rag-pipeline.test.js tests/llm-adapter.test.js tests/parallel-coverage.test.js tests/false-positive.test.js tests/syllabus.test.js tests/shallow-content.test.js tests/ocr-quality.test.js",
+    "test": "node --test --test-concurrency=1 tests/smoke.test.js tests/features.test.js tests/extract.test.js tests/validator.test.js tests/aiReview.test.js tests/aiSolve.test.js tests/knowledge.test.js tests/no-answer.test.js tests/entropy-syntax.test.js tests/quota.test.js tests/rag-pipeline.test.js tests/llm-adapter.test.js tests/parallel-coverage.test.js tests/false-positive.test.js tests/syllabus.test.js tests/shallow-content.test.js tests/ocr-quality.test.js",
     "eval:ai": "node tests/ai-eval.js",
     "eval:solve": "node tests/ai-solve-eval.js"
   },
@@ -19,6 +19,6 @@
     "pdf-parse": "^1.1.1"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   }
 }

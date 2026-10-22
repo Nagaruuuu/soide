@@ -7,12 +7,34 @@ import { normKey } from "../modules/knowledge/keys.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.join(__dirname, "..", "..", "data");
 fs.mkdirSync(dataDir, { recursive: true });
-const dbPath = path.join(dataDir, "soide.db");
+// DATABASE_PATH cho phép tách DB test/production; tương đối tính theo cwd.
+const configuredDbPath = process.env.DATABASE_PATH;
+const dbPath = configuredDbPath
+  ? (path.isAbsolute(configuredDbPath) ? configuredDbPath : path.resolve(process.cwd(), configuredDbPath))
+  : path.join(dataDir, "soide.db");
+fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
 export const db = new DatabaseSync(dbPath);
 // node --test chạy CÁC FILE test song song, tất cả mở cùng file DB.
 // Không có busy_timeout thì ghi chồng -> "database is locked".
 db.exec("PRAGMA busy_timeout = 10000;");
+// WAL + synchronous=NORMAL: ghi nhanh hơn, vẫn an toàn khi tắt máy đột ngột
+// (chỉ có thể mất giao dịch cuối, không hỏng DB).
+db.exec("PRAGMA synchronous = NORMAL;");
+
+// Thêm cột an toàn khi nhiều tiến trình test cùng migrate một DB cũ:
+// hai tiến trình có thể cùng thấy cột chưa tồn tại rồi cùng ALTER.
+function addColumn(table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (cols.includes(column)) return false;
+  try {
+    db.exec(ddl);
+    return true;
+  } catch (e) {
+    if (/duplicate column name/i.test(e?.message || "")) return false;
+    throw e;
+  }
+}
 
 export function initDb() {
   db.exec(`
@@ -22,8 +44,9 @@ export function initDb() {
     );
     CREATE TABLE IF NOT EXISTS checks(
       id TEXT PRIMARY KEY, user_id TEXT, title TEXT, subject TEXT, grade TEXT,
+      book_series TEXT,
       level_expect TEXT, group_kind TEXT, has_answer INTEGER DEFAULT 1,
-      question_format TEXT DEFAULT 'choice',
+      question_format TEXT DEFAULT 'choice', quota_charged INTEGER DEFAULT 0,
       status TEXT DEFAULT 'created', created_at TEXT
     );    CREATE TABLE IF NOT EXISTS questions(
       id TEXT PRIMARY KEY, check_id TEXT, ord INTEGER, content TEXT,
@@ -67,43 +90,29 @@ export function initDb() {
     db.prepare("INSERT INTO users(id, display_name) VALUES(?,?)").run("demo-teacher", "GV Demo");
   }
   // Migration: đề có kèm đáp án hay không (1 = có, 0 = không). DB cũ thiếu cột -> thêm.
-  const cols = db.prepare("PRAGMA table_info(checks)").all().map((c) => c.name);
-  if (!cols.includes("has_answer")) {
-    db.exec("ALTER TABLE checks ADD COLUMN has_answer INTEGER DEFAULT 1");
-  }
+  addColumn("checks", "has_answer", "ALTER TABLE checks ADD COLUMN has_answer INTEGER DEFAULT 1");
   // Migration: định dạng đề (choice = trắc nghiệm, essay = tự luận). Mặc định choice để tương thích cũ.
-  if (!cols.includes("question_format")) {
-    db.exec("ALTER TABLE checks ADD COLUMN question_format TEXT DEFAULT 'choice'");
-  }
+  addColumn("checks", "question_format", "ALTER TABLE checks ADD COLUMN question_format TEXT DEFAULT 'choice'");
+  // Migration: bộ sách đã chọn khi tạo đề — RAG dùng cột này để lọc đúng kho SGK.
+  // Trước đây UI có chọn bộ sách nhưng không lưu, khiến lọc RAG luôn bị bỏ qua.
+  addColumn("checks", "book_series", "ALTER TABLE checks ADD COLUMN book_series TEXT");
+  // Số câu đã trừ quota khi tạo đề — dùng để hoàn quota nếu job nền thất bại.
+  addColumn("checks", "quota_charged", "ALTER TABLE checks ADD COLUMN quota_charged INTEGER DEFAULT 0");
   // Migration A: phủ kín AI — đánh dấu câu nào đã được gọi AI, câu nào bị bỏ qua và
-// vì sao (ngân sách câu, chưa có key, không đủ dữ liệu...). Không có cột này thì
-// không thể nói thật với GV là bao nhiêu câu đã qua AI.
-const qCols = db.prepare("PRAGMA table_info(questions)").all().map((c) => c.name);
-if (!qCols.includes("cognitive_level")) {
-  db.exec("ALTER TABLE questions ADD COLUMN cognitive_level TEXT");
-}
-if (!qCols.includes("ai_checked")) {
-  db.exec("ALTER TABLE questions ADD COLUMN ai_checked INTEGER DEFAULT 0");
-}
-if (!qCols.includes("ai_skip_reason")) {
-  db.exec("ALTER TABLE questions ADD COLUMN ai_skip_reason TEXT");
-}
+  // vì sao (ngân sách câu, chưa có key, không đủ dữ liệu...). Không có cột này thì
+  // không thể nói thật với GV là bao nhiêu câu đã qua AI.
+  addColumn("questions", "cognitive_level", "ALTER TABLE questions ADD COLUMN cognitive_level TEXT");
+  addColumn("questions", "ai_checked", "ALTER TABLE questions ADD COLUMN ai_checked INTEGER DEFAULT 0");
+  addColumn("questions", "ai_skip_reason", "ALTER TABLE questions ADD COLUMN ai_skip_reason TEXT");
 
-// Migration T17: findings.source_reference — trích dẫn SGK ngắn gắn vào cảnh báo
+  // Migration T17: findings.source_reference — trích dẫn SGK ngắn gắn vào cảnh báo
   // để báo cáo E in được "Nguồn đối chiếu" mà không cần sửa FE.
-  const fCols = db.prepare("PRAGMA table_info(findings)").all().map((c) => c.name);
-  if (!fCols.includes("source_reference")) {
-    db.exec("ALTER TABLE findings ADD COLUMN source_reference TEXT");
-  }
+  addColumn("findings", "source_reference", "ALTER TABLE findings ADD COLUMN source_reference TEXT");
   // Migration T18: cột tháng để reset quota, tổng câu đã dùng (không reset).
-  const userCols = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);
-  if (!userCols.includes("quota_month")) {
-    db.exec("ALTER TABLE users ADD COLUMN quota_month TEXT");
+  if (addColumn("users", "quota_month", "ALTER TABLE users ADD COLUMN quota_month TEXT")) {
     db.prepare("UPDATE users SET quota_month=? WHERE quota_month IS NULL").run(new Date().toISOString().slice(0, 7));
   }
-  if (!userCols.includes("used_ai_month")) {
-    db.exec("ALTER TABLE users ADD COLUMN used_ai_month INTEGER DEFAULT 0");
-  }
+  addColumn("users", "used_ai_month", "ALTER TABLE users ADD COLUMN used_ai_month INTEGER DEFAULT 0");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_q_check ON questions(check_id);
     CREATE INDEX IF NOT EXISTS idx_f_q ON findings(question_id);
     CREATE INDEX IF NOT EXISTS idx_chunks_book ON chunks(textbook_id);
@@ -116,6 +125,7 @@ if (!qCols.includes("ai_skip_reason")) {
   migrateCitationSource();
   migrateBookKeys(normKey);
   migrateIngestJobs();
+  migrateCheckJobs();
   // Mục lục chương trình KHÔNG nạp ở đây để tránh phụ thuộc vòng db <-> syllabus;
   // nó tự nạp lazy lần đầu dùng (xem modules/knowledge/syllabus.js).
 }
@@ -125,10 +135,7 @@ if (!qCols.includes("ai_skip_reason")) {
 // Cần để mọi trích dẫn từ sách OCR hiện cảnh báo "có thể sai chính tả"
 // thay vì trình bày y như trích dẫn từ bản gốc.
 function migrateBookTextSource() {
-  const cols = db.prepare("PRAGMA table_info(textbooks)").all().map((c) => c.name);
-  if (!cols.includes("text_source")) {
-    db.exec("ALTER TABLE textbooks ADD COLUMN text_source TEXT DEFAULT 'text_layer'");
-  }
+  addColumn("textbooks", "text_source", "ALTER TABLE textbooks ADD COLUMN text_source TEXT DEFAULT 'text_layer'");
 }
 
 
@@ -142,16 +149,20 @@ function migrateBookTextSource() {
 // Thiếu nó thì trích dẫn sách OCR trông y hệt trích dẫn bản gốc -> GV tin nhầm.
 // Migration: khoá chuẩn hoá để lọc môn/lớp không vỡ vì khác dấu/khoảng trắng.
 function migrateBookKeys(normKey) {
-  const cols = db.prepare("PRAGMA table_info(textbooks)").all().map((c) => c.name);
   for (const c of ["subject_key", "grade_key", "book_series_key"]) {
-    if (!cols.includes(c)) db.exec(`ALTER TABLE textbooks ADD COLUMN ${c} TEXT`);
+    addColumn("textbooks", c, `ALTER TABLE textbooks ADD COLUMN ${c} TEXT`);
   }
   // Backfill dữ liệu đã nạp trước khi có cột này.
+  // CHỈ quét dòng còn thiếu khoá — trước đây ghi lại TOÀN BỘ textbooks mỗi lần
+  // khởi động, làm chậm boot và tranh lock với tiến trình khác.
   const up = db.prepare(
     "UPDATE textbooks SET subject_key=?, grade_key=?, book_series_key=? WHERE id=?"
   );
   let n = 0;
-  for (const r of db.prepare("SELECT id, subject, grade, book_series FROM textbooks").all()) {
+  for (const r of db.prepare(
+    `SELECT id, subject, grade, book_series FROM textbooks
+     WHERE subject_key IS NULL OR grade_key IS NULL OR book_series_key IS NULL`
+  ).all()) {
     up.run(normKey(r.subject), normKey(r.grade), normKey(r.book_series), r.id);
     n++;
   }
@@ -181,17 +192,31 @@ function migrateIngestJobs() {
   db.exec("CREATE INDEX IF NOT EXISTS idx_jobs_created ON ingest_jobs(created_at DESC)");
 }
 
+// Hàng đợi chạy thẩm định đề. runCheck có thể mất hàng chục giây (AI/RAG) nên
+// chạy nền + FE poll, tránh request bị proxy cắt timeout.
+function migrateCheckJobs() {
+  db.exec(`CREATE TABLE IF NOT EXISTS check_jobs(
+    id TEXT PRIMARY KEY,
+    check_id TEXT NOT NULL,
+    user_id TEXT,
+    status TEXT DEFAULT 'queued',      -- queued | processing | done | error
+    stage TEXT,
+    progress INTEGER DEFAULT 0,
+    error_code TEXT, message_vi TEXT,
+    result TEXT,
+    created_at TEXT, updated_at TEXT, finished_at TEXT
+  )`);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_check_jobs_check ON check_jobs(check_id, created_at DESC)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_check_jobs_status ON check_jobs(status)");
+}
+
 function migrateCitationSource() {
-  const cols = db.prepare("PRAGMA table_info(citations)").all().map((c) => c.name);
-  if (!cols.includes("text_source")) db.exec("ALTER TABLE citations ADD COLUMN text_source TEXT");
+  addColumn("citations", "text_source", "ALTER TABLE citations ADD COLUMN text_source TEXT");
 }
 
 function migrateChunkVectors() {
-  const cols = db.prepare("PRAGMA table_info(chunks)").all().map((c) => c.name);
-  if (!cols.includes("vec")) db.exec("ALTER TABLE chunks ADD COLUMN vec BLOB");
-  if (!cols.includes("page_source")) {
-    db.exec("ALTER TABLE chunks ADD COLUMN page_source TEXT DEFAULT 'estimated'");
-  }
+  addColumn("chunks", "vec", "ALTER TABLE chunks ADD COLUMN vec BLOB");
+  addColumn("chunks", "page_source", "ALTER TABLE chunks ADD COLUMN page_source TEXT DEFAULT 'estimated'");
   // Chuyển JSON -> BLOB cho chunk còn thiếu (chạy 1 lần; bỏ qua dòng đã có vec).
   const rows = db.prepare("SELECT id, embedding FROM chunks WHERE vec IS NULL AND embedding IS NOT NULL").all();
   if (!rows.length) return;

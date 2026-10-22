@@ -145,14 +145,16 @@ export function runRules(q, check = {}, siblings = []) {
     if (wantAnswer)
       push("review", "thieu_dap_an", "Chưa nhập đáp án dự kiến nên không đối chiếu được.", "Nhập đáp án A/B/C/D dự kiến.", "rule", "vừa");
     else
-      push("info", "khong_kem_dap_an", "Đề không kèm đáp án — chỉ soi cấu trúc, AI sẽ gợi ý đáp án.", "Bật gợi ý đáp án ở bước chạy để nhận đề xuất.", "rule", "vừa");
+      push("info", "khong_kem_dap_an", "Đề không kèm đáp án (chế độ chỉ soi cấu trúc & gợi ý đáp án).", "", "rule", "thấp");
   }
   // 1. Kiểm tra cú pháp dấu hỏi '?'
+  // Nhận diện câu dẫn lửng / khuyết chuẩn trắc nghiệm (kết thúc bằng ':', '...', '…', '___')
+  const isIncompleteStem = /[:：…]\s*$/.test(content) || /\.{3,}\s*$/.test(content) || /(___|_{3,})/.test(content);
   if (QUESTION_MARK_LEADING.test(content)) {
     push("review", "dau_hoi_sai_vi_tri", "Dấu hỏi '?' bị đặt ở đầu câu hoặc sai vị trí cú pháp.", "Di chuyển dấu hỏi '?' về cuối câu hỏi.", "rule", "cao");
-  } else if (INTERROGATIVE_WORDS.test(content) && !/[\?？]\s*$/.test(content)) {
+  } else if (!isIncompleteStem && INTERROGATIVE_WORDS.test(content) && !/[\?？]\s*$/.test(content)) {
     push("review", "thieu_dau_hoi", "Câu chứa từ nghi vấn nhưng cuối câu thiếu dấu '?'.", "Thêm dấu hỏi chấm '?' vào cuối câu hỏi.", "rule", "cao");
-  } else if (!/[\?？]\s*$/.test(content) && !/(chọn|điền|tính|tìm|nào sau đây|đúng|sai)/i.test(content)) {
+  } else if (!isIncompleteStem && !isChoice && !/[\?？]\s*$/.test(content) && !/(chọn|điền|tính|tìm|nào sau đây|đúng|sai)/i.test(content)) {
     push("hint", "cau_chu", "Câu hỏi chưa có dấu hỏi hoặc động từ yêu cầu rõ ràng.", "Thêm yêu cầu: '... là gì? / Chọn đáp án đúng.'", "rule", "vừa");
   }
 

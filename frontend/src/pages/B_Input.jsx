@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
-import { api, extractFile } from "../lib/api.js";
+import { api, extractFile, runCheckAsync, getCheckJob } from "../lib/api.js";
+import CheckResultsPanel from "../components/CheckResultsPanel.jsx";
 import {
   IconSearch,
   IconCheck,
@@ -162,8 +163,6 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
     setLoading(true);
     setCurrentStep(1); // Bước 1: Đọc đề
 
-    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
     try {
       const title = uploadedFileName
         ? `Đề ${subject} - ${uploadedFileName.replace(/\.[^/.]+$/, "")}`
@@ -177,28 +176,45 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
           title,
           subject,
           grade: grade.replace("Lớp ", ""),
+          book_series: bookSeries === "Khác / Đề chung" ? "" : bookSeries,
           exam_text: textToAnalyze,
           check_level: checkLevel,
           has_answer: answerMode === "auto" ? "auto" : answerMode === "yes",
           question_format: questionFormat,
         }),
       });
-      await delay(700);
 
-      // Bước 2: Giải mù độc lập (Blind Solving Sandbox)
+      // Bước 2: Giải mù độc lập (Blind Solving Sandbox).
+      // Chạy NỀN + poll: thẩm định có thể lâu hơn timeout proxy, nên không giữ
+      // một HTTP request mở suốt quá trình. Server trả job_id ngay.
       setCurrentStep(2);
-      await api(`/api/checks/${c.check_id}/run`, { method: "POST", body: "{}" });
-      await delay(700);
+      const { job_id } = await runCheckAsync(c.check_id);
+      const deadline = Date.now() + 10 * 60 * 1000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const job = await getCheckJob(job_id);
+        if (job.status === "done") break;
+        if (job.status === "error") {
+          const e = new Error(job.message_vi || "Thẩm định thất bại.");
+          e.code = job.error_code;
+          throw e;
+        }
+        const p = Number(job.progress || 0);
+        setCurrentStep(p < 45 ? 1 : p < 65 ? 2 : p < 95 ? 3 : 4);
+        if (Date.now() > deadline) {
+          const e = new Error("Thẩm định quá lâu (quá 10 phút). Vui lòng thử lại.");
+          e.code = "TIMEOUT";
+          throw e;
+        }
+      }
 
       // Bước 3: Đối soát đáp án & logic
       setCurrentStep(3);
       const d = await api(`/api/checks/${c.check_id}/results`);
       setResultsData(d);
-      await delay(700);
 
       // Bước 4: Xuất báo cáo & biên bản
       setCurrentStep(4);
-      await delay(600);
 
       setLoading(false);
       onDone(c.check_id);
@@ -226,509 +242,20 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
     }
   }
 
-  // If results exist and user wants to view them
+    // If results exist and user wants to view them
   if (resultsData && resultsData.questions) {
-    const CATEGORY_LABELS = {
-      ok: "Đánh giá sơ bộ",
-      on: "Đánh giá sơ bộ",
-      noi_dung_chua_du: "Nội dung chưa đủ",
-      dap_an_sai: "Sai lệch đáp án",
-      solver_khong_khop: "Không khớp lời giải mù",
-      thieu_thanh_phan: "Thiếu thành phần câu",
-      phu_dinh_kep: "Phủ định kép / Dễ gây nhiễu",
-      thieu_dap_an: "Thiếu đáp án",
-      ambiguous: "Câu hỏi đa nghĩa / Mơ hồ",
-      ai_ambiguous: "Câu hỏi đa nghĩa",
-    };
-
-    const qs = resultsData.question_stats || null;
-    const counts = {
-      blocker: qs ? qs.errors : (resultsData.questions || []).filter((q) =>
-        (q.findings || []).some((f) => f.severity === "blocker" || f.severity === "error")
-      ).length,
-      review: qs ? qs.warnings : (resultsData.questions || []).filter((q) =>
-        (q.findings || []).some((f) => f.severity === "review" || f.severity === "warning")
-      ).length,
-      hint: qs ? qs.infos : (resultsData.questions || []).filter((q) =>
-        (q.findings || []).some((f) => f.severity === "hint" || f.severity === "info")
-      ).length,
-      ok: qs ? qs.ok : (resultsData.questions || []).filter(
-        (q) => !q.findings || q.findings.length === 0 || q.findings.every((f) => f.severity === "ok")
-      ).length,
-    };
-
-    const filteredQuestions = (resultsData.questions || []).filter((q) => {
-      if (severityFilter === "all") return true;
-      if (severityFilter === "blocker") {
-        return (q.findings || []).some((f) => f.severity === "blocker" || f.severity === "error");
-      }
-      if (severityFilter === "review") {
-        return (q.findings || []).some((f) => f.severity === "review" || f.severity === "warning");
-      }
-      if (severityFilter === "hint") {
-        return (q.findings || []).some((f) => f.severity === "hint" || f.severity === "info");
-      }
-      if (severityFilter === "ok") {
-        return !q.findings || q.findings.length === 0 || q.findings.every((f) => f.severity === "ok");
-      }
-      return true;
-    });
-
     return (
-      <div className="spec-container" style={{ maxWidth: 860 }}>
-        {/* Top Action Card */}
-        <div className="card" style={{ padding: "16px 20px", marginBottom: 16, borderRadius: 16 }}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: 14,
-              flexWrap: "wrap",
-              gap: 12,
-            }}
-          >
-            <div>
-              <h2 style={{ fontSize: 20, fontWeight: 800, color: "#111827", margin: 0 }}>
-                {resultsData.check?.title || "Kết quả kiểm tra đề"}
-              </h2>
-              <div style={{ fontSize: 13, color: "#6b7280", marginTop: 2 }}>
-                Môn: <strong>{resultsData.check?.subject}</strong> {resultsData.check?.grade ? `(Lớp ${resultsData.check.grade})` : ""} •{" "}
-                <strong>{resultsData.questions.length}</strong> câu hỏi
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: 10 }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => {
-                  setResultsData(null);
-                  setUploadedFileName("");
-                }}
-              >
-                <span>+ Kiểm tra đề khác</span>
-              </button>
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => onGoToReport(resultsData.check?.id)}
-              >
-                <IconBarChart size={15} />
-                <span>Xem báo cáo chi tiết →</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Thanh thống kê: Bộ lọc 4 trạng thái có thể bấm được */}
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <span style={{ fontSize: 12.5, fontWeight: 700, color: "#6b7280", marginRight: 2 }}>
-              Lọc hiển thị:
-            </span>
-
-            <button
-              type="button"
-              onClick={() => setSeverityFilter("all")}
-              style={{
-                padding: "5px 12px",
-                background: severityFilter === "all" ? "#111827" : "#f3f4f6",
-                color: severityFilter === "all" ? "#ffffff" : "#374151",
-                border: "1.5px solid",
-                borderColor: severityFilter === "all" ? "#111827" : "#e5e7eb",
-                borderRadius: 9999,
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              Tất cả ({resultsData.questions.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSeverityFilter(severityFilter === "blocker" ? "all" : "blocker")}
-              style={{
-                padding: "5px 12px",
-                background: severityFilter === "blocker" ? "#ff4d4f" : "#fff1f0",
-                color: severityFilter === "blocker" ? "#ffffff" : "#cf1322",
-                border: "1.5px solid",
-                borderColor: severityFilter === "blocker" ? "#cf1322" : "#ffa39e",
-                borderRadius: 9999,
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-                boxShadow: severityFilter === "blocker" ? "0 2px 6px rgba(255,77,79,0.3)" : "none",
-              }}
-              title="Nhấp để lọc các câu có lỗi chặn lại"
-            >
-              ⛔ Chặn lại: {counts.blocker} lỗi
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSeverityFilter(severityFilter === "review" ? "all" : "review")}
-              style={{
-                padding: "5px 12px",
-                background: severityFilter === "review" ? "#fa8c16" : "#fff7e6",
-                color: severityFilter === "review" ? "#ffffff" : "#d46b08",
-                border: "1.5px solid",
-                borderColor: severityFilter === "review" ? "#d46b08" : "#ffd591",
-                borderRadius: 9999,
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-                boxShadow: severityFilter === "review" ? "0 2px 6px rgba(250,140,22,0.3)" : "none",
-              }}
-              title="Nhấp để lọc các câu cần rà soát"
-            >
-              ⚠️ Nên xem: {counts.review} cảnh báo
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSeverityFilter(severityFilter === "hint" ? "all" : "hint")}
-              style={{
-                padding: "5px 12px",
-                background: severityFilter === "hint" ? "#1677ff" : "#e6f4ff",
-                color: severityFilter === "hint" ? "#ffffff" : "#0958d9",
-                border: "1.5px solid",
-                borderColor: severityFilter === "hint" ? "#0958d9" : "#91caff",
-                borderRadius: 9999,
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-                boxShadow: severityFilter === "hint" ? "0 2px 6px rgba(22,119,255,0.3)" : "none",
-              }}
-              title="Nhấp để lọc các câu có gợi ý"
-            >
-              ℹ️ Gợi ý: {counts.hint}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSeverityFilter(severityFilter === "ok" ? "all" : "ok")}
-              style={{
-                padding: "5px 12px",
-                background: severityFilter === "ok" ? "#10b981" : "#f6ffed",
-                color: severityFilter === "ok" ? "#ffffff" : "#389e0d",
-                border: "1.5px solid",
-                borderColor: severityFilter === "ok" ? "#059669" : "#b7eb8f",
-                borderRadius: 9999,
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-                boxShadow: severityFilter === "ok" ? "0 2px 6px rgba(16,185,129,0.3)" : "none",
-              }}
-              title="Nhấp để xem các câu đạt chuẩn"
-            >
-              ✓ Đạt chuẩn: {counts.ok} câu
-            </button>
-          </div>
-        </div>
-
-        {/* Question Cards Feed */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {filteredQuestions.length === 0 ? (
-            <div
-              className="card"
-              style={{
-                textAlign: "center",
-                padding: "36px 20px",
-                borderRadius: 14,
-                color: "#6b7280",
-              }}
-            >
-              <div style={{ fontSize: 24, marginBottom: 8 }}>🔍</div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: "#374151" }}>
-                Không có câu hỏi nào thuộc phân loại này
-              </div>
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ marginTop: 12 }}
-                onClick={() => setSeverityFilter("all")}
-              >
-                Xem tất cả ({resultsData.questions.length} câu)
-              </button>
-            </div>
-          ) : (
-            filteredQuestions.map((q) => (
-              <div key={q.id} className="question-card">
-                <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
-                  <span
-                    style={{
-                      background: "#111827",
-                      color: "white",
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      padding: "2px 7px",
-                      borderRadius: 4,
-                      flexShrink: 0,
-                    }}
-                  >
-                    Câu {q.ord}
-                  </span>
-                  <span style={{ fontSize: 14.5, fontWeight: 700, color: "#111827", lineHeight: 1.45 }}>
-                    {q.content}
-                  </span>
-                </div>
-
-                {/* Choices (Chỉ hiển thị khi có ít nhất 1 phương án có nội dung) */}
-                {[q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => Boolean(o && String(o).trim())) && (
-                  <div className="choices-grid">
-                    {[
-                      ["A", q.opt_a],
-                      ["B", q.opt_b],
-                      ["C", q.opt_c],
-                      ["D", q.opt_d],
-                    ].map(([letter, text]) => {
-                      const isExpected = (q.expected_answer || "").toUpperCase() === letter;
-                      return (
-                        <div key={letter} className={`choice-box ${isExpected ? "is-expected" : ""}`}>
-                          <span
-                            style={{
-                              width: 20,
-                              height: 20,
-                              borderRadius: "50%",
-                              background: isExpected ? "#52c41a" : "#e5e7eb",
-                              color: isExpected ? "white" : "#374151",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              fontSize: 11,
-                              fontWeight: 700,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {letter}
-                          </span>
-                          <span style={{ flex: 1 }}>{text || <em>(trống)</em>}</span>
-                          {isExpected && (
-                            <span style={{ fontSize: 10.5, fontWeight: 700, color: "#22c55e", flexShrink: 0 }}>
-                              Đáp án GV
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Hướng dẫn giáo viên khi nội dung chưa đủ để đánh giá */}
-                {q.findings?.some((f) => f.category === "noi_dung_chua_du") && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      marginBottom: 8,
-                      padding: "12px 14px",
-                      background: "#fffbeb",
-                      border: "1px solid #fde68a",
-                      borderRadius: 8,
-                      fontSize: 13,
-                      color: "#92400e",
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
-                      <span>💡 Hướng dẫn bổ sung nội dung</span>
-                    </div>
-                    <div>
-                      Câu hỏi hiện chưa đủ thông tin để SOI ĐỀ AI tiến hành thẩm định. Thầy/cô vui lòng:
-                      <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
-                        <li>Bổ sung đầy đủ câu dẫn và yêu cầu câu hỏi.</li>
-                        <li>Thêm các phương án lựa chọn A/B/C/D (nếu là câu hỏi trắc nghiệm).</li>
-                        <li>Nhập đáp án dự kiến (nếu có) để đối chiếu kết quả.</li>
-                      </ul>
-                    </div>
-                  </div>
-                )}
-
-                {/* Findings or Clean Evaluation */}
-                {(!q.findings || q.findings.length === 0) ? (
-                  <div className="finding-box sev-ok">
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 3 }}>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          fontWeight: 700,
-                          padding: "2px 8px",
-                          borderRadius: 4,
-                          background: "#10b981",
-                          color: "white",
-                        }}
-                      >
-                        Đạt chuẩn
-                      </span>
-                      <span style={{ fontSize: 11.5, color: "#059669", fontWeight: 600 }}>
-                        ✓ Đạt chuẩn CT GDPT 2018
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 13, color: "#065f46" }}>
-                      <strong>Đánh giá sơ bộ:</strong> Chưa phát hiện bất thường. Câu hỏi tường minh, phương án hợp lệ.
-                    </div>
-                  </div>
-                ) : (
-                  q.findings.map((f) => {
-                    const isOk = f.severity === "ok" || f.category === "ok" || f.category === "on" || f.evidence === "on" || !f.evidence;
-                    const isBlocker = f.severity === "blocker" || f.severity === "error";
-                    const isReview = f.severity === "review" || f.severity === "warning";
-                    const isHint = f.severity === "hint" || f.severity === "info";
-                    return (
-                      <div key={f.id} className={`finding-box sev-${f.severity}`}>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            flexWrap: "wrap",
-                            gap: 6,
-                            marginBottom: 6,
-                          }}
-                        >
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                padding: "2px 8px",
-                                borderRadius: 4,
-                                background:
-                                  isBlocker
-                                    ? "#ff4d4f"
-                                    : isReview
-                                    ? "#fa8c16"
-                                    : isHint
-                                    ? "#1677ff"
-                                    : "#10b981",
-                                color: "white",
-                              }}
-                            >
-                              {isBlocker
-                                ? "Lỗi chặn lại"
-                                : isReview
-                                ? "Cần xem lại"
-                                : isHint
-                                ? "Gợi ý"
-                                : "Đạt chuẩn"}
-                            </span>
-                            <span style={{ fontSize: 11.5, color: "#6b7280" }}>
-                              Trạng thái:{" "}
-                              <strong
-                                style={{
-                                  color:
-                                    f.status === "confirmed"
-                                      ? "#16a34a"
-                                      : f.status === "rejected"
-                                      ? "#dc2626"
-                                      : f.status === "needs_expert"
-                                      ? "#d97706"
-                                      : "#4b5563",
-                                }}
-                              >
-                                {f.status === "confirmed"
-                                  ? "✓ Đã xác nhận"
-                                  : f.status === "rejected"
-                                  ? "✕ Bác bỏ"
-                                  : f.status === "needs_expert"
-                                  ? "⚠ Cần chuyên gia"
-                                  : "Chờ duyệt"}
-                              </strong>
-                            </span>
-                          </div>
-
-                          {/* 3 nút duyệt câu: Đưa lên góc phải cùng hàng với nhãn Trạng thái */}
-                          {f.severity !== "ok" && (
-                            <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  color: f.status === "confirmed" ? "#ffffff" : "#16a34a",
-                                  backgroundColor: f.status === "confirmed" ? "#16a34a" : "#f0fdf4",
-                                  borderColor: "#bbf7d0",
-                                  fontWeight: 600,
-                                }}
-                                title="Xác nhận lỗi này"
-                                onClick={() => handleReview(q.id, f.id, "confirmed")}
-                              >
-                                ✓ Xác nhận lỗi
-                              </button>
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  color: f.status === "rejected" ? "#ffffff" : "#dc2626",
-                                  backgroundColor: f.status === "rejected" ? "#dc2626" : "#fef2f2",
-                                  borderColor: "#fecaca",
-                                  fontWeight: 600,
-                                }}
-                                title="Bác bỏ cảnh báo (không có lỗi)"
-                                onClick={() => handleReview(q.id, f.id, "rejected")}
-                              >
-                                ✕ Bác bỏ
-                              </button>
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  color: f.status === "needs_expert" ? "#ffffff" : "#d97706",
-                                  backgroundColor: f.status === "needs_expert" ? "#d97706" : "#fffbeb",
-                                  borderColor: "#fde68a",
-                                  fontWeight: 600,
-                                }}
-                                title="Cần tổ chuyên môn thẩm định"
-                                onClick={() => handleReview(q.id, f.id, "needs_expert")}
-                              >
-                                ? Cần chuyên gia
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Nội dung đánh giá */}
-                        <div style={{ fontSize: 13, color: "#111827", marginBottom: 4 }}>
-                          {isOk ? (
-                            <>
-                              <strong>Đánh giá sơ bộ:</strong>{" "}
-                              {f.evidence && f.evidence !== "on" ? f.evidence : "Chưa phát hiện bất thường. Câu hỏi rõ ràng, đáp án hợp lệ."}
-                            </>
-                          ) : (
-                            <>
-                              <strong>Phát hiện ({CATEGORY_LABELS[f.category] || f.category}):</strong> {f.evidence}
-                            </>
-                          )}
-                        </div>
-
-                        {f.fix_suggestion && (
-                          <div
-                            style={{
-                              fontSize: 12.5,
-                              background: "white",
-                              padding: "6px 10px",
-                              borderRadius: 6,
-                              marginTop: 6,
-                              border: "1px solid #f1f5f9",
-                            }}
-                          >
-                            <strong>Gợi ý sửa:</strong> {f.fix_suggestion}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+      <CheckResultsPanel
+        resultsData={resultsData}
+        severityFilter={severityFilter}
+        onSeverityFilter={setSeverityFilter}
+        onReview={handleReview}
+        onReset={() => { setResultsData(null); setUploadedFileName(""); }}
+        onGoToReport={onGoToReport}
+      />
     );
   }
+
 
   // Exact mockup form as in user screenshot
   return (

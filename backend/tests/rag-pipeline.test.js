@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { db, initDb } from "../src/db/db.js";
 import { hashEmbed, packVector } from "../src/modules/knowledge/embed.js";
 import { retrieveMany, hasAnyTextbook, ragConfig } from "../src/modules/knowledge/retrieve.js";
-import { runCheck, getResults, getReport } from "../src/routes/checks.js";
+import { runCheck, getResults, getReport, createCheck, removeCheck } from "../src/routes/checks.js";
 import { totalCost } from "../src/modules/quota/quota.js";
 import { aggregate, citationLabel } from "../src/modules/aggregator/aggregator.js";
 import { normKey } from "../src/modules/knowledge/keys.js";
@@ -135,6 +135,51 @@ test("T17: aggregator chỉ gắn nguồn SGK cho lỗi kiến thức, không ch
   // không có citations -> không gắn gì cả (không bịa)
   const none = aggregate(q, { group_kind: "T" }, [], { solver: { value: 9.8, matchLetter: "B", steps: "s", unavailable: false } });
   assert.equal(none.find((f) => f.category === "dap_an_sai").source_reference, undefined);
+});
+
+// ---------- lưu bộ sách + xoá đề không để lại dữ liệu mồ côi ----------
+test("createCheck lưu book_series; removeCheck xoá citations/findings/decisions_log", () => {
+  initDb();
+  const res = fakeRes();
+  createCheck(
+    {
+      body: {
+        title: "Đề test bộ sách",
+        subject: "Tin học",
+        grade: "12",
+        book_series: "Cánh diều",
+        has_answer: false,
+        questions: [{ content: "Một byte gồm bao nhiêu bit", opt_a: "4", opt_b: "8", opt_c: "16", opt_d: "32" }],
+      },
+    },
+    res,
+    (e) => { throw e; }
+  );
+  assert.equal(res.code, 200);
+  assert.equal(res.body.book_series, "Cánh diều");
+  const cid = res.body.check_id;
+
+  const check = db.prepare("SELECT book_series FROM checks WHERE id=?").get(cid);
+  assert.equal(check.book_series, "Cánh diều", "book_series phải được lưu để RAG lọc đúng");
+
+  const qid = db.prepare("SELECT id FROM questions WHERE check_id=?").get(cid).id;
+  const fid = randomUUID();
+  const now = new Date().toISOString();
+  db.prepare("INSERT INTO citations(id,question_id,ord,title,content,at) VALUES(?,?,?,?,?,?)")
+    .run(randomUUID(), qid, 1, "SGK", "nội dung", now);
+  db.prepare("INSERT INTO findings(id,question_id,severity,category,evidence) VALUES(?,?,?,?,?)")
+    .run(fid, qid, "review", "test", "evidence");
+  db.prepare("INSERT INTO decisions_log(question_id,finding_id,action,at) VALUES(?,?,?,?)")
+    .run(qid, fid, "confirmed", now);
+
+  removeCheck({ params: { id: cid } }, fakeRes(), (e) => { throw e; });
+
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=?").get(cid).c, 0);
+  for (const table of ["citations", "findings", "decisions_log"]) {
+    const n = db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE question_id=?`).get(qid).c;
+    assert.equal(n, 0, `${table} phải bị xoá theo đề`);
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM checks WHERE id=?").get(cid).c, 0);
 });
 
 // ---------- pipeline end-to-end ----------

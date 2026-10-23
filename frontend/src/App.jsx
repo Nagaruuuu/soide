@@ -2,13 +2,11 @@ import React, { useState, useEffect } from "react";
 import CheckExamPage from "./pages/B_Input.jsx";
 import ReportPage from "./pages/E_Report.jsx";
 import HistoryPage from "./pages/A_Overview.jsx";
-import KnowledgePage from "./pages/F_Knowledge.jsx";
 import Toast from "./components/Toast.jsx";
 import {
   IconFileText,
   IconBarChart,
   IconHome,
-  IconSearch,
 } from "./components/Icons.jsx";
 import { api } from "./lib/api.js";
 
@@ -109,13 +107,6 @@ export default function App() {
               <span>Lịch sử</span>
             </button>
 
-            <button
-              className={`spec-nav-tab ${tab === "knowledge" ? "active" : ""}`}
-              onClick={() => setTab("knowledge")}
-            >
-              <IconSearch size={15} />
-              <span>Tài liệu SGK</span>
-            </button>
           </div>
 
           {/* Right Action */}
@@ -158,8 +149,6 @@ export default function App() {
           />
         )}
 
-        {/* Page 4: T��i li��u ��i chi��u (SGK cho RAG) */}
-        {tab === "knowledge" && <KnowledgePage />}
       </main>
 
       <Toast message={toastMsg} onClose={() => setToastMsg("")} />

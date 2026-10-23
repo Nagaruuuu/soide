@@ -189,7 +189,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
       // một HTTP request mở suốt quá trình. Server trả job_id ngay.
       setCurrentStep(2);
       const { job_id } = await runCheckAsync(c.check_id);
-      const deadline = Date.now() + 10 * 60 * 1000;
+      const deadline = Date.now() + 15 * 60 * 1000;
       for (;;) {
         await new Promise((r) => setTimeout(r, 1000));
         const job = await getCheckJob(job_id);
@@ -202,7 +202,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
         const p = Number(job.progress || 0);
         setCurrentStep(p < 45 ? 1 : p < 65 ? 2 : p < 95 ? 3 : 4);
         if (Date.now() > deadline) {
-          const e = new Error("Thẩm định quá lâu (quá 10 phút). Vui lòng thử lại.");
+          const e = new Error("Thẩm định quá lâu (quá 15 phút). Vui lòng thử lại.");
           e.code = "TIMEOUT";
           throw e;
         }
@@ -534,7 +534,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
             <div className={`custom-radio-circle ${checkLevel === "deep" ? "checked" : ""}`}>
               {checkLevel === "deep" && <div className="custom-radio-dot" />}
             </div>
-            <span>Chuyên sâu — giải độc lập các câu có rủi ro</span>
+            <span>Chuyên sâu — 2 AI giải độc lập từng câu + đối chiếu chéo</span>
           </div>
         </div>
       </div>

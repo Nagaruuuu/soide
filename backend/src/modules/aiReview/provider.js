@@ -6,7 +6,7 @@
 export function aiConfig() {
   return {
     provider: process.env.LLM_PROVIDER || "gemini",
-    model: process.env.LLM_MODEL || "gemini-2.0-flash",
+    model: process.env.LLM_MODEL || "gemini-2.5-flash-lite",
     apiKey: process.env.LLM_API_KEY || "",
     baseUrl: process.env.LLM_BASE_URL || "https://generativelanguage.googleapis.com",
     timeoutMs: Number(process.env.LLM_TIMEOUT_MS || 20000),
@@ -15,6 +15,26 @@ export function aiConfig() {
     maxQuestions: Number(process.env.LLM_MAX_QUESTIONS || 10),
     priceIn: Number(process.env.LLM_PRICE_IN || 0), // USD / 1M input tokens
     priceOut: Number(process.env.LLM_PRICE_OUT || 0), // USD / 1M output tokens
+  };
+}
+
+// Provider thứ hai cho chế độ Chuyên sâu. Dùng API OpenAI-compatible của
+// DeepSeek; key chỉ nằm ở header, không bao giờ ghi vào URL/log.
+export function deepseekConfig() {
+  return {
+    provider: "deepseek",
+    model: process.env.DEEPSEEK_MODEL || "deepseek-flash",
+    apiKey: process.env.DEEPSEEK_API_KEY || "",
+    hasKey: !!process.env.DEEPSEEK_API_KEY,
+    baseUrl: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
+    timeoutMs: Number(process.env.DEEPSEEK_TIMEOUT_MS || 30000),
+    maxInputTokens: Number(process.env.DEEPSEEK_MAX_INPUT_TOKENS || 6000),
+    maxOutputTokens: Number(process.env.DEEPSEEK_MAX_OUTPUT_TOKENS || 500),
+    thinking: String(process.env.DEEPSEEK_THINKING || "disabled").toLowerCase(),
+    // Giá USD/1M token. Điền để costUSD phản ánh đúng chi phí DeepSeek.
+    priceIn: Number(process.env.DEEPSEEK_PRICE_IN || 0),
+    priceOut: Number(process.env.DEEPSEEK_PRICE_OUT || 0),
+    cacheHitPriceIn: Number(process.env.DEEPSEEK_CACHE_HIT_PRICE_IN || 0),
   };
 }
 
@@ -86,6 +106,7 @@ export function createGeminiProvider(cfg = aiConfig()) {
   if (!cfg.apiKey) {
     throw aiError("NO_KEY", "Chưa cấu hình LLM_API_KEY nên không gọi AI thật.", 400, false);
   }
+  const doFetch = cfg.fetch || globalThis.fetch;
   return {
     name: `gemini/${cfg.model}`,
     async completeJSON({ system = "", user = "", maxTokens = 800, signal } = {}) {
@@ -93,7 +114,7 @@ export function createGeminiProvider(cfg = aiConfig()) {
       const started = Date.now();
       let res;
       try {
-        res = await fetch(url, {
+        res = await doFetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
           signal,
@@ -120,6 +141,75 @@ export function createGeminiProvider(cfg = aiConfig()) {
         text,
         inputTokens: usage.promptTokenCount ?? estimateTokens(system + user),
         outputTokens: usage.candidatesTokenCount ?? estimateTokens(text),
+        cachedInputTokens: usage.cachedContentTokenCount ?? 0,
+        latencyMs: Date.now() - started,
+      };
+    },
+  };
+}
+
+// DeepSeekAdapter: POST /chat/completions (OpenAI-compatible).
+// - `thinking.type=disabled` để không tốn token suy luận ẩn (V4 bật mặc định).
+// - `response_format=json_object` + system prompt đã có chữ "JSON".
+// - Dùng `prompt_cache_hit_tokens` để tính đúng giá cache-hit.
+export function createDeepSeekProvider(cfg = deepseekConfig()) {
+  if (!cfg.apiKey) {
+    throw aiError("NO_KEY", "Chưa cấu hình DEEPSEEK_API_KEY nên không gọi được model đối chiếu.", 400, false);
+  }
+  const doFetch = cfg.fetch || globalThis.fetch;
+  return {
+    name: `deepseek/${cfg.model}`,
+    async completeJSON({ system = "", user = "", maxTokens = 800, signal } = {}) {
+      if (typeof doFetch !== "function") {
+        throw aiError("LLM_API_ERROR", "Môi trường không có fetch.", 500, false);
+      }
+      const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/chat/completions`;
+      const started = Date.now();
+      let res;
+      try {
+        res = await doFetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.apiKey}`,
+          },
+          signal,
+          body: JSON.stringify({
+            model: cfg.model,
+            messages: [
+              { role: "system", content: system },
+              { role: "user", content: user },
+            ],
+            response_format: { type: "json_object" },
+            max_tokens: maxTokens,
+            temperature: 0.2,
+            thinking: { type: cfg.thinking === "enabled" ? "enabled" : "disabled" },
+            stream: false,
+          }),
+        });
+      } catch (e) {
+        if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
+        throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        const retryAfter = Number(res.headers?.get?.("retry-after") || 0);
+        const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
+        e.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 0;
+        throw e;
+      }
+      if (!res.ok) {
+        const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
+        throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
+      }
+      const text = data?.choices?.[0]?.message?.content || "";
+      if (!String(text).trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
+      const usage = data?.usage || {};
+      return {
+        text,
+        inputTokens: usage.prompt_tokens ?? estimateTokens(system + user),
+        outputTokens: usage.completion_tokens ?? estimateTokens(text),
+        cachedInputTokens: usage.prompt_cache_hit_tokens ?? 0,
         latencyMs: Date.now() - started,
       };
     },
@@ -128,5 +218,6 @@ export function createGeminiProvider(cfg = aiConfig()) {
 
 export function createProvider(cfg = aiConfig()) {
   if (cfg.provider === "mock") return createMockProvider({});
+  if (cfg.provider === "deepseek") return createDeepSeekProvider(cfg);
   return createGeminiProvider(cfg);
 }

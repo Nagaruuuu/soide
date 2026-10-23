@@ -76,6 +76,21 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
     }
   }
 
+  // Đối chiếu chéo 2 model mù. Chỉ nhận khi có severity; evidence đã nêu rõ
+  // từng model và không khẳng định thay GV.
+  if (extra.cross && extra.cross.category && extra.cross.severity) {
+    out.push({
+      severity: extra.cross.severity,
+      category: extra.cross.category,
+      evidence: extra.cross.evidence,
+      expected_answer: q.expected_answer,
+      suggested_answer: extra.cross.suggested_answer || "",
+      fix_suggestion: extra.cross.fix_suggestion || "GV xem xét — hệ thống không kết luận thay GV.",
+      verification_method: "llm-suggest",
+      confidence: extra.cross.confidence || "thấp",
+    });
+  }
+
   // LLM: chỉ nhận khi phát hiện vấn đề (blocker/review/hint). Nếu AI xác nhận đáp án đúng (severity ok)
   // hoặc khẳng định đáp án chính xác thì không tạo finding cảnh báo để tránh bắt GV sửa.
   if (extra.llm && extra.llm.category && !extra.llm.status) {

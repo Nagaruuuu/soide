@@ -1,0 +1,182 @@
+// Chạy 2 solver MÙ song song cho từng câu, so sánh, và chỉ gọi trọng tài khi lệch.
+// Module này không ghi DB; caller (routes/checks.js) quyết định lưu gì.
+import { solveOne } from "../independentSolver/solver.js";
+import { mapLimit } from "../util/mapLimit.js";
+import { crossCheckSolution } from "./crossCheck.js";
+import { adjudicate } from "./adjudicate.js";
+
+function costOf(usage = {}, cfg = {}) {
+  const cached = Math.min(usage.cachedInputTokens || 0, usage.inputTokens || 0);
+  const miss = Math.max(0, (usage.inputTokens || 0) - cached);
+  const cachePrice = cfg.cacheHitPriceIn || cfg.priceIn || 0;
+  return (miss / 1e6) * (cfg.priceIn || 0)
+    + (cached / 1e6) * cachePrice
+    + ((usage.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
+}
+
+function addUsage(a, b = {}) {
+  a.inputTokens += b.inputTokens || 0;
+  a.outputTokens += b.outputTokens || 0;
+  a.cachedInputTokens += b.cachedInputTokens || 0;
+  a.latencyMs += b.latencyMs || 0;
+  a.calls += b.calls || 0;
+}
+
+function shouldAdjudicate(cross) {
+  return ["mismatch", "disagree", "model_error"].includes(cross?.verdict)
+    && cross?.severity
+    && cross.category !== "ai_cross_suggest";
+}
+
+export async function runCrossCheck({
+  questions = [],
+  scope = {},
+  primaryProvider,
+  secondaryProvider,
+  primaryCfg = {},
+  secondaryCfg = {},
+  citationsByQuestion = new Map(),
+  codeResultByQuestion = new Map(),
+  adjudicatorProvider = null,
+  adjudicatorCfg = {},
+  adjudicatorMax = 20,
+  concurrency = 3,
+  maxCostUSD = 0,
+  skipFindingQuestionIds = new Set(),
+} = {}) {
+  const rows = [];
+  const skipped = [];
+  const usage = {
+    primary: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0 },
+    secondary: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0 },
+    adjudicator: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0 },
+  };
+  let adjudicated = 0;
+  let stopped = false;
+  let stopReason = "";
+  let spentUSD = 0;
+
+  const results = await mapLimit(questions, concurrency, async (q) => {
+    const num = q._num ?? q.ord ?? null;
+    if (stopped) return { skipped: { questionNumber: num, reason: stopReason } };
+    if (maxCostUSD > 0 && spentUSD >= maxCostUSD) {
+      stopped = true;
+      stopReason = `Chạm trần chi phí ${maxCostUSD} USD — chưa đối chiếu chéo.`;
+      return { skipped: { questionNumber: num, reason: stopReason } };
+    }
+    const citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
+    const codeResult = codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id];
+    const [p, s] = await Promise.all([
+      solveOne({ question: q, scope, provider: primaryProvider, cfg: primaryCfg, citations, codeResult }),
+      solveOne({ question: q, scope, provider: secondaryProvider, cfg: secondaryCfg, citations, codeResult }),
+    ]);
+    const pCost = costOf(p.usage, primaryCfg);
+    const sCost = costOf(s.usage, secondaryCfg);
+    spentUSD += pCost + sCost;
+    if (p.error?.code === "RATE_LIMITED" || s.error?.code === "RATE_LIMITED") {
+      stopped = true;
+      stopReason = "Một model bị giới hạn tốc độ — dừng đối chiếu chéo để tránh dồn lỗi.";
+    }
+    if (!p.solution && !s.solution) {
+      return { question: q, primary: p, secondary: s, pCost, sCost, skipped: p.skipped || s.skipped || { questionNumber: num, reason: "Cả 2 model đều lỗi." } };
+    }
+    let cross = crossCheckSolution({
+      primary: p.solution,
+      secondary: s.solution,
+      expectedAnswer: q.expected_answer,
+      codeResult,
+      primaryModel: primaryProvider?.name || "Model 1",
+      secondaryModel: secondaryProvider?.name || "Model 2",
+    });
+
+    let adjudication = null;
+    if (shouldAdjudicate(cross) && adjudicatorProvider && adjudicated < adjudicatorMax) {
+      adjudicated++;
+      adjudication = await adjudicate({
+        question: q,
+        primary: p.solution,
+        secondary: s.solution,
+        expectedAnswer: q.expected_answer,
+        citations,
+        provider: adjudicatorProvider,
+        cfg: adjudicatorCfg,
+      });
+      addUsage(usage.adjudicator, adjudication.usage || {});
+      usage.adjudicator.costUSD += costOf(adjudication.usage || {}, adjudicatorCfg);
+      spentUSD += usage.adjudicator.costUSD;
+      if (adjudication.verdict === "alternative_correct" && adjudication.suggested_answer) {
+        cross = {
+          ...cross,
+          suggested_answer: adjudication.suggested_answer,
+          evidence: `${cross.evidence}\nTrọng tài: ${adjudication.evidence_vi}`.slice(0, 1400),
+        };
+      } else if (adjudication.verdict === "teacher_correct") {
+        cross = {
+          ...cross,
+          suggested_answer: "",
+          evidence: `${cross.evidence}\nTrọng tài nghiêng về đáp án GV: ${adjudication.evidence_vi}`.slice(0, 1400),
+        };
+      } else {
+        cross = {
+          ...cross,
+          suggested_answer: "",
+          evidence: `${cross.evidence}\nTrọng tài chưa kết luận: ${adjudication.evidence_vi}`.slice(0, 1400),
+        };
+      }
+    }
+
+    const skipFinding = skipFindingQuestionIds.has(q.id);
+    const finding = cross.severity && !skipFinding ? {
+      severity: cross.severity,
+      category: cross.category,
+      evidence: cross.evidence,
+      expected_answer: q.expected_answer ?? "",
+      suggested_answer: cross.suggested_answer || "",
+      fix_suggestion: cross.fix_suggestion || "GV xem xét — hệ thống không kết luận thay GV.",
+      confidence: cross.confidence || "thấp",
+      verification_method: cross.verification_method || "llm-suggest",
+    } : null;
+
+    return {
+      question: q,
+      primary: p,
+      secondary: s,
+      cross,
+      finding,
+      adjudication,
+      pCost,
+      sCost,
+      skipped: cross.verdict === "needs_review" ? (p.skipped || s.skipped || null) : null,
+    };
+  });
+
+  for (const r of results) {
+    if (!r) continue;
+    if (r.primary?.usage) addUsage(usage.primary, r.primary.usage);
+    if (r.secondary?.usage) addUsage(usage.secondary, r.secondary.usage);
+    usage.primary.costUSD += r.pCost || 0;
+    usage.secondary.costUSD += r.sCost || 0;
+    if (r.skipped && !r.cross) skipped.push(r.skipped);
+    if (r.cross) rows.push({
+      question: r.question,
+      primary: r.primary?.solution || null,
+      secondary: r.secondary?.solution || null,
+      primaryError: r.primary?.error || null,
+      secondaryError: r.secondary?.error || null,
+      cross: r.cross,
+      finding: r.finding,
+      adjudication: r.adjudication,
+    });
+  }
+
+  return {
+    rows,
+    skipped,
+    usage,
+    adjudicated,
+    stopped,
+    stopReason,
+    totalCostUSD: usage.primary.costUSD + usage.secondary.costUSD + usage.adjudicator.costUSD,
+    models: { primary: primaryProvider?.name, secondary: secondaryProvider?.name, adjudicator: adjudicatorProvider?.name || null },
+  };
+}

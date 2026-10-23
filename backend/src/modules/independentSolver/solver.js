@@ -5,6 +5,7 @@ import { parseSolutionResponse } from "./schema.js";
 import { sanitizeForSolving, assertBlind, buildSolverUser, SOLVER_SYSTEM } from "./prompt.js";
 import { referencesBlock, questionTextOf } from "../knowledge/attach.js";
 import { solveNumeric } from "../solver/solver.js";
+import { mapLimit } from "../util/mapLimit.js";
 
 export function solveConfig() {
   const base = aiConfig();
@@ -12,6 +13,7 @@ export function solveConfig() {
     ...base,
     maxQuestions: Number(process.env.LLM_MAX_SOLVE_QUESTIONS || 5),
     maxOutputTokens: Number(process.env.LLM_SOLVE_MAX_OUTPUT_TOKENS || base.maxOutputTokens),
+    concurrency: Number(process.env.AI_SOLVE_CONCURRENCY || 3),
   };
 }
 
@@ -23,12 +25,12 @@ function optNumber(v) {
 
 // Bài số thuần mới kiểm chứng bằng code: có biểu thức số trong đề + mọi lựa
 // chọn thuần số. Còn lại -> giữ verificationMethod của model, không kết luận.
-export async function codeVerify(solution, cleanQuestion) {
+export async function codeVerify(solution, cleanQuestion, precomputed = undefined) {
   const warnings = [...(solution.warnings || [])];
   if (solution.status !== "solved" || solution.answer === null) return { solution, codeChecked: false };
   const nums = ["opt_a", "opt_b", "opt_c", "opt_d"].map((k) => optNumber(cleanQuestion[k]));
   if (nums.some((v) => v == null)) return { solution, codeChecked: false };
-  const code = await solveNumeric(cleanQuestion).catch(() => null);
+  const code = precomputed !== undefined ? precomputed : await solveNumeric(cleanQuestion).catch(() => null);
   if (!code || typeof code.value !== "number" || code.unavailable) return { solution, codeChecked: false };
   const aiVal = optNumber(solution.answer) ?? nums["ABCD".indexOf(String(solution.answer).trim().toUpperCase())] ?? null;
   if (aiVal == null) return { solution, codeChecked: false };
@@ -39,70 +41,115 @@ export async function codeVerify(solution, cleanQuestion) {
   return { solution: { ...solution, warnings }, codeChecked: true };
 }
 
-export async function solveQuestions({ questions = [], scope = {}, reviewerConclusions = [], provider, cfg = solveConfig(), refProvider = null } = {}) {
+// Giải MỘT câu bằng một provider. Tách khỏi vòng lặp để cross-check gọi song song
+// 2 model mà vẫn dùng chung đúng một rào chắn mù.
+// Trả { solution, usage } khi thành công; { error, usage, skipped } khi lỗi.
+export async function solveOne({ question, scope = {}, provider, cfg = solveConfig(), citations = null, codeResult = undefined } = {}) {
+  if (!provider) throw aiError("NO_KEY", "Chưa có AIProvider (thiếu LLM_API_KEY hoặc cấu hình).", 400, false);
+  const num = question?._num ?? question?.ord ?? null;
+  const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+  const sanitized = sanitizeForSolving(question, scope);
+  let user = buildSolverUser(sanitized);
+  // rào chắn mù: serialize đúng payload sắp gửi, quét đáp án/lời giải/key cấm
+  const payload = JSON.stringify({ q: sanitized.question, scope: sanitized.scope });
+  const leaks = assertBlind(payload + "\n" + user, [question.expected_answer, question.explanation]);
+  if (leaks.length) {
+    return { error: aiError("BLIND_LEAK", "Chặn giải để chống lộ đáp án.", 400, false), usage, skipped: { questionNumber: num, reason: `Chặn giải để chống lộ đáp án (${leaks.length} dấu vết).` } };
+  }
+  if (citations?.length) {
+    // Trích dẫn gắn SAU rào chắn mù. Dùng citations đã retrieve 1 lần cho cả đề
+    // thay vì gọi lại embedding cho từng model.
+    const block = referencesBlock(citations);
+    if (block) user += "\n" + block;
+  }
+  if (Math.ceil((SOLVER_SYSTEM.length + user.length) / 4) > cfg.maxInputTokens) {
+    return { error: aiError("INPUT_TOO_LONG", "Prompt vượt giới hạn token.", 413, false), usage, skipped: { questionNumber: num, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." } };
+  }
+  const { signal, done } = withTimeout(cfg.timeoutMs);
+  try {
+    const res = await provider.completeJSON({ system: SOLVER_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
+    addUsage(usage, res);
+    let parsed;
+    try {
+      parsed = parseSolutionResponse(res.text);
+    } catch (e) {
+      if (e.code === "LLM_BAD_JSON") {
+        const retry = await provider.completeJSON({ system: SOLVER_SYSTEM, user: user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.", maxTokens: cfg.maxOutputTokens, signal });
+        addUsage(usage, retry);
+        parsed = parseSolutionResponse(retry.text);
+      } else throw e;
+    }
+    if (parsed.questionNumber == null) parsed.questionNumber = num;
+    const { solution, codeChecked } = await codeVerify(parsed, sanitized.question, codeResult);
+    return {
+      solution: { ...solution, questionNumber: solution.questionNumber ?? num, codeChecked },
+      usage,
+    };
+  } catch (e) {
+    return { error: e, usage };
+  } finally {
+    done();
+  }
+}
+
+function addUsage(acc, res = {}) {
+  acc.inputTokens += res.inputTokens || 0;
+  acc.outputTokens += res.outputTokens || 0;
+  acc.cachedInputTokens += res.cachedInputTokens || 0;
+  acc.latencyMs += res.latencyMs || 0;
+  acc.calls += 1;
+}
+
+function costOf(usage, cfg) {
+  const cached = Math.min(usage.cachedInputTokens || 0, usage.inputTokens || 0);
+  const miss = Math.max(0, (usage.inputTokens || 0) - cached);
+  const cachePrice = cfg.cacheHitPriceIn || cfg.priceIn || 0;
+  return (miss / 1e6) * (cfg.priceIn || 0)
+    + (cached / 1e6) * cachePrice
+    + ((usage.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
+}
+
+export async function solveQuestions({ questions = [], scope = {}, reviewerConclusions = [], provider, cfg = solveConfig(), refProvider = null, citationsByQuestion = null, codeResultByQuestion = null } = {}) {
   if (!provider) throw aiError("NO_KEY", "Chưa có AIProvider (thiếu LLM_API_KEY hoặc cấu hình).", 400, false);
   void reviewerConclusions; // nhận để ký interface rõ ràng, nhưng KHÔNG dùng — chống lộ vào solver
   const solutions = [];
   const skipped = [];
-  const usage = { inputTokens: 0, outputTokens: 0, latencyMs: 0, calls: 0 };
+  const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
   const list = questions.slice(0, cfg.maxQuestions);
   if (questions.length > cfg.maxQuestions) {
     skipped.push({ reason: `Chỉ giải ${cfg.maxQuestions}/${questions.length} câu (LLM_MAX_SOLVE_QUESTIONS).` });
   }
-  for (const q of list) {
+  let stopped = false;
+  const results = await mapLimit(list, cfg.concurrency || 3, async (q) => {
     const num = q._num ?? q.ord ?? null;
-    const sanitized = sanitizeForSolving(q, scope);
-    let user = buildSolverUser(sanitized);
-    // rào chắn mù: serialize đúng payload sắp gửi, quét đáp án/lời giải/key cấm
-    const payload = JSON.stringify({ q: sanitized.question, scope: sanitized.scope });
-    const leaks = assertBlind(payload + "\n" + user, [q.expected_answer, q.explanation]);
-    if (leaks.length) {
-      skipped.push({ questionNumber: num, reason: `Chặn giải để chống lộ đáp án (${leaks.length} dấu vết).` });
-      continue;
+    if (stopped) return { skipped: { questionNumber: num, reason: "AI giới hạn tốc độ — dừng cả đợt." } };
+    let citations = null;
+    if (citationsByQuestion) {
+      citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
+    } else if (refProvider) {
+      citations = await refProvider(questionTextOf(q), q).catch(() => []);
     }
-    if (refProvider) {
-      // trích dẫn RAG gắn SAU rào chắn mù (textbook có thể chứa chuỗi đáp án
-      // gây báo lộ giả). Lỗi retrieve -> giải như cũ.
-      const cites = await refProvider(questionTextOf(q), q).catch(() => []);
-      const block = referencesBlock(cites);
-      if (block) user += "\n" + block;
+    const codeResult = codeResultByQuestion
+      ? (codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id])
+      : undefined;
+    const out = await solveOne({ question: q, scope, provider, cfg, citations, codeResult });
+    if (out.error?.code === "RATE_LIMITED") stopped = true;
+    return out;
+  });
+  results.forEach((r, i) => {
+    const q = list[i];
+    const num = q?._num ?? q?.ord ?? null;
+    const u = r?.usage || {};
+    usage.inputTokens += u.inputTokens || 0;
+    usage.outputTokens += u.outputTokens || 0;
+    usage.cachedInputTokens += u.cachedInputTokens || 0;
+    usage.latencyMs += u.latencyMs || 0;
+    usage.calls += u.calls || 0;
+    if (r?.solution) solutions.push(r.solution);
+    else if (r?.skipped) skipped.push(r.skipped);
+    else if (r?.error) {
+      skipped.push({ questionNumber: num, reason: r.error.code === "TIMEOUT" ? "AI timeout." : `Lỗi giải (${r.error.code || "LLM_API_ERROR"}).` });
     }
-    if (Math.ceil((SOLVER_SYSTEM.length + user.length) / 4) > cfg.maxInputTokens) {
-      skipped.push({ questionNumber: num, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." });
-      continue;
-    }
-    const { signal, done } = withTimeout(cfg.timeoutMs);
-    try {
-      const res = await provider.completeJSON({ system: SOLVER_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
-      usage.inputTokens += res.inputTokens || estimateTokens(SOLVER_SYSTEM + user);
-      usage.outputTokens += res.outputTokens || 0;
-      usage.latencyMs += res.latencyMs || 0;
-      usage.calls += 1;
-      let parsed;
-      try {
-        parsed = parseSolutionResponse(res.text);
-      } catch (e) {
-        if (e.code === "LLM_BAD_JSON") {
-          const retry = await provider.completeJSON({ system: SOLVER_SYSTEM, user: user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.", maxTokens: cfg.maxOutputTokens, signal });
-          usage.inputTokens += retry.inputTokens || 0;
-          usage.outputTokens += retry.outputTokens || 0;
-          usage.calls += 1;
-          parsed = parseSolutionResponse(retry.text);
-        } else throw e;
-      }
-      if (parsed.questionNumber == null) parsed.questionNumber = num;
-      const { solution, codeChecked } = await codeVerify(parsed, sanitized.question);
-      solutions.push({ ...solution, questionNumber: solution.questionNumber ?? num, codeChecked });
-    } catch (e) {
-      if (e.code === "RATE_LIMITED") {
-        skipped.push({ questionNumber: num, reason: "AI giới hạn tốc độ — dừng cả đợt." });
-        break;
-      }
-      skipped.push({ questionNumber: num, reason: e.code === "TIMEOUT" ? "AI timeout." : `Lỗi giải (${e.code || "LLM_API_ERROR"}).` });
-    } finally {
-      done();
-    }
-  }
-  const costUSD = (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
-  return { solutions, usage: { ...usage, costUSD }, skipped, meta: { model: provider.name } };
+  });
+  return { solutions, usage: { ...usage, costUSD: costOf(usage, cfg) }, skipped, meta: { model: provider.name } };
 }

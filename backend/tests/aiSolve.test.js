@@ -65,8 +65,13 @@ test("solver: JSON hỏng retry 1 lần, timeout/rate-limit skipped", async () =
   assert.equal(out2.solutions.length, 0);
   assert.equal(out2.skipped.length, 2);
   const p3 = createMockProvider(() => { throw aiError("RATE_LIMITED", "rl", 429, true); });
-  const out3 = await solveQuestions({ questions: [q, { ...q, _num: 2 }, { ...q, _num: 3 }], provider: p3 });
-  assert.equal(p3.calls.length, 1); // dừng cả đợt
+  const out3 = await solveQuestions({
+    questions: [q, { ...q, _num: 2 }, { ...q, _num: 3 }],
+    provider: p3,
+    cfg: { concurrency: 1, maxQuestions: 5, maxInputTokens: 1e6, maxOutputTokens: 800, timeoutMs: 5000, priceIn: 0, priceOut: 0 },
+  });
+  assert.equal(out3.solutions.length, 0);
+  assert.equal(p3.calls.length, 1); // dừng cả đợt khi tuần tự
 });
 
 test("solver: vượt maxQuestions + giới hạn token ghi skipped", async () => {

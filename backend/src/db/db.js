@@ -85,6 +85,16 @@ export function initDb() {
       title TEXT, chapter TEXT, page INTEGER, page_source TEXT DEFAULT 'real',
       score REAL, content TEXT, at TEXT
     );
+    CREATE TABLE IF NOT EXISTS ai_cross_checks(
+      id TEXT PRIMARY KEY, question_id TEXT UNIQUE, check_id TEXT,
+      primary_model TEXT, secondary_model TEXT,
+      primary_status TEXT, primary_answer TEXT, primary_reasoning TEXT,
+      secondary_status TEXT, secondary_answer TEXT, secondary_reasoning TEXT,
+      expected_answer TEXT, code_answer TEXT,
+      verdict TEXT, severity TEXT, evidence TEXT,
+      adjudicator_model TEXT, adjudicator_verdict TEXT,
+      created_at TEXT
+    );
   `);
   if (!db.prepare("SELECT 1 FROM users WHERE id=?").get("demo-teacher")) {
     db.prepare("INSERT INTO users(id, display_name) VALUES(?,?)").run("demo-teacher", "GV Demo");
@@ -108,6 +118,8 @@ export function initDb() {
   // Migration T17: findings.source_reference — trích dẫn SGK ngắn gắn vào cảnh báo
   // để báo cáo E in được "Nguồn đối chiếu" mà không cần sửa FE.
   addColumn("findings", "source_reference", "ALTER TABLE findings ADD COLUMN source_reference TEXT");
+  // Migration: token cache-hit của DeepSeek (giá rẻ hơn input thường ~98%).
+  addColumn("ai_cost_log", "cached_tokens", "ALTER TABLE ai_cost_log ADD COLUMN cached_tokens INTEGER DEFAULT 0");
   // Migration T18: cột tháng để reset quota, tổng câu đã dùng (không reset).
   if (addColumn("users", "quota_month", "ALTER TABLE users ADD COLUMN quota_month TEXT")) {
     db.prepare("UPDATE users SET quota_month=? WHERE quota_month IS NULL").run(new Date().toISOString().slice(0, 7));
@@ -115,6 +127,7 @@ export function initDb() {
   addColumn("users", "used_ai_month", "ALTER TABLE users ADD COLUMN used_ai_month INTEGER DEFAULT 0");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_q_check ON questions(check_id);
     CREATE INDEX IF NOT EXISTS idx_f_q ON findings(question_id);
+    CREATE INDEX IF NOT EXISTS idx_cross_check ON ai_cross_checks(check_id, question_id);
     CREATE INDEX IF NOT EXISTS idx_chunks_book ON chunks(textbook_id);
     CREATE INDEX IF NOT EXISTS idx_books_meta ON textbooks(subject, grade, book_series);
     CREATE INDEX IF NOT EXISTS idx_cit_q ON citations(question_id);
@@ -241,6 +254,7 @@ export function purgeOld(days = 30) {
   const ids = db.prepare("SELECT id FROM checks WHERE created_at < ?").all(cutoff).map((r) => r.id);
   for (const id of ids) {
     db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
+    db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(id);
     db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
     db.prepare("DELETE FROM questions WHERE check_id=?").run(id);
     db.prepare("DELETE FROM checks WHERE id=?").run(id);

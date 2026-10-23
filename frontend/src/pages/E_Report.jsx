@@ -146,7 +146,12 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
     md += `## THỐNG KÊ TỔNG QUAN\n`;
     md += `- Chưa phát hiện lỗi: ${s.ok_questions ?? 0} câu\n`;
     md += `- Cần xem lại (mức Nên xem): ${s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0} câu\n`;
-    md += `- Có dấu hiệu sai (mức Chặn lại): ${s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0} câu\n\n`;
+    md += `- Có dấu hiệu sai (mức Chặn lại): ${s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0} câu\n`;
+    if (data.ai_coverage?.cross_check?.checked) {
+      const cc = data.ai_coverage.cross_check;
+      md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${cc.disagreements + cc.mismatches + cc.partial + cc.model_errors} câu có tín hiệu lệch; ${cc.adjudicated} câu được trọng tài xem.\n`;
+    }
+    md += "\n";
 
     md += `## DANH SÁCH CHI TIẾT CẢNH BÁO\n\n`;
 
@@ -346,6 +351,9 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
             </h1>
             <div style={{ fontSize: "14.5px", color: "#6b7280", fontWeight: 500 }}>
               {check.title ? `${check.title} · ${summary.total_questions ?? 0} câu` : `Đề kiểm tra ${check.subject || "Tin học"} ${check.grade || "10"} · ${summary.total_questions ?? 0} câu`} · Trợ lý phản biện chéo hỗ trợ giáo viên
+              {activeData.ai_coverage?.cross_check?.checked
+                ? ` · Đã đối chiếu chéo ${activeData.ai_coverage.cross_check.checked}/${activeData.ai_coverage.total_questions} câu`
+                : ""}
             </div>
           </div>
 

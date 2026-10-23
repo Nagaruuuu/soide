@@ -52,6 +52,7 @@ function seedCheck(level, questions, { subject = "Tin học", grade = "11", grou
 }
 
 function cleanup(cid) {
+  db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(cid);
   db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(cid);
   db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(cid);
   db.prepare("DELETE FROM questions WHERE check_id=?").run(cid);
@@ -99,6 +100,9 @@ test("A E2E: ngân sách câu AI giới hạn đúng, phần bỏ qua ĐƯỢC G
   t.after(() => { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); });
   process.env.LLM_API_KEY = "test-key";
   process.env.AI_MAX_QUESTIONS_PER_RUN = "3"; // chỉ 3 câu được gọi AI
+  process.env.DEEP_MAX_QUESTIONS_PER_RUN = "3";
+  delete process.env.DEEPSEEK_API_KEY;
+  delete process.env.CROSS_CHECK_MODE;
   const cid = seedCheck("deep", makeQuestions(N_QUESTIONS));
   t.after(() => cleanup(cid));
 

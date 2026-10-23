@@ -5,6 +5,9 @@ import { runRules, CATEGORY_TITLES } from "../modules/rules/rules.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
 import { solveNumeric } from "../modules/solver/solver.js";
 import { solveBlind, counterArgue, llmConfig } from "../modules/llm/provider.js";
+import { createProvider } from "../modules/aiReview/provider.js";
+import { runCrossCheck } from "../modules/crossCheck/runCrossCheck.js";
+import { crossCheckConfig } from "../modules/crossCheck/crossCheck.js";
 import { buildQuestionStats } from "../modules/stats/stats.js";
 import { checkQuota, consumeQuota, refundQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
 import { retrieveMany, ragConfig, hasAnyTextbook } from "../modules/knowledge/retrieve.js";
@@ -17,8 +20,9 @@ function addUsage(acc, u) {
   if (!u) return;
   acc.inputTokens += u.inputTokens || 0;
   acc.outputTokens += u.outputTokens || 0;
+  acc.cachedInputTokens = (acc.cachedInputTokens || 0) + (u.cachedInputTokens || 0);
   acc.latencyMs += u.latencyMs || 0;
-  acc.calls += 1;
+  acc.calls += u.calls || 1;
 }
 
 const MAX_QUESTIONS = 50;
@@ -126,7 +130,10 @@ export async function runCheckPipeline({ id, criteria = [], force = false, only_
       for (const qid of qids) db.prepare("DELETE FROM findings WHERE question_id=?").run(qid);
     }
     // T17: xoá trích dẫn SGK cũ của các câu sắp chạy lại, để không còn dữ liệu cũ.
-    for (const q of questions) db.prepare("DELETE FROM citations WHERE question_id=?").run(q.id);
+    for (const q of questions) {
+      db.prepare("DELETE FROM citations WHERE question_id=?").run(q.id);
+      db.prepare("DELETE FROM ai_cross_checks WHERE question_id=?").run(q.id);
+    }
     const started = Date.now();
     const finsIns = db.prepare("INSERT INTO findings(id,question_id,severity,category,evidence,expected_answer,suggested_answer,fix_suggestion,confidence,verification_method,status,source_reference) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
     const delFins = db.prepare("DELETE FROM findings WHERE question_id=?");
@@ -144,10 +151,12 @@ export async function runCheckPipeline({ id, criteria = [], force = false, only_
     // A: ngân sách câu được gọi AI mỗi lần chạy. Thay cho `deepArgueLeft=10` cứng:
     // số 10 khiến đề 50 câu bị bỏ sót 40 câu mà không nói với GV.
     const aiBudget = Number(process.env.AI_MAX_QUESTIONS_PER_RUN || 20);
+    const deepCfg = deep ? crossCheckConfig() : null;
+    const effectiveAiBudget = deep ? (deepCfg?.deepMaxQuestions || 50) : aiBudget;
     const llmConc = Number(process.env.LLM_CONCURRENCY || 4);
     const solverConc = Number(process.env.SOLVER_CONCURRENCY || 4);
     // T18 + adapter: đếm usage THẬT (input/output tokens + số lượt gọi + độ trễ).
-    const usage = { inputTokens: 0, outputTokens: 0, latencyMs: 0, calls: 0 };
+    const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
 
     // ---- T17: RAG trong pipeline, 1 lượt cho cả đề ----
     // Fail-soft: lỗi RAG KHÔNG được làm hỏng cả đợt — thiếu sách/timeout/embedding
@@ -229,52 +238,191 @@ export async function runCheckPipeline({ id, criteria = [], force = false, only_
 
     // ================= PHA 2: AI (I/O chậm, chạy SONG SONG, có ngân sách câu) =================
     const hasAns = Number(check.has_answer ?? 1) !== 0;
-    const candidates = [];
-    let aiLeft = cfg.hasKey ? aiBudget : 0;
-    for (const it of phase1Items) {
-      const q = it.q;
-      if (it.isInsufficient) { setAi.run(0, "khong_du_du_lieu", q.id); continue; }
-      if (!cfg.hasKey) { setAi.run(0, "chua_cau_hinh_key", q.id); continue; }
-      const needArgue = it.solver?.matchLetter && q.expected_answer && it.solver.matchLetter !== q.expected_answer;
-      const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an"));
-      const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
-      const wantDeep = deep && aiLeft > 0;
-      if (!(needArgue || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
-      if (aiLeft <= 0) { setAi.run(0, "het_ngan_sach_ai", q.id); continue; }
-      aiLeft--;
-      candidates.push(it);
+    let candidates = [];
+    let deepSummary = null;
+    let deepCrossUsed = false;
+
+    // Chế độ Chuyên sâu: 2 model giải MÙ cho mọi câu (trừ câu thiếu dữ liệu).
+    // Chỉ gọi trọng tài ở câu lệch; không gọi counterArgue cho từng câu.
+    const deepCrossReady = deep && deepCfg?.mode !== "off"
+      && Boolean(deepCfg?.primary?.apiKey || deepCfg?.primary?.provider === "mock")
+      && Boolean(deepCfg?.secondary?.hasKey || deepCfg?.secondary?.provider === "mock");
+    if (deepCrossReady) {
+      let primaryProvider, secondaryProvider, adjudicatorProvider = null;
+      try {
+        primaryProvider = createProvider(deepCfg.primary);
+        secondaryProvider = createProvider(deepCfg.secondary);
+        if (deepCfg.adjudicator?.hasKey) adjudicatorProvider = createProvider(deepCfg.adjudicator);
+      } catch (e) {
+        console.error("[cross-check] không tạo được provider, hạ về 1 model:", e?.code || e?.message || e);
+        primaryProvider = null;
+      }
+      if (primaryProvider && secondaryProvider) {
+        deepCrossUsed = true;
+        const eligible = phase1Items.filter((it) => !it.isInsufficient);
+        const selected = eligible.slice(0, effectiveAiBudget);
+        const citationsMap = new Map(selected.map((it) => [it.q.id, it.myCitations]));
+        const codeMap = new Map(selected.map((it) => [it.q.id, it.solver]));
+        const skipFindingQids = new Set(phase1Items
+          .filter((it) => it.ruleFindings.some((f) => f.category === "dap_an_sai" && f.severity === "blocker"))
+          .map((it) => it.q.id));
+        onProgress?.({ stage: "Đang đối chiếu chéo 2 model", progress: 60 });
+        let x;
+        try {
+          x = await runCrossCheck({
+            questions: selected.map((it) => it.q),
+            scope: { subject: check.subject, grade: check.grade, bookSeries: check.book_series, questionType: check.question_format },
+            primaryProvider,
+            secondaryProvider,
+            primaryCfg: deepCfg.primary,
+            secondaryCfg: deepCfg.secondary,
+            citationsByQuestion: citationsMap,
+            codeResultByQuestion: codeMap,
+            adjudicatorProvider,
+            adjudicatorCfg: deepCfg.adjudicator,
+            adjudicatorMax: deepCfg.adjudicatorMax,
+            concurrency: deepCfg.concurrency,
+            maxCostUSD: deepCfg.maxCostUSD,
+            skipFindingQuestionIds: skipFindingQids,
+          });
+        } catch (e) {
+          console.error("[cross-check] lỗi cả đợt, hạ về 1 model:", e?.code || e?.message || e);
+          deepCrossUsed = false;
+          x = null;
+        }
+        if (x) {
+          const crossIns = db.prepare("INSERT INTO ai_cross_checks(id,question_id,check_id,primary_model,secondary_model,primary_status,primary_answer,primary_reasoning,secondary_status,secondary_answer,secondary_reasoning,expected_answer,code_answer,verdict,severity,evidence,adjudicator_model,adjudicator_verdict,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+          const byId = new Map(phase1Items.map((it) => [it.q.id, it]));
+          for (const row of x.rows) {
+            const it = byId.get(row.question.id);
+            if (!it) continue;
+            const p = row.primary || {};
+            const s = row.secondary || {};
+            crossIns.run(
+              randomUUID(), it.q.id, id,
+              x.models.primary || "", x.models.secondary || "",
+              p.status || null, p.answer == null ? null : String(p.answer), p.reasoningSummary || "",
+              s.status || null, s.answer == null ? null : String(s.answer), s.reasoningSummary || "",
+              it.q.expected_answer || "", it.solver?.matchLetter || null,
+              row.cross?.verdict || "needs_review", row.cross?.severity || null, row.cross?.evidence || "",
+              row.adjudication ? (x.models.adjudicator || "") : null, row.adjudication?.verdict || null,
+              new Date().toISOString()
+            );
+            delFins.run(it.q.id);
+            writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, {
+              solver: it.solver,
+              llm: null,
+              cross: row.finding,
+              citations: it.myCitations,
+            }));
+            const anySolution = Boolean(row.primary || row.secondary);
+            setAi.run(anySolution ? 1 : 0, anySolution ? null : "loi_ai", it.q.id);
+          }
+          // Câu cả 2 model đều lỗi hoặc bị dừng giữa đợt: ghi lý do, không âm thầm coi là đã kiểm.
+          const seen = new Set(x.rows.map((r) => r.question.id));
+          for (const it of selected) {
+            if (!seen.has(it.q.id)) setAi.run(0, x.stopped ? "dung_do_luong" : "loi_ai", it.q.id);
+          }
+          // Câu ngoài ngân sách: ghi lý do rõ ràng, không âm thầm bỏ.
+          for (const it of eligible.slice(effectiveAiBudget)) setAi.run(0, "het_ngan_sach_ai", it.q.id);
+          addUsage(usage, x.usage.primary);
+          addUsage(usage, x.usage.secondary);
+          addUsage(usage, x.usage.adjudicator);
+          recordCost({
+            checkId: id, model: x.models.primary || "primary",
+            inputTokens: x.usage.primary.inputTokens, outputTokens: x.usage.primary.outputTokens,
+            cachedTokens: x.usage.primary.cachedInputTokens, costUSD: x.usage.primary.costUSD,
+          });
+          recordCost({
+            checkId: id, model: x.models.secondary || "secondary",
+            inputTokens: x.usage.secondary.inputTokens, outputTokens: x.usage.secondary.outputTokens,
+            cachedTokens: x.usage.secondary.cachedInputTokens, costUSD: x.usage.secondary.costUSD,
+          });
+          if (x.usage.adjudicator.calls) {
+            recordCost({
+              checkId: id, model: x.models.adjudicator || "adjudicator",
+              inputTokens: x.usage.adjudicator.inputTokens, outputTokens: x.usage.adjudicator.outputTokens,
+              cachedTokens: x.usage.adjudicator.cachedInputTokens, costUSD: x.usage.adjudicator.costUSD,
+            });
+          }
+          const disagreements = x.rows.filter((r) => ["mismatch", "disagree", "partial", "model_error"].includes(r.cross?.verdict)).length;
+          deepSummary = {
+            mode: "cross-check",
+            checked: selected.length,
+            cross_checked: x.rows.length,
+            disagreements,
+            adjudicated: x.adjudicated,
+            budget: effectiveAiBudget,
+            total_questions: questions.length,
+            models: x.models,
+            usage_by_model: {
+              primary: x.usage.primary,
+              secondary: x.usage.secondary,
+              adjudicator: x.usage.adjudicator,
+            },
+            stopped: x.stopped,
+            stop_reason: x.stopReason || null,
+            skipped: x.skipped,
+          };
+        }
+      }
     }
 
-    onProgress?.({
-      stage: candidates.length ? "Đang gọi AI phản biện" : "Không câu nào cần AI",
-      progress: candidates.length ? 60 : 90,
-    });
-    await mapLimit(candidates, llmConc, async (it) => {
-      const blind = await solveBlind(it.q, it.myCitations);
-      let llm = null;
-      if (!blind?.status) {
-        if (it.q.expected_answer) {
-          llm = await counterArgue(it.q, blind.answer || "", it.myCitations);
-        } else {
+    // Chế độ Tiêu chuẩn, hoặc Chuyên sâu bị hạ cấp do thiếu model thứ hai:
+    // giữ pipeline 1 model cũ, nhưng ngân sách câu của Chuyên sâu vẫn phủ tối đa.
+    if (!deepCrossUsed) {
+      let aiLeft = cfg.hasKey ? effectiveAiBudget : 0;
+      for (const it of phase1Items) {
+        const q = it.q;
+        if (it.isInsufficient) { setAi.run(0, "khong_du_du_lieu", q.id); continue; }
+        if (!cfg.hasKey) { setAi.run(0, "chua_cau_hinh_key", q.id); continue; }
+        if (deep && !deepCfg?.secondary?.hasKey) { setAi.run(0, "thieu_model_doi_chieu", q.id); }
+        const needArgue = it.solver?.matchLetter && q.expected_answer && it.solver.matchLetter !== q.expected_answer;
+        const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an"));
+        const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
+        const wantDeep = deep && aiLeft > 0;
+        if (!(needArgue || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
+        if (aiLeft <= 0) { setAi.run(0, "het_ngan_sach_ai", q.id); continue; }
+        aiLeft--;
+        candidates.push(it);
+      }
+
+      onProgress?.({
+        stage: candidates.length ? "Đang gọi AI phản biện" : "Không câu nào cần AI",
+        progress: candidates.length ? 60 : 90,
+      });
+      await mapLimit(candidates, llmConc, async (it) => {
+        const blind = await solveBlind(it.q, it.myCitations);
+        let llm = null;
+        if (!blind?.status) {
+          if (it.q.expected_answer) {
+            llm = await counterArgue(it.q, blind.answer || "", it.myCitations);
+          } else {
+            llm = blind;
+          }
+        } else if (blind?.status === "fallback") {
           llm = blind;
         }
-      } else if (blind?.status === "fallback") {
-        llm = blind;
-      }
-      addUsage(usage, blind?.usage);
-      addUsage(usage, llm?.usage);
-      // Ghi đè findings của câu: xoá bản pha 1 rồi insert bản đầy đủ (không nhân bản).
-      delFins.run(it.q.id);
-      writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, { solver: it.solver, llm, citations: it.myCitations }));
-      setAi.run(1, null, it.q.id);
-    });
+        addUsage(usage, blind?.usage);
+        addUsage(usage, llm?.usage);
+        // Ghi đè findings của câu: xoá bản pha 1 rồi insert bản đầy đủ (không nhân bản).
+        delFins.run(it.q.id);
+        writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, { solver: it.solver, llm, citations: it.myCitations }));
+        setAi.run(1, null, it.q.id);
+      });
+    }
+
     const aiSkipped = phase1Items.filter((it) => {
       const row = db.prepare("SELECT ai_checked FROM questions WHERE id=?").get(it.q.id);
       return !row?.ai_checked;
     }).length;
-    // Ghi log chi phí AI (T18). costUSD = 0 nếu chưa điền LLM_PRICE_IN/OUT.
-    const costUSD = (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
-    recordCost({ checkId: id, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", ...usage, costUSD });
+    // Ghi log chi phí AI (T18). costUSD = 0 nếu chưa điền giá.
+    const costUSD = deepCrossUsed
+      ? (deepSummary?.usage_by_model?.primary?.costUSD || 0) + (deepSummary?.usage_by_model?.secondary?.costUSD || 0) + (deepSummary?.usage_by_model?.adjudicator?.costUSD || 0)
+      : (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
+    if (!deepCrossUsed) {
+      recordCost({ checkId: id, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", ...usage, costUSD });
+    }
     db.prepare("UPDATE checks SET status='done' WHERE id=?").run(id);
     onProgress?.({ stage: "Hoàn tất", progress: 100 });
     return {
@@ -283,11 +431,21 @@ export async function runCheckPipeline({ id, criteria = [], force = false, only_
       finding_count: count,
       elapsed_ms: Date.now() - started,
       phase1_ms: phase1Ms,
-      model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only",
+      model: deepCrossUsed
+        ? `${deepSummary.models.primary || "model-1"} + ${deepSummary.models.secondary || "model-2"}`
+        : (cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only"),
       usage: { ...usage, costUSD },
       rag: { enabled: ragOn, questions_with_source: citationsByQ.size, truncated: ragTruncated },
       // Phủ kín AI: nói rõ đã kiểm bao nhiêu câu, bỏ qua bao nhiêu. Không hứa "kiểm cả đề".
-      ai: { checked: candidates.length, skipped: aiSkipped, budget: aiBudget, total_questions: questions.length },
+      ai: deepCrossUsed
+        ? deepSummary
+        : {
+          mode: deep ? "deep-single-model" : "standard",
+          checked: candidates.length,
+          skipped: aiSkipped,
+          budget: effectiveAiBudget,
+          total_questions: questions.length,
+        },
     };
 }
 
@@ -447,6 +605,13 @@ export function getResults(req, res, next) {
     ).all(id)) {
       byQ.get(c.question_id)?.citations.push(c);
     }
+    // Đối chiếu chéo: chỉ trả dữ liệu thật đã lưu, không suy diễn thêm.
+    for (const c of db.prepare(
+      "SELECT question_id, primary_model, secondary_model, primary_status, primary_answer, primary_reasoning, secondary_status, secondary_answer, secondary_reasoning, expected_answer, code_answer, verdict, severity, evidence, adjudicator_model, adjudicator_verdict FROM ai_cross_checks WHERE check_id=?"
+    ).all(id)) {
+      const q = byQ.get(c.question_id);
+      if (q) q.ai_cross_check = c;
+    }
     const counts = { blocker: 0, review: 0, warning: 0, hint: 0, info: 0, ok: 0 };
     for (const f of findings) if (counts[f.severity] !== undefined) counts[f.severity]++;
     const stats = buildQuestionStats(questions, findings);
@@ -518,6 +683,17 @@ export function getReport(req, res, next) {
       const k = q.ai_skip_reason || "chua_chay";
       skipReasons[k] = (skipReasons[k] || 0) + 1;
     }
+    const crossRows = db.prepare(
+      "SELECT verdict, severity, adjudicator_verdict FROM ai_cross_checks WHERE check_id=?"
+    ).all(id);
+    const crossCoverage = {
+      checked: crossRows.length,
+      mismatches: crossRows.filter((r) => r.verdict === "mismatch").length,
+      disagreements: crossRows.filter((r) => r.verdict === "disagree").length,
+      partial: crossRows.filter((r) => r.verdict === "partial").length,
+      model_errors: crossRows.filter((r) => r.verdict === "model_error").length,
+      adjudicated: crossRows.filter((r) => r.adjudicator_verdict).length,
+    };
     res.json({
       check,
       summary: { total_questions: nQ, confirmed: confirmed.length, pending: pending.length, needs_expert: needsExpert.length, ok_questions: okQ, severity_counts, question_stats: buildQuestionStats(questions, findings) },
@@ -535,6 +711,7 @@ export function getReport(req, res, next) {
         ai_checked: questions.filter((q) => Number(q.ai_checked ?? 0) === 1).length,
         ai_skipped: questions.filter((q) => Number(q.ai_checked ?? 0) !== 1).length,
         skip_reasons: skipReasons,
+        cross_check: crossCoverage,
       },
       scope_note: scopeNote(check),
       model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only",
@@ -547,6 +724,7 @@ export function removeCheck(req, res, next) {
   try {
     getOwnedCheck(req.params.id); // chặn xóa đề của người khác
     db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
+    db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(req.params.id);
     db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
     db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
     db.prepare("DELETE FROM questions WHERE check_id=?").run(req.params.id);
@@ -583,6 +761,7 @@ function guessGroup(subject = "") {
 
 function scopeNote(check) {
   if (!check) return "";
+  if (check.level_expect === "deep") return "Chuyên sâu: 2 model giải mù độc lập từng câu, đối chiếu chéo với đáp án GV; lệch chỉ là cảnh báo review kèm bằng chứng, giáo viên quyết định cuối cùng.";
   if (check.group_kind === "T") return "Nhóm tính toán: đáp án số đã đối chiếu bằng solver sandbox (computed) + rules; LLM chỉ phản biện khi lệch.";
   if (check.group_kind === "N") return "Nhóm ngôn ngữ/quy tắc: chỉ kiểm cấu trúc và lỗi cơ bản (rule), tối đa Nên xem — không kết luận nghĩa văn chương.";
   return "Nhóm hiểu/nhận định: AI chỉ gợi ý (llm-suggest), CHƯA thể kết luận — giáo viên quyết định cuối cùng.";

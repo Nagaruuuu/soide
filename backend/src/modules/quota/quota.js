@@ -70,10 +70,10 @@ export function refundQuota(checkId) {
 }
 
 // Ghi log chi phí AI (USD). tokens optional. Không chặn luồng chính nếu lỗi.
-export function recordCost({ checkId, model, inputTokens = 0, outputTokens = 0, costUSD = 0 }) {
+export function recordCost({ checkId, model, inputTokens = 0, outputTokens = 0, cachedTokens = 0, costUSD = 0 }) {
   try {
-    db.prepare("INSERT INTO ai_cost_log(check_id, user_id, model, input_tokens, output_tokens, cost_usd, at) VALUES(?,?,?,?,?,?,?)")
-      .run(checkId || null, CURRENT_USER, model || "unknown", inputTokens, outputTokens, costUSD, new Date().toISOString());
+    db.prepare("INSERT INTO ai_cost_log(check_id, user_id, model, input_tokens, output_tokens, cached_tokens, cost_usd, at) VALUES(?,?,?,?,?,?,?,?)")
+      .run(checkId || null, CURRENT_USER, model || "unknown", inputTokens, outputTokens, cachedTokens, costUSD, new Date().toISOString());
   } catch (e) {
     console.error("[quota] ghi ai_cost_log lỗi:", e?.message || e);
   }
@@ -81,6 +81,6 @@ export function recordCost({ checkId, model, inputTokens = 0, outputTokens = 0, 
 
 // Tổng chi phí AI tích luỹ (để báo cáo T21: đơn giá thực/câu).
 export function totalCost() {
-  const r = db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, COUNT(*) AS calls FROM ai_cost_log").get();
-  return { costUSD: r?.cost || 0, inputTokens: r?.tin || 0, outputTokens: r?.tout || 0, calls: r?.calls || 0 };
+  const r = db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, COUNT(*) AS calls FROM ai_cost_log").get();
+  return { costUSD: r?.cost || 0, inputTokens: r?.tin || 0, outputTokens: r?.tout || 0, cachedTokens: r?.tcached || 0, calls: r?.calls || 0 };
 }

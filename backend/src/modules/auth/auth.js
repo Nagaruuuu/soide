@@ -1,0 +1,166 @@
+// Auth 0đ phụ thuộc: scrypt (Node built-in) + HMAC-SHA256 JWT trong HttpOnly cookie.
+// Hỗ trợ chế độ dev (fallback CURRENT_USER khi AUTH_REQUIRED!=1) và production (AUTH_REQUIRED=1).
+import crypto from "node:crypto";
+import { db } from "../../db/db.js";
+import { CURRENT_USER, adminApiKey, authRequired, authSecret } from "../../config.js";
+
+const COOKIE_NAME = "soide_token";
+const TOKEN_TTL_SEC = 30 * 24 * 3600; // 30 ngày
+
+function b64uEncode(buf) {
+  return Buffer.from(buf).toString("base64url");
+}
+
+function b64uDecode(str) {
+  return Buffer.from(str, "base64url").toString("utf8");
+}
+
+export function hashPassword(password) {
+  const pw = String(password || "");
+  if (pw.length < 6) {
+    const e = new Error("Mật khẩu phải có ít nhất 6 ký tự.");
+    e.code = "BAD_PASSWORD"; e.status = 400;
+    throw e;
+  }
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(pw, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password, stored) {
+  const parts = String(stored || "").split(":");
+  if (parts.length !== 2) return false;
+  const [salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = crypto.scryptSync(String(password || ""), salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+export function signToken({ sub, role = "teacher", email = "" }) {
+  const header = b64uEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const now = Math.floor(Date.now() / 1000);
+  const payload = b64uEncode(JSON.stringify({
+    sub,
+    role,
+    email,
+    iat: now,
+    exp: now + TOKEN_TTL_SEC,
+  }));
+  const body = `${header}.${payload}`;
+  const sig = crypto.createHmac("sha256", authSecret()).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+export function verifyToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [h, p, s] = parts;
+  const body = `${h}.${p}`;
+  const expectedSig = crypto.createHmac("sha256", authSecret()).update(body).digest("base64url");
+  const bufA = Buffer.from(s);
+  const bufB = Buffer.from(expectedSig);
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
+  try {
+    const payload = JSON.parse(b64uDecode(p));
+    if (!payload?.sub || (payload.exp && payload.exp < Math.floor(Date.now() / 1000))) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCookies(header = "") {
+  const out = {};
+  for (const part of String(header || "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+export function setAuthCookie(res, token) {
+  const secure = process.env.NODE_ENV === "production" || process.env.COOKIE_SECURE === "1";
+  const attrs = [
+    `${COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${TOKEN_TTL_SEC}`,
+    ...(secure ? ["Secure"] : []),
+  ];
+  res.setHeader("Set-Cookie", attrs.join("; "));
+}
+
+export function clearAuthCookie(res) {
+  res.setHeader("Set-Cookie", `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+function extractToken(req) {
+  const auth = req.headers?.authorization || "";
+  if (/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, "").trim();
+  const cookies = parseCookies(req.headers?.cookie || "");
+  return cookies[COOKIE_NAME] || "";
+}
+
+export function resolveAuthMiddleware(req, _res, next) {
+  const token = extractToken(req);
+  const payload = verifyToken(token);
+  if (payload?.sub) {
+    try {
+      const u = db.prepare("SELECT id, email, display_name, plan, role FROM users WHERE id=?").get(payload.sub);
+      if (u) {
+        req.user = {
+          id: u.id,
+          email: u.email || payload.email || null,
+          display_name: u.display_name,
+          plan: u.plan || "free",
+          role: u.role || "teacher",
+          authenticated: true,
+        };
+        return next();
+      }
+    } catch { /* fallback below */ }
+  }
+  req.user = { id: CURRENT_USER, role: "teacher", authenticated: false };
+  next();
+}
+
+export function requireAuth(req, res, next) {
+  if (!authRequired() || req.user?.authenticated) return next();
+  return res.status(401).json({
+    error_code: "AUTH_REQUIRED",
+    message_vi: "Vui lòng đăng nhập để sử dụng tính năng này.",
+    retryable: false,
+  });
+}
+
+export function hasValidAdminKey(req) {
+  const configured = adminApiKey();
+  if (!configured) return false;
+  const provided = String(req.headers?.["x-admin-key"] || "");
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(configured);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function requireAdmin(req, res, next) {
+  if (hasValidAdminKey(req)) return next();
+  if (req.user?.authenticated && req.user?.role === "admin") return next();
+  return res.status(403).json({
+    error_code: "FORBIDDEN",
+    message_vi: "Chỉ quản trị viên mới có quyền thực hiện thao tác này.",
+    retryable: false,
+  });
+}
+
+// Helper an toàn cho mọi route handler (khi chạy qua Express hay gọi trực tiếp trong test).
+export function reqUserId(req) {
+  return req?.user?.id || CURRENT_USER;
+}

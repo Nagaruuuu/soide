@@ -70,10 +70,10 @@ export function refundQuota(checkId) {
 }
 
 // Ghi log chi phí AI (USD). tokens optional. Không chặn luồng chính nếu lỗi.
-export function recordCost({ checkId, model, inputTokens = 0, outputTokens = 0, cachedTokens = 0, costUSD = 0 }) {
+export function recordCost({ checkId, userId = CURRENT_USER, model, inputTokens = 0, outputTokens = 0, cachedTokens = 0, costUSD = 0 }) {
   try {
     db.prepare("INSERT INTO ai_cost_log(check_id, user_id, model, input_tokens, output_tokens, cached_tokens, cost_usd, at) VALUES(?,?,?,?,?,?,?,?)")
-      .run(checkId || null, CURRENT_USER, model || "unknown", inputTokens, outputTokens, cachedTokens, costUSD, new Date().toISOString());
+      .run(checkId || null, userId || CURRENT_USER, model || "unknown", inputTokens, outputTokens, cachedTokens, costUSD, new Date().toISOString());
   } catch (e) {
     console.error("[quota] ghi ai_cost_log lỗi:", e?.message || e);
   }

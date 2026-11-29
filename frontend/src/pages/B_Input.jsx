@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { api, extractFile, runCheckAsync, getCheckJob } from "../lib/api.js";
+import { api, extractFile, runCheckAsync, getCheckJob, listTextbooks, uploadTextbook, getTextbookJob, deleteTextbook } from "../lib/api.js";
 import CheckResultsPanel from "../components/CheckResultsPanel.jsx";
 import {
   IconSearch,
@@ -72,10 +72,10 @@ D. Nhân hóa
 Đáp án: B`,
 };
 
-export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) {
+export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, user, authRequired = false, onRequireUpgrade }) {
   const [mode, setMode] = useState("file"); // "file" | "text"
   const [subject, setSubject] = useState("Tin học");
-  const [grade, setGrade] = useState("Lớp 10");
+  const [grade, setGrade] = useState("Lớp 12");
   const [bookSeries, setBookSeries] = useState("Kết nối tri thức");
   const [checkLevel, setCheckLevel] = useState("standard"); // "standard" | "deep"
   const [answerMode, setAnswerMode] = useState("auto"); // "auto" | "yes" | "no"
@@ -88,6 +88,11 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
   const [loading, setLoading] = useState(false);
   const [currentStep, setCurrentStep] = useState(0); // 0 = idle, 1..4
   const [errorMsg, setErrorMsg] = useState("");
+  const [byodOpen, setByodOpen] = useState(false);
+  const [byodDocs, setByodDocs] = useState([]);
+  const [byodLimits, setByodLimits] = useState({ maxBooks: 1, maxMb: 5, used_books: 0 });
+  const [byodUploading, setByodUploading] = useState(false);
+  const [byodMsg, setByodMsg] = useState("");
 
   const hasExam = mode === "file"
     ? Boolean(uploadedFileName && !extracting && fileText && fileText.trim().length > 0)
@@ -111,6 +116,69 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
       loadResults(currentCheckId);
     }
   }, [currentCheckId]);
+
+  useEffect(() => {
+    if (byodOpen) loadByodDocs();
+  }, [byodOpen]);
+
+  async function loadByodDocs() {
+    try {
+      const res = await listTextbooks();
+      setByodDocs(res.textbooks || []);
+      if (res.limits) setByodLimits(res.limits);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleByodUpload(e) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || byodUploading) return;
+    setByodUploading(true);
+    setByodMsg("Đang tải tài liệu đối chiếu lên...");
+    try {
+      const res = await uploadTextbook({
+        file,
+        subject,
+        grade: grade.replace("Lớp ", ""),
+        bookSeries: bookSeries === "Khác / Đề chung" ? "" : bookSeries,
+        title: file.name.replace(/\.[^/.]+$/, ""),
+      });
+      const deadline = Date.now() + 5 * 60 * 1000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const job = await getTextbookJob(res.job_id);
+        if (job.status === "done") {
+          setByodMsg(`Đã nạp xong "${file.name}" (${job.result?.ingested?.chunks || 0} đoạn).`);
+          await loadByodDocs();
+          break;
+        }
+        if (job.status === "error") {
+          throw new Error(job.message_vi || "Không nạp được tài liệu.");
+        }
+        setByodMsg(`${job.stage || "Đang xử lý"} (${job.progress || 0}%)...`);
+        if (Date.now() > deadline) throw new Error("Quá thời gian xử lý tài liệu.");
+      }
+    } catch (err) {
+      if (err.status === 402 || err.code === "BYOD_LIMIT_REACHED") {
+        onRequireUpgrade?.(err.message);
+      }
+      setByodMsg(err.message || "Lỗi tải tài liệu.");
+    } finally {
+      setByodUploading(false);
+    }
+  }
+
+  async function handleByodDelete(id) {
+    try {
+      await deleteTextbook(id);
+      setByodMsg("Đã xóa tài liệu đối chiếu.");
+      await loadByodDocs();
+    } catch (err) {
+      setByodMsg(err.message || "Không xóa được tài liệu.");
+    }
+  }
 
   async function loadResults(id) {
     try {
@@ -224,6 +292,9 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
     } catch (err) {
       setLoading(false);
       setCurrentStep(0);
+      if (err.status === 402 || err.code === "QUOTA_EXCEEDED" || err.code === "PREMIUM_REQUIRED") {
+        onRequireUpgrade?.(err.message);
+      }
       setErrorMsg(err.message || "Lỗi thẩm định đề thi.");
     }
   }
@@ -450,13 +521,13 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
             value={grade}
             onChange={(e) => setGrade(e.target.value)}
           >
-            <option>Lớp 6</option>
-            <option>Lớp 7</option>
-            <option>Lớp 8</option>
-            <option>Lớp 9</option>
-            <option>Lớp 10</option>
-            <option>Lớp 11</option>
-            <option>Lớp 12</option>
+            <option value="Lớp 12">Lớp 12 (THPT)</option>
+            <option value="Lớp 11">Lớp 11 (THPT)</option>
+            <option value="Lớp 10">Lớp 10 (THPT)</option>
+            <option value="Lớp 9">Lớp 9</option>
+            <option value="Lớp 8">Lớp 8</option>
+            <option value="Lớp 7">Lớp 7</option>
+            <option value="Lớp 6">Lớp 6</option>
           </select>
         </div>
 
@@ -473,6 +544,67 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
             <option>Khác / Đề chung</option>
           </select>
         </div>
+      </div>
+
+      {/* Đính kèm tài liệu đối chiếu riêng (BYOD) */}
+      <div style={{ marginBottom: 14, border: "1px solid #e2e8f0", borderRadius: 12, padding: "10px 14px", background: "#f8fafc" }}>
+        <div
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
+          onClick={() => setByodOpen((v) => !v)}
+        >
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a" }}>
+            📎 Đính kèm tài liệu / đề cương đối chiếu riêng (tùy chọn)
+          </div>
+          <span style={{ fontSize: 11.5, color: "#0284c7", fontWeight: 700 }}>
+            {byodOpen ? "Thu gọn ▲" : "Mở rộng ▼"}
+          </span>
+        </div>
+
+        {byodOpen && (
+          <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px dashed #cbd5e1" }}>
+            <p style={{ fontSize: 12, color: "#475569", marginBottom: 8 }}>
+              Tải lên đề cương ôn tập, chuyên đề hoặc chương tài liệu (.docx, .txt, .pdf có sẵn chữ; tối đa {byodLimits.maxMb}MB) cho <strong>{subject} · {grade}</strong>. Hệ thống chỉ đối chiếu trên tài liệu riêng của bạn ({byodLimits.used_books}/{byodLimits.maxBooks} tài liệu).
+            </p>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <label className="btn btn-secondary btn-sm" style={{ cursor: byodUploading ? "wait" : "pointer", fontSize: 12 }}>
+                <input
+                  type="file"
+                  accept=".docx,.pdf,.txt"
+                  disabled={byodUploading}
+                  style={{ display: "none" }}
+                  onChange={handleByodUpload}
+                />
+                {byodUploading ? "Đang nạp tài liệu..." : "+ Chọn file tài liệu đối chiếu"}
+              </label>
+              {byodMsg && <span style={{ fontSize: 12, color: "#0369a1", fontWeight: 600 }}>{byodMsg}</span>}
+            </div>
+
+            {byodDocs.length > 0 && (
+              <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                {byodDocs.map((doc) => (
+                  <div
+                    key={doc.id}
+                    style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "6px 10px", fontSize: 12 }}
+                  >
+                    <div>
+                      <strong>{doc.title}</strong>{" "}
+                      <span style={{ color: "#64748b" }}>
+                        ({doc.subject} · Lớp {doc.grade} · {doc.chunk_count} đoạn)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleByodDelete(doc.id)}
+                      style={{ background: "none", border: "none", color: "#dc2626", fontWeight: 700, cursor: "pointer", fontSize: 11.5 }}
+                    >
+                      Xóa
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Định dạng đề */}
@@ -529,12 +661,22 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId }) 
 
           <div
             className="custom-radio-item"
-            onClick={() => setCheckLevel("deep")}
+            onClick={() => {
+              const deepLocked = authRequired && user && !user.unlimited && user.role !== "admin";
+              if (deepLocked) {
+                onRequireUpgrade?.("Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho tài khoản Premium.");
+                return;
+              }
+              setCheckLevel("deep");
+            }}
           >
             <div className={`custom-radio-circle ${checkLevel === "deep" ? "checked" : ""}`}>
               {checkLevel === "deep" && <div className="custom-radio-dot" />}
             </div>
-            <span>Chuyên sâu — 2 AI giải độc lập từng câu + đối chiếu chéo</span>
+            <span>
+              Chuyên sâu — 2 AI giải độc lập từng câu + đối chiếu chéo
+              {authRequired && user && !user.unlimited && user.role !== "admin" ? " (Premium)" : ""}
+            </span>
           </div>
         </div>
       </div>

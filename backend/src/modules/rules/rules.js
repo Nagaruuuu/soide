@@ -226,7 +226,7 @@ for (const re of VAGUE_STRICT) {
   // Độ phủ chương trình: câu nhắc TƯỜNG MINH "Bài N" / "Chủ đề N" vượt quá chương trình.
   // Cố ý hẹp: chỉ bắt khi chắc chắn sai. Tự phân loại câu vào bài nào thì KHÔNG làm —
   // khớp từ khóa với 34 bài là bằng chứng quá yếu, báo oàn sẽ làm mất niềm tin.
-  const syl = syllabusFor(check.subject, check.grade);
+  const syl = syllabusFor(check.subject, check.grade, check.book_series);
   if (syl) {
     const mCh = content.match(/chủ\s*đề\s*(\d{1,2})/i);
     const mLr = content.match(/\bbài\s*(\d{1,2})\b/i);

@@ -18,6 +18,47 @@ export function quotaUnlimited() {
   return String(process.env.QUOTA_UNLIMITED || "") === "1";
 }
 
+export function authRequired() {
+  if (process.env.AUTH_REQUIRED === "1") return true;
+  if (process.env.AUTH_REQUIRED === "0") return false;
+  return process.env.NODE_ENV === "production";
+}
+
+export function authSecret() {
+  return process.env.AUTH_SECRET || "soide-dev-secret-change-in-production";
+}
+
+export function adminApiKey() {
+  return process.env.ADMIN_API_KEY || "";
+}
+
+export function allowServerOcr() {
+  if (process.env.ALLOW_SERVER_OCR === "1") return true;
+  if (process.env.ALLOW_SERVER_OCR === "0") return false;
+  return process.env.NODE_ENV !== "production";
+}
+
+export function aiCacheEnabled() {
+  if (process.env.AI_CACHE_ENABLED === "1") return true;
+  if (process.env.AI_CACHE_ENABLED === "0") return false;
+  return process.env.NODE_ENV === "production";
+}
+
+export function byodLimits(plan = "free") {
+  const isPremium = String(plan || "").toLowerCase() === "premium" || quotaUnlimited();
+  return {
+    maxBooks: isPremium
+      ? Math.floor(envNumber("BYOD_PREMIUM_MAX_BOOKS", 10))
+      : Math.floor(envNumber("BYOD_FREE_MAX_BOOKS", 1)),
+    maxMb: isPremium
+      ? envNumber("BYOD_PREMIUM_MAX_MB", 15)
+      : envNumber("BYOD_FREE_MAX_MB", 5),
+    maxPages: isPremium
+      ? Math.floor(envNumber("BYOD_PREMIUM_MAX_PAGES", 120))
+      : Math.floor(envNumber("BYOD_FREE_MAX_PAGES", 40)),
+  };
+}
+
 export function corsOrigins() {
   const raw = process.env.CORS_ORIGIN;
   if (raw && raw.trim()) {

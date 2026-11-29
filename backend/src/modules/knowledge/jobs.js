@@ -28,20 +28,22 @@ function now() {
   return new Date().toISOString();
 }
 
-export function createJob({ originalName, buffer, meta = {} }) {
+export function createJob({ originalName, buffer, meta = {}, userId = null, allowOcr = true, limits = null }) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const id = randomUUID();
   // Giữ đuôi file để công cụ ngoài (pdftoppm) nhận ra loại, và để nhận diện khi xoá.
   const ext = (String(originalName).match(/\.[a-z0-9]+$/i) || [".bin"])[0].toLowerCase();
   const filePath = path.join(UPLOAD_DIR, id + ext);
   fs.writeFileSync(filePath, buffer);
+  const fullMeta = { ...meta, _allowOcr: allowOcr, _limits: limits || null };
   db.prepare(
-    "INSERT INTO ingest_jobs(id,original_name,file_path,meta,status,stage,progress,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+    "INSERT INTO ingest_jobs(id,original_name,file_path,meta,user_id,status,stage,progress,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
   ).run(
     id,
     String(originalName).slice(0, 200),
     filePath,
-    JSON.stringify(meta),
+    JSON.stringify(fullMeta),
+    userId || null,
     "queued",
     "Đang chờ xử lý",
     0,
@@ -52,9 +54,10 @@ export function createJob({ originalName, buffer, meta = {} }) {
   return getJob(id);
 }
 
-export function getJob(id) {
+export function getJob(id, userId = null) {
   const r = db.prepare("SELECT * FROM ingest_jobs WHERE id=?").get(id);
   if (!r) return null;
+  if (userId && r.user_id && r.user_id !== userId) return null;
   return {
     id: r.id,
     original_name: r.original_name,
@@ -116,11 +119,15 @@ async function runJob(id) {
   try {
     const buffer = fs.readFileSync(row.file_path);
     const meta = safeParse(row.meta) || {};
+    const { _allowOcr = true, _limits = null, ...cleanMeta } = meta;
     const out = await ingestTextbook({
       buffer,
       originalName: row.original_name,
       mimetype: "application/octet-stream",
-      meta,
+      meta: cleanMeta,
+      userId: row.user_id || null,
+      allowOcr: _allowOcr,
+      limits: _limits,
       onProgress: (p) => patch(id, p),
     });
     patch(id, {

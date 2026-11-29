@@ -1,0 +1,11 @@
+node_modules
+*/node_modules
+.git
+.github
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/.cache
+backend/uploads
+backend/.env
+frontend/dist

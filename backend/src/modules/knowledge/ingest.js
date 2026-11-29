@@ -1,4 +1,4 @@
-﻿// Ingest sách: tái dùng extractFromBuffer (không viết lại đọc file) ->
+// Ingest sách: tái dùng extractFromBuffer (không viết lại đọc file) ->
 // chunk -> metadata chương/trang -> embed -> SQLite. Chống trùng bằng sha256.
 import { randomUUID } from "node:crypto";
 import { db } from "../../db/db.js";
@@ -21,12 +21,12 @@ function pageFromSpans(spans, charOffset) {
   return page;
 }
 
-export async function ingestTextbook({ buffer, originalName = "", mimetype = "", meta = {}, embedCfg, onProgress } = {}) {
+export async function ingestTextbook({ buffer, originalName = "", mimetype = "", meta = {}, userId = null, allowOcr = true, limits = null, embedCfg, onProgress } = {}) {
   const cfg = embedCfg || embedConfig();
   // T14: profile "book" — dùng bộ giới hạn riêng cho SGK (BOOK_MAX_CHARS=300k,
   // BOOK_MAX_MB=30, BOOK_MAX_PAGES=400) thay vì giới hạn đề thi 20k/10MB/50trang.
   // Nếu dùng chung, 1 chương 30-60 trang chỉ giữ ~20% nội dung.
-  const extracted = await extractFromBuffer(buffer, { originalName, mimetype, profile: "book", onProgress });
+  const extracted = await extractFromBuffer(buffer, { originalName, mimetype, profile: "book", limits, allowOcr, onProgress });
   // Chặn nạp nội dung không đọc được. RAG tìm trong chữ rác vẫn trả kết quả
   // "trông rất có căn cứ" — GV sẽ tin nhầm. Thà không có trích dẫn còn hơn
   // trích dẫn bịa, nên ở đây ta từ chối thay vì cảnh báo rồi nạp.
@@ -41,7 +41,8 @@ export async function ingestTextbook({ buffer, originalName = "", mimetype = "",
   }
   // Giới hạn pilot: extract cắt ~20k ký tự theo ranh câu. Dedup theo hash TOÀN VĂN
   // (metadata.fullHash) để 2 sách khác nhau mà chung phần đầu không bị trùng oan.
-  const digest = extracted.metadata?.fullHash || sha256norm(extracted.text);
+  const rawDigest = extracted.metadata?.fullHash || sha256norm(extracted.text);
+  const digest = userId ? `${userId}:${rawDigest}` : rawDigest;
   const dup = db.prepare("SELECT id, title FROM textbooks WHERE sha256=?").get(digest);
   if (dup) {
     const e = new Error(`Tài liệu đã tồn tại: "${dup.title || dup.id}".`);
@@ -96,8 +97,8 @@ export async function ingestTextbook({ buffer, originalName = "", mimetype = "",
       vec: packVector(vectors[i]),
     };
   });
-  db.prepare("INSERT INTO textbooks(id,subject,grade,book_series,title,chapter_info,file_type,sha256,chunk_count,text_source,subject_key,grade_key,book_series_key,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-    .run(id, info.subject, info.grade, info.book_series, info.title || originalName, marks.length ? `${marks.length} mục` : null, extracted.fileType, digest, rows.length, extracted.metadata?.text_source || "text_layer", normKey(info.subject), normKey(info.grade), normKey(info.book_series), now);
+  db.prepare("INSERT INTO textbooks(id,subject,grade,book_series,title,chapter_info,file_type,sha256,chunk_count,text_source,subject_key,grade_key,book_series_key,user_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(id, info.subject, info.grade, info.book_series, info.title || originalName, marks.length ? `${marks.length} mục` : null, extracted.fileType, digest, rows.length, extracted.metadata?.text_source || "text_layer", normKey(info.subject), normKey(info.grade), normKey(info.book_series), userId || null, now);
   // T13: ghi BOTH BLOB `vec` (đường đọc nhanh) và TEXT `embedding` (fallback/rollback).
   // `page_source` = 'estimated' vì đường này dùng estimatePage nội suy theo tỉ lệ ký tự,
   // chưa phải trang thật (task T15 mới lấy per-page từ PDF).

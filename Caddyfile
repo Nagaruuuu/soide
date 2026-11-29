@@ -1,0 +1,4 @@
+{$SOIDE_DOMAIN::80} {
+	encode gzip zstd
+	reverse_proxy soide:8010
+}

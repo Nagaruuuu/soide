@@ -139,8 +139,30 @@ export function initDb() {
   migrateBookKeys(normKey);
   migrateIngestJobs();
   migrateCheckJobs();
+  migrateAuthAndByod();
   // Mục lục chương trình KHÔNG nạp ở đây để tránh phụ thuộc vòng db <-> syllabus;
   // nó tự nạp lazy lần đầu dùng (xem modules/knowledge/syllabus.js).
+}
+
+function migrateAuthAndByod() {
+  addColumn("users", "email", "ALTER TABLE users ADD COLUMN email TEXT");
+  addColumn("users", "password_hash", "ALTER TABLE users ADD COLUMN password_hash TEXT");
+  addColumn("users", "role", "ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'teacher'");
+  addColumn("users", "created_at", "ALTER TABLE users ADD COLUMN created_at TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(lower(email)) WHERE email IS NOT NULL;");
+
+  addColumn("textbooks", "user_id", "ALTER TABLE textbooks ADD COLUMN user_id TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_books_user ON textbooks(user_id);");
+
+  addColumn("ingest_jobs", "user_id", "ALTER TABLE ingest_jobs ADD COLUMN user_id TEXT");
+
+  db.exec(`CREATE TABLE IF NOT EXISTS ai_question_cache(
+    cache_key TEXT PRIMARY KEY,
+    model TEXT,
+    mode TEXT,
+    result_json TEXT,
+    created_at TEXT
+  )`);
 }
 
 // Migration OCR: đánh dấu nguồn chữ của sách.

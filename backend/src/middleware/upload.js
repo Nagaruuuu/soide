@@ -18,7 +18,7 @@ function fileFilter(_req, file, cb) {
 export function makeUploader(maxMb) {
   return multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 5 },
+    limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 10 },
     fileFilter,
   }).single("file");
 }

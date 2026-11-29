@@ -6,14 +6,18 @@
 //   dùng để đối chiếu chương trình thì không vướng bản quyền.
 // - Nó bắt được một lỗi GV hay mắc: soạn câu hỏi về nội dung CHƯA DẠY hoặc ngoài chương trình.
 //
-// GIỚI HẠN ĐÃ BIẾT (không được hứa quá):
-// - CHỈ phát hiện khi câu hỏi nhắc tường minh "Bài 35" / "Chủ đề 7" vượt quá chương trình.
-// - KHÔNG tự phân loại câu vào bài nào (khóa từ với 34 bài là bằng chứng rất yếu, dễ báo oàn).
-//   Muốn có phân bổ theo chủ đề thì phải đo độ tin cậy trên gold-set trước, không đoán.
+// Mở rộng đa môn THPT: hỗ trợ nạp động từ thư mục `backend/data/syllabus/*.json`
+// hoặc qua API admin `/api/admin/syllabus`, đồng thời giữ seed `Tin học 10` trong DB.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { db } from "../../db/db.js";
+import { normKey } from "./keys.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const SYLLABUS_DIR = path.join(HERE, "..", "..", "..", "data", "syllabus");
 
 // Mục lục SGK Tin học 10 (bộ dùng thực tế năm 2026, 6 chủ đề / 34 bài).
-// Nguồn: mục lục công khai. Nếu trường bạn dùng bộ khác, sửa ở đây hoặc nạp lại qua API.
 const TIN_HOC_10 = [
   [1, "Máy tính và xã hội tri thức", [
     [1, "Thông tin và xử lí thông tin"],
@@ -67,7 +71,7 @@ const SEEDS = [{
   subject: "Tin học", grade: "10", book_series: null, chapters: TIN_HOC_10,
 }];
 
-// Nhập mục lục 1 lần; chạy lại không nhân bản.
+// Nhập mục lục mặc định 1 lần; chạy lại không nhân bản.
 export function seedSyllabus() {
   const now = new Date().toISOString();
   const exists = db.prepare("SELECT 1 FROM syllabus WHERE subject=? AND grade=? LIMIT 1").get("Tin học", "10");
@@ -79,8 +83,8 @@ export function seedSyllabus() {
   db.exec("BEGIN");
   try {
     for (const s of SEEDS) {
-      for (const [cno, ctitle] of s.chapters) {
-        for (const [lno, ltitle] of s.chapters.find(([n]) => n === cno)[2]) {
+      for (const [cno, ctitle, lessons] of s.chapters) {
+        for (const [lno, ltitle] of lessons) {
           ins.run(`${s.subject}-${s.grade}-${cno}-${lno}`, s.subject, s.grade, s.book_series, cno, ctitle, lno, ltitle, now);
           n++;
         }
@@ -96,9 +100,8 @@ export function seedSyllabus() {
 
 const cache = new Map();
 let seeded = false;
+let jsonIndex = null;
 
-// Tự nạp 1 lần lần đầu dùng. Lazy để tránh phụ thuộc vòng giữa db.js và syllabus.js
-// (db.js không import file này; đổi chiều lại để không vòng).
 function ensureSeeded() {
   if (seeded) return;
   seeded = true;
@@ -109,26 +112,151 @@ function ensureSeeded() {
   }
 }
 
-function key(subject, grade) { return `${String(subject || "").trim()}|${String(grade || "").trim()}`; }
+function key(subject, grade, bookSeries = "") {
+  return `${normKey(subject)}|${normKey(grade)}|${normKey(bookSeries)}`;
+}
+
+// Chuẩn hoá 1 file JSON syllabus thành rows giống bảng DB.
+function rowsFromJsonSpec(spec) {
+  if (!spec || !spec.subject || !spec.grade || !Array.isArray(spec.chapters)) return [];
+  const rows = [];
+  for (const ch of spec.chapters) {
+    const cno = Number(ch.chapter_no ?? ch[0]);
+    const ctitle = String(ch.chapter_title ?? ch[1] ?? "");
+    const lessons = Array.isArray(ch.lessons) ? ch.lessons : (Array.isArray(ch[2]) ? ch[2] : []);
+    if (!Number.isFinite(cno)) continue;
+    if (!lessons.length) {
+      rows.push({ chapter_no: cno, chapter_title: ctitle, lesson_no: 0, lesson_title: "" });
+      continue;
+    }
+    for (const ls of lessons) {
+      const lno = Number(ls.lesson_no ?? ls[0]);
+      const ltitle = String(ls.lesson_title ?? ls[1] ?? "");
+      if (!Number.isFinite(lno)) continue;
+      rows.push({ chapter_no: cno, chapter_title: ctitle, lesson_no: lno, lesson_title: ltitle });
+    }
+  }
+  return rows;
+}
+
+function loadJsonSyllabi() {
+  if (jsonIndex) return jsonIndex;
+  jsonIndex = new Map();
+  if (!fs.existsSync(SYLLABUS_DIR)) return jsonIndex;
+  try {
+    for (const file of fs.readdirSync(SYLLABUS_DIR)) {
+      if (!file.endsWith(".json") || file === "schema.example.json") continue;
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(SYLLABUS_DIR, file), "utf8"));
+        const list = Array.isArray(raw) ? raw : [raw];
+        for (const item of list) {
+          const rows = rowsFromJsonSpec(item);
+          if (!rows.length) continue;
+          const k = key(item.subject, item.grade, item.book_series || "");
+          jsonIndex.set(k, {
+            subject: item.subject,
+            grade: String(item.grade),
+            book_series: item.book_series || null,
+            rows,
+          });
+        }
+      } catch (e) {
+        console.error(`[syllabus] bỏ qua file lỗi ${file}:`, e?.message || e);
+      }
+    }
+  } catch { /* ignore */ }
+  return jsonIndex;
+}
+
+function buildInfo(rows) {
+  if (!rows || !rows.length) return null;
+  const lessonNums = rows.map((r) => r.lesson_no).filter((n) => Number.isFinite(n) && n > 0);
+  return {
+    subjects: rows,
+    maxChapter: Math.max(...rows.map((r) => r.chapter_no)),
+    maxLesson: lessonNums.length ? Math.max(...lessonNums) : 0,
+  };
+}
 
 // Đọc 1 lần rồi cache trong bộ nhớ (rules chạy cho từng câu, không query DB mỗi câu).
-export function syllabusFor(subject, grade) {
+export function syllabusFor(subject, grade, bookSeries = "") {
   if (!subject || !grade) return null;
   ensureSeeded();
-  const k = key(subject, grade);
+  const sStr = String(subject).trim();
+  const gStr = String(grade).trim();
+  const bStr = String(bookSeries || "").trim();
+  const k = key(sStr, gStr, bStr);
   if (cache.has(k)) return cache.get(k);
-  const rows = db.prepare(
-    "SELECT chapter_no, chapter_title, lesson_no, lesson_title FROM syllabus WHERE subject=? AND grade=? ORDER BY chapter_no, lesson_no"
-  ).all(String(subject).trim(), String(grade).trim());
-  const info = rows.length
-    ? {
-        subjects: rows,
-        maxChapter: Math.max(...rows.map((r) => r.chapter_no)),
-        maxLesson: Math.max(...rows.map((r) => r.lesson_no)),
-      }
-    : null;
+
+  // 1. Ưu tiên DB (nếu có bản ghi khớp môn/lớp)
+  const dbRows = db.prepare(
+    "SELECT chapter_no, chapter_title, lesson_no, lesson_title, book_series FROM syllabus WHERE subject=? AND grade=? ORDER BY chapter_no, lesson_no"
+  ).all(sStr, gStr);
+  if (dbRows.length) {
+    const matched = bStr
+      ? dbRows.filter((r) => !r.book_series || normKey(r.book_series) === normKey(bStr))
+      : dbRows;
+    const info = buildInfo(matched.length ? matched : dbRows);
+    cache.set(k, info);
+    return info;
+  }
+
+  // 2. Fallback: thư mục JSON động backend/data/syllabus/*.json
+  const jMap = loadJsonSyllabi();
+  const entry = jMap.get(key(sStr, gStr, bStr)) || jMap.get(key(sStr, gStr, ""));
+  const info = entry ? buildInfo(entry.rows) : null;
   cache.set(k, info);
   return info;
 }
 
-export function clearSyllabusCache() { cache.clear(); }
+// Cho admin nạp hoặc cập nhật mục lục qua API mà không đụng file cứng.
+export function upsertSyllabusJson(spec) {
+  const rows = rowsFromJsonSpec(spec);
+  if (!spec?.subject || !spec?.grade || !rows.length) {
+    const e = new Error("Thiếu subject, grade hoặc chapters hợp lệ.");
+    e.code = "BAD_SYLLABUS"; e.status = 400;
+    throw e;
+  }
+  fs.mkdirSync(SYLLABUS_DIR, { recursive: true });
+  const slug = `${normKey(spec.subject)}_${normKey(spec.grade)}${spec.book_series ? `_${normKey(spec.book_series)}` : ""}.json`;
+  const filePath = path.join(SYLLABUS_DIR, slug);
+  fs.writeFileSync(filePath, JSON.stringify({
+    subject: String(spec.subject).trim(),
+    grade: String(spec.grade).trim(),
+    book_series: spec.book_series ? String(spec.book_series).trim() : null,
+    chapters: spec.chapters,
+  }, null, 2), "utf8");
+  clearSyllabusCache();
+  return { file: slug, chapters: new Set(rows.map((r) => r.chapter_no)).size, lessons: rows.filter((r) => r.lesson_no > 0).length };
+}
+
+export function listAvailableSyllabi() {
+  ensureSeeded();
+  const out = [];
+  const seen = new Set();
+  for (const r of db.prepare(
+    "SELECT subject, grade, book_series, COUNT(DISTINCT chapter_no) AS chapters, COUNT(*) AS lessons FROM syllabus GROUP BY subject, grade, book_series"
+  ).all()) {
+    const k = key(r.subject, r.grade, r.book_series || "");
+    seen.add(k);
+    out.push({ subject: r.subject, grade: r.grade, book_series: r.book_series || null, chapters: r.chapters, lessons: r.lessons, source: "db" });
+  }
+  for (const [k, v] of loadJsonSyllabi().entries()) {
+    if (seen.has(k)) continue;
+    const info = buildInfo(v.rows);
+    out.push({
+      subject: v.subject,
+      grade: v.grade,
+      book_series: v.book_series,
+      chapters: info?.maxChapter || 0,
+      lessons: info?.maxLesson || 0,
+      source: "json",
+    });
+  }
+  return out;
+}
+
+export function clearSyllabusCache() {
+  cache.clear();
+  jsonIndex = null;
+}

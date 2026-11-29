@@ -5,14 +5,24 @@ import validateRouter from "./validate.js";
 import aiReviewRouter from "./aiReview.js";
 import aiSolveRouter from "./aiSolve.js";
 import textbooksRouter from "./textbooks.js";
+import authRouter from "./auth.js";
+import adminRouter from "./admin.js";
+import { requireAuth, reqUserId } from "../modules/auth/auth.js";
 import { parseExamText } from "../modules/parser/parser.js";
 const r = Router();
+
+// Public auth + /me (trả trạng thái authenticated/auth_required)
+r.use(authRouter);
+r.get("/me", getMe);
+
+// Protected APIs (yêu cầu đăng nhập khi AUTH_REQUIRED=1 / production)
+r.use(requireAuth);
+r.use(adminRouter);
 r.use(filesRouter);
 r.use(validateRouter);
 r.use(aiReviewRouter);
 r.use(aiSolveRouter);
 r.use(textbooksRouter);
-r.get("/me", getMe);
 r.get("/checks", listChecks);
 r.post("/checks", createCheck);
 r.post("/checks/preview", (req, res) => {
@@ -25,13 +35,13 @@ r.post("/checks/:id/run", runCheck);
 // Chạy nền: trả 202 ngay + job_id; FE poll /api/check-jobs/:jobId.
 r.post("/checks/:id/run-async", (req, res, next) => {
   try {
-    const { job, reused } = createCheckJob(req.params.id);
+    const { job, reused } = createCheckJob(req.params.id, reqUserId(req));
     res.status(reused ? 200 : 202).json({ ...job, reused });
   } catch (e) { next(e); }
 });
 r.get("/check-jobs/:jobId", (req, res, next) => {
   try {
-    const job = getCheckJob(req.params.jobId);
+    const job = getCheckJob(req.params.jobId, reqUserId(req));
     if (!job) return res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy phiên chạy.", retryable: false });
     res.json(job);
   } catch (e) { next(e); }

@@ -10,6 +10,7 @@ import { compareSolution } from "../modules/independentSolver/compare.js";
 import { createProvider, aiError } from "../modules/aiReview/provider.js";
 import { makeRefProvider } from "../modules/knowledge/attach.js";
 import { getOwnedCheck } from "./checks.js";
+import { reqUserId } from "../modules/auth/auth.js";
 
 const r = Router();
 
@@ -17,7 +18,7 @@ r.post("/checks/:id/ai-solve", async (req, res, next) => {
   try {
     const { id } = req.params;
     const b = req.body ?? {};
-    const check = getOwnedCheck(id);
+    const check = getOwnedCheck(id, reqUserId(req));
     const cfg = solveConfig();
     if (b.maxQuestions != null) cfg.maxQuestions = Math.max(1, Math.min(10, Number(b.maxQuestions) || cfg.maxQuestions));
     let provider;

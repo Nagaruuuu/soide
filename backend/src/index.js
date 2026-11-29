@@ -1,11 +1,17 @@
 import "dotenv/config";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
 import { initDb, purgeOld, db } from "./db/db.js";
 import apiRouter from "./routes/index.js";
 import { rateLimit, inputLimit } from "./middleware/rateLimit.js";
 import { errorHandler } from "./middleware/errorHandler.js";
-import { CURRENT_USER, corsOrigins, validateEnv } from "./config.js";
+import { corsOrigins, validateEnv, authRequired } from "./config.js";
+import { resolveAuthMiddleware } from "./modules/auth/auth.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const envProblems = validateEnv();
 if (envProblems.length) {
@@ -18,10 +24,9 @@ const PORT = process.env.PORT || 8010;
 
 app.set("trust proxy", 1);
 // Chỉ cho phép origin khai báo (mặc định Vite dev). Cần mở rộng thì đặt CORS_ORIGIN.
-app.use(cors({ origin: corsOrigins() }));
+app.use(cors({ origin: corsOrigins(), credentials: true }));
 app.use(express.json({ limit: "200kb" }));
-// Chế độ 1 người dùng: server tự gán user, KHÔNG đọc x-user-id từ client.
-app.use((req, _res, next) => { req.user = { id: CURRENT_USER }; next(); });
+app.use(resolveAuthMiddleware);
 app.use(inputLimit);
 app.use(rateLimit({ windowMs: 60_000, max: Number(process.env.RATE_LIMIT_MAX || 30) }));
 
@@ -33,9 +38,11 @@ app.get("/health", (_req, res) => {
     res.status(503).json({ ok: false, service: "soide-backend", db: "error" });
   }
 });
-app.get("/", (_req, res) => res.json({ ok: true, service: "soide-backend", api: "/api" }));
 
 initDb();
+if (authRequired() && (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 16)) {
+  console.warn("[soide] CẢNH BÁO: AUTH_SECRET chưa cấu hình đủ mạnh cho production!");
+}
 try { const n = purgeOld(30); if (n) console.log(`[soide] purged ${n} checks >30d`); } catch {}
 // Job nạp sách chạy trong RAM; sau restart phải nối lại hoặc báo thất bại,
 // không được để người dùng nhìn thanh tiến độ đứng yên mãi.
@@ -48,7 +55,21 @@ try {
   recoverCheckJobs();
 } catch (e) { console.error("[check-job] không khôi phục được job cũ:", e?.message || e); }
 app.use("/api", apiRouter);
-app.use((_req, res) => res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy API.", retryable: false }));
+app.use("/api", (_req, res) => res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy API.", retryable: false }));
+
+// Serve Frontend build tĩnh trong 1 container duy nhất (tiết kiệm VPS/proxy).
+const defaultDist = path.resolve(__dirname, "..", "..", "frontend", "dist");
+const frontendDist = process.env.FRONTEND_DIST || defaultDist;
+const serveStatic = process.env.SERVE_FRONTEND === "1" || (process.env.NODE_ENV === "production" && fs.existsSync(frontendDist));
+if (serveStatic && fs.existsSync(frontendDist)) {
+  app.use(express.static(frontendDist));
+  app.get("*", (_req, res) => {
+    res.sendFile(path.join(frontendDist, "index.html"));
+  });
+} else {
+  app.get("/", (_req, res) => res.json({ ok: true, service: "soide-backend", api: "/api" }));
+  app.use((_req, res) => res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy API.", retryable: false }));
+}
 app.use(errorHandler);
 
 const server = app.listen(PORT, () => console.log(`[soide-backend] http://localhost:${PORT}`));

@@ -30,7 +30,7 @@ export function extractLimits() {
 
 // T14: `profile: "exam" | "book"` chọn bộ giới hạn. Mặc định "exam" (20k ký tự)
 // để mọi đường cũ giữ nguyên hành vi; ingest SGK gọi profile "book" (300k).
-export async function extractFromBuffer(buffer, { originalName = "", mimetype = "", profile = "exam", limits: limitsOverride, onProgress } = {}) {
+export async function extractFromBuffer(buffer, { originalName = "", mimetype = "", profile = "exam", limits: limitsOverride, allowOcr = true, onProgress } = {}) {
   const isBook = profile === "book";
   const limits = limitsOverride || (isBook ? bookLimits() : fileLimits());
   const maxChars = isBook ? limits.maxChars : MAX_TEXT_CHARS;
@@ -62,6 +62,13 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
   if (detected.fileType === "pdf") {
     const probe = probeTextQuality(text);
     if (probe.garbled) {
+      if (!allowOcr) {
+        throw extractError(
+          "OCR_DISABLED_FOR_BYOD",
+          "PDF là bản scan hoặc lỗi font. Để tiết kiệm tài nguyên server, vui lòng dùng file .docx, .txt hoặc PDF có sẵn lớp chữ.",
+          422,
+        );
+      }
       if (ocrAvailable()) {
         warnings.push(
           `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) — chuyển sang nhận dạng bằng OCR.`,

@@ -35,7 +35,7 @@ export function ragConfig() {
 // Lọc theo KHOÁ đã chuẩn hoá (xem keys.js): "Tin học" và "tin_hoc" là một.
 // Trước đây so chuỗi thô -> sách "tin_hoc" không khớp đề "Tin học" -> RAG trả 0
 // trích dẫn mà không nói lý do, trông như hệ thống hỏng.
-function buildFilter({ subject, grade, bookSeries }) {
+function buildFilter({ subject, grade, bookSeries, userId }) {
   const clauses = [];
   const params = [];
   const push = (col, val) => {
@@ -46,11 +46,17 @@ function buildFilter({ subject, grade, bookSeries }) {
   push("t.subject_key", subject);
   push("t.grade_key", grade);
   push("t.book_series_key", bookSeries);
+  if (userId) {
+    clauses.push("(t.user_id IS NULL OR t.user_id = ?)");
+    params.push(String(userId));
+  } else {
+    clauses.push("t.user_id IS NULL");
+  }
   return { where: clauses.length ? ` AND ${clauses.join(" AND ")}` : "", params };
 }
 
 // citations: [{ content, title, chapter, page, page_source, score, textbook_id }]
-export async function retrieve({ query = "", subject, grade, bookSeries, topK, minScore, minTopScore, embedCfg, _rows } = {}) {
+export async function retrieve({ query = "", subject, grade, bookSeries, userId = null, topK, minScore, minTopScore, embedCfg, _rows } = {}) {
   const cfg = {
     ...ragConfig(),
     ...(topK != null ? { topK } : {}),
@@ -71,7 +77,7 @@ export async function retrieve({ query = "", subject, grade, bookSeries, topK, m
   let cand = _rows;
   let truncated = false;
   if (!cand) {
-    const scanned = scanVectors({ subject, grade, bookSeries, maxScan: cfg.maxScan });
+    const scanned = scanVectors({ subject, grade, bookSeries, userId, maxScan: cfg.maxScan });
     cand = scanned.rows;
     truncated = scanned.truncated;
   }
@@ -155,8 +161,8 @@ export async function retrieve({ query = "", subject, grade, bookSeries, topK, m
 // CẢNH BÁO `truncated`: LIMIT cắt theo thứ tự vật lý nên khi kho SGK lớn hơn
 // maxScan, một sách có thể KHÔNG được đọc tới (không phải "không có trích dẫn").
 // Vì vậy trả về `truncated` để tầng trên báo cáo trung thực thay vì im lặng.
-function scanVectors({ subject, grade, bookSeries, maxScan }) {
-  const { where, params } = buildFilter({ subject, grade, bookSeries });
+function scanVectors({ subject, grade, bookSeries, userId = null, maxScan }) {
+  const { where, params } = buildFilter({ subject, grade, bookSeries, userId });
   const base = `FROM chunks c JOIN textbooks t ON t.id = c.textbook_id
        WHERE (c.embedding IS NOT NULL OR c.vec IS NOT NULL)${where}`;
   // Query chính: cột BLOB `vec`, KHÔNG kéo embedding TEXT.
@@ -194,7 +200,7 @@ export function formatCitations(citations = []) {
 // Ở đây: đọc vector ĐÚNG MỘT LẦN, rồi chấm điểm mọi câu trong một lượt duyệt,
 // và nhét tất cả câu vào 1 lượt embedding (embedTexts tự batch).
 // items: [{ key, text }] -> Map<key, { status, reason?, citations[] }>
-export async function retrieveMany({ items = [], subject, grade, bookSeries, topK, minScore, minTopScore, embedCfg } = {}) {
+export async function retrieveMany({ items = [], subject, grade, bookSeries, userId = null, topK, minScore, minTopScore, embedCfg } = {}) {
   const cfg = {
     ...ragConfig(),
     ...(topK != null ? { topK } : {}),
@@ -208,7 +214,7 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, top
   // Quét giới hạn thấp hơn khi nhiều câu: chấm N câu x N chunk là N lần công CPU.
   const many = list.length > 1;
   const maxScan = many ? Math.min(cfg.maxScan, cfg.maxScanMulti) : cfg.maxScan;
-  const { rows, truncated } = scanVectors({ subject, grade, bookSeries, maxScan });
+  const { rows, truncated } = scanVectors({ subject, grade, bookSeries, userId, maxScan });
   if (!rows.length) {
     const msg = (subject || grade || bookSeries)
       ? "Không có tài liệu cùng môn/lớp/bộ sách."
@@ -320,6 +326,9 @@ function viewVec(blob, scratch) {
 }
 
 // Có sách trong kho chưa? (kiểm tra rẻ để không gọi embedding vô ích)
-export function hasAnyTextbook() {
-  return !!db.prepare("SELECT 1 FROM textbooks LIMIT 1").get();
+export function hasAnyTextbook(userId = null) {
+  if (userId) {
+    return !!db.prepare("SELECT 1 FROM textbooks WHERE user_id IS NULL OR user_id=? LIMIT 1").get(String(userId));
+  }
+  return !!db.prepare("SELECT 1 FROM textbooks WHERE user_id IS NULL LIMIT 1").get();
 }

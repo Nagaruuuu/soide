@@ -1,0 +1,40 @@
+services:
+  soide:
+    build: .
+    container_name: soide-app
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      NODE_ENV: production
+      PORT: "8010"
+      DATABASE_PATH: /data/soide.db
+      SERVE_FRONTEND: "1"
+      ALLOW_SERVER_OCR: "0"
+      AI_CACHE_ENABLED: "1"
+      AUTH_REQUIRED: "1"
+    volumes:
+      - ./backend/data:/data
+      - ./backend/uploads:/app/backend/uploads
+    expose:
+      - "8010"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: soide-caddy
+    restart: unless-stopped
+    depends_on:
+      - soide
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SOIDE_DOMAIN: ${SOIDE_DOMAIN:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

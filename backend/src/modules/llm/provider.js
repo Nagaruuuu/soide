@@ -9,6 +9,7 @@
 //    kèm mã lỗi để GV biết là "chưa thể kết luận" chứ không phải "đã kiểm".
 import { aiError, estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult } from "./cache.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
@@ -161,8 +162,11 @@ async function withRetry(fn, tries = 2) {
 
 export async function solveBlind(question, citations = null, refsBlock = null, cfg = llmConfig()) {
   if (!cfg.hasKey) return { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." };
+  const cacheKey = buildQuestionCacheKey({ mode: "solve", model: cfg.model, question, citations });
+  const cached = getCachedAiResult(cacheKey);
+  if (cached) return cached;
   try {
-    return await withRetry(async () => {
+    const out = await withRetry(async () => {
       const p = solverPrompt(question, citations, refsBlock);
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
@@ -175,6 +179,8 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
         done();
       }
     });
+    setCachedAiResult(cacheKey, { model: cfg.model, mode: "solve", result: out });
+    return out;
   } catch (e) {
     return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
   }
@@ -182,8 +188,11 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
 
 export async function counterArgue(question, solverAns, citations = null, refsBlock = null, cfg = llmConfig()) {
   if (!cfg.hasKey) return { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY." };
+  const cacheKey = buildQuestionCacheKey({ mode: "argue", model: cfg.model, question, solverAns, citations });
+  const cached = getCachedAiResult(cacheKey);
+  if (cached) return cached;
   try {
-    return await withRetry(async () => {
+    const out = await withRetry(async () => {
       const p = arguePrompt(question, solverAns, citations, refsBlock);
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
@@ -200,6 +209,8 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
         done();
       }
     });
+    setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
+    return out;
   } catch (e) {
     return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
   }

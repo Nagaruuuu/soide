@@ -1,0 +1,15 @@
+{
+  "subject": "Toán",
+  "grade": "12",
+  "book_series": "Kết nối tri thức",
+  "chapters": [
+    {
+      "chapter_no": 1,
+      "chapter_title": "Ứng dụng đạo hàm để khảo sát và vẽ đồ thị hàm số",
+      "lessons": [
+        { "lesson_no": 1, "lesson_title": "Tính đơn điệu và cực trị của hàm số" },
+        { "lesson_no": 2, "lesson_title": "Giá trị lớn nhất và giá trị nhỏ nhất của hàm số" }
+      ]
+    }
+  ]
+}

@@ -112,8 +112,11 @@ export function initDb() {
   // vì sao (ngân sách câu, chưa có key, không đủ dữ liệu...). Không có cột này thì
   // không thể nói thật với GV là bao nhiêu câu đã qua AI.
   addColumn("questions", "cognitive_level", "ALTER TABLE questions ADD COLUMN cognitive_level TEXT");
+  addColumn("questions", "question_kind", "ALTER TABLE questions ADD COLUMN question_kind TEXT");
+  addColumn("questions", "chapter_no", "ALTER TABLE questions ADD COLUMN chapter_no INTEGER");
   addColumn("questions", "ai_checked", "ALTER TABLE questions ADD COLUMN ai_checked INTEGER DEFAULT 0");
   addColumn("questions", "ai_skip_reason", "ALTER TABLE questions ADD COLUMN ai_skip_reason TEXT");
+  addColumn("checks", "matrix_summary", "ALTER TABLE checks ADD COLUMN matrix_summary TEXT");
 
   // Migration T17: findings.source_reference — trích dẫn SGK ngắn gắn vào cảnh báo
   // để báo cáo E in được "Nguồn đối chiếu" mà không cần sửa FE.

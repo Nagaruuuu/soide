@@ -11,6 +11,9 @@ import { crossCheckConfig } from "../modules/crossCheck/crossCheck.js";
 import { buildQuestionStats } from "../modules/stats/stats.js";
 import { checkQuota, consumeQuota, refundQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
 import { retrieveMany, ragConfig, hasAnyTextbook } from "../modules/knowledge/retrieve.js";
+import { syllabusFor } from "../modules/knowledge/syllabus.js";
+import { classifyCognitiveLevel, matchQuestionChapter, analyzeExamMatrix } from "../modules/matrix/cv7991.js";
+import { detectQuestionKind } from "../modules/parser/parser.js";
 import { questionTextOf } from "../modules/knowledge/attach.js";
 import { mapLimit } from "../modules/util/mapLimit.js";
 import { CURRENT_USER, authRequired, freeQuota, quotaUnlimited } from "../config.js";
@@ -108,8 +111,8 @@ export function createCheck(req, res, next) {
       : (question_format === "essay" ? "essay" : "choice");
     db.prepare("INSERT INTO checks(id,user_id,title,subject,grade,book_series,level_expect,group_kind,has_answer,question_format,quota_charged,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .run(id, userId, cleanTitle, cleanSubject, cleanGrade, cleanBookSeries || null, level, group, hasAnswer ? 1 : 0, format, parsed.length, "created", new Date().toISOString());
-    const qins = db.prepare("INSERT INTO questions(id,check_id,ord,content,opt_a,opt_b,opt_c,opt_d,expected_answer,explanation) VALUES(?,?,?,?,?,?,?,?,?,?)");
-    parsed.forEach((q, i) => qins.run(randomUUID(), id, i + 1, q.content ?? "", q.opt_a ?? "", q.opt_b ?? "", q.opt_c ?? "", q.opt_d ?? "", q.expected_answer ?? "", q.explanation ?? ""));
+    const qins = db.prepare("INSERT INTO questions(id,check_id,ord,content,opt_a,opt_b,opt_c,opt_d,expected_answer,explanation,question_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    parsed.forEach((q, i) => qins.run(randomUUID(), id, i + 1, q.content ?? "", q.opt_a ?? "", q.opt_b ?? "", q.opt_c ?? "", q.opt_d ?? "", q.expected_answer ?? "", q.explanation ?? "", q.question_kind || detectQuestionKind(q)));
     consumeQuota(parsed.length, userId);
     res.json({ check_id: id, question_count: parsed.length, group_kind: group, book_series: cleanBookSeries || null, level_expect: level, has_answer: hasAnswer, answer_detected: detectedHasAnswer, question_format: format, format_detected: detectedFormat, quota_left: quota.unlimited ? null : quota.quota_left });
   } catch (e) { next(e); }
@@ -218,12 +221,31 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
     return {
       q,
       ruleFindings,
+      missingAnswer: ruleFindings.some((f) => f.category === "thieu_dap_an"),
       myCitations: citationsByQ.get(q.id) || null,
       isInsufficient: ruleFindings.some((f) => f.category === "noi_dung_chua_du"),
       solver: null,
       solverNote: null,
     };
   });
+
+  // Gom finding thiếu đáp án / không kèm đáp án: chỉ báo 1 lần tổng hợp thay vì lặp lại ở mọi câu.
+  for (const cat of ["thieu_dap_an", "khong_kem_dap_an"]) {
+    const matched = phase1Items.filter((it) => it.ruleFindings.some((f) => f.category === cat));
+    if (matched.length > 1) {
+      const ords = matched.map((it) => it.q.ord ?? "?").slice(0, 8);
+      const listTxt = matched.length > 8 ? `Câu ${ords.join(", ")}...` : `Câu ${ords.join(", ")}`;
+      const firstFinding = matched[0].ruleFindings.find((f) => f.category === cat);
+      if (firstFinding) {
+        firstFinding.evidence = cat === "thieu_dap_an"
+          ? `Có ${matched.length}/${phase1Items.length} câu chưa nhập đáp án dự kiến (${listTxt}) nên không đối chiếu được.`
+          : `Đề không kèm đáp án cho ${matched.length}/${phase1Items.length} câu (chế độ chỉ soi cấu trúc & gợi ý đáp án).`;
+      }
+      for (let i = 1; i < matched.length; i++) {
+        matched[i].ruleFindings = matched[i].ruleFindings.filter((f) => f.category !== cat);
+      }
+    }
+  }
   await mapLimit(
     phase1Items.filter((it) => !it.isInsufficient && check.group_kind === "T"),
     solverConc,
@@ -250,9 +272,12 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
   let deepSummary = null;
   let deepCrossUsed = false;
 
-  // Chế độ Chuyên sâu: 2 model giải MÙ cho mọi câu (trừ câu thiếu dữ liệu).
-  // Chỉ gọi trọng tài ở câu lệch; không gọi counterArgue cho từng câu.
+  // Chế độ Chuyên sâu: 2 model KHÁC NHAU giải MÙ cho mọi câu (trừ câu thiếu dữ liệu).
+  // Nếu chỉ cấu hình cùng 1 model (VD cả primary và secondary đều là deepseek-chat), hạ về 1 model để tránh gọi lặp vô ích.
+  const isDistinctModels = deepCfg?.primary?.provider !== deepCfg?.secondary?.provider
+    || deepCfg?.primary?.model !== deepCfg?.secondary?.model;
   const deepCrossReady = deep && deepCfg?.mode !== "off"
+    && isDistinctModels
     && Boolean(deepCfg?.primary?.apiKey || deepCfg?.primary?.provider === "mock")
     && Boolean(deepCfg?.secondary?.hasKey || deepCfg?.secondary?.provider === "mock");
   if (deepCrossReady) {
@@ -386,7 +411,7 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
       if (!cfg.hasKey) { setAi.run(0, "chua_cau_hinh_key", q.id); continue; }
       if (deep && !deepCfg?.secondary?.hasKey) { setAi.run(0, "thieu_model_doi_chieu", q.id); }
       const needArgue = it.solver?.matchLetter && q.expected_answer && it.solver.matchLetter !== q.expected_answer;
-      const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an"));
+      const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp") || (hasAns && it.missingAnswer);
       const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
       const wantDeep = deep && aiLeft > 0;
       if (!(needArgue || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
@@ -431,12 +456,25 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
   if (!deepCrossUsed) {
     recordCost({ checkId: id, userId: check.user_id, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", ...usage, costUSD });
   }
-  db.prepare("UPDATE checks SET status='done' WHERE id=?").run(id);
+  const syllabus = syllabusFor(check.subject, check.grade, check.book_series || "");
+  const allQuestions = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
+  const updQMeta = db.prepare("UPDATE questions SET cognitive_level=?, question_kind=?, chapter_no=? WHERE id=?");
+  const enrichedQuestions = allQuestions.map((q) => {
+    const cog = classifyCognitiveLevel(q);
+    const qk = q.question_kind || detectQuestionKind(q);
+    const ch = q.chapter_no != null ? { chapter_no: q.chapter_no } : matchQuestionChapter(q, syllabus);
+    const cno = ch ? ch.chapter_no : null;
+    updQMeta.run(cog, qk, cno, q.id);
+    return { ...q, cognitive_level: cog, question_kind: qk, chapter_no: cno };
+  });
+  const matrixSummary = analyzeExamMatrix(enrichedQuestions, check, syllabus);
+  db.prepare("UPDATE checks SET status='done', matrix_summary=? WHERE id=?").run(JSON.stringify(matrixSummary), id);
   onProgress?.({ stage: "Hoàn tất", progress: 100 });
   return {
     check_id: id,
     status: "done",
     finding_count: count,
+    matrix_summary: matrixSummary,
     elapsed_ms: Date.now() - started,
     phase1_ms: phase1Ms,
     model: deepCrossUsed
@@ -709,9 +747,17 @@ export function getReport(req, res, next) {
       model_errors: crossRows.filter((r) => r.verdict === "model_error").length,
       adjudicated: crossRows.filter((r) => r.adjudicator_verdict).length,
     };
+    let matrixSummary = null;
+    if (check.matrix_summary) {
+      try { matrixSummary = JSON.parse(check.matrix_summary); } catch { matrixSummary = null; }
+    }
+    if (!matrixSummary && questions.length) {
+      matrixSummary = analyzeExamMatrix(questions, check, syllabusFor(check.subject, check.grade, check.book_series || ""));
+    }
     res.json({
       check,
       summary: { total_questions: nQ, confirmed: confirmed.length, pending: pending.length, needs_expert: needsExpert.length, ok_questions: okQ, severity_counts, question_stats: buildQuestionStats(questions, findings) },
+      matrix_summary: matrixSummary,
       findings,
       confirmed, pending, needs_expert: needsExpert,
       citations,

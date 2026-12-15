@@ -1,0 +1,17 @@
+{
+  "subject": "Tiếng Anh",
+  "grade": "10",
+  "book_series": "Global Success",
+  "chapters": [
+    { "chapter_no": 1, "chapter_title": "Unit 1: Family Life (Our lives)", "lessons": [{ "lesson_no": 1, "lesson_title": "Family Life" }] },
+    { "chapter_no": 2, "chapter_title": "Unit 2: Humans and the Environment (Our environment)", "lessons": [{ "lesson_no": 2, "lesson_title": "Humans and the Environment" }] },
+    { "chapter_no": 3, "chapter_title": "Unit 3: Music (Our lives)", "lessons": [{ "lesson_no": 3, "lesson_title": "Music" }] },
+    { "chapter_no": 4, "chapter_title": "Unit 4: For a Better Community (Our society)", "lessons": [{ "lesson_no": 4, "lesson_title": "For a Better Community" }] },
+    { "chapter_no": 5, "chapter_title": "Unit 5: Inventions (Our future)", "lessons": [{ "lesson_no": 5, "lesson_title": "Inventions" }] },
+    { "chapter_no": 6, "chapter_title": "Unit 6: Gender Equality (Our society)", "lessons": [{ "lesson_no": 6, "lesson_title": "Gender Equality" }] },
+    { "chapter_no": 7, "chapter_title": "Unit 7: Viet Nam and International Organisations (Our society)", "lessons": [{ "lesson_no": 7, "lesson_title": "Viet Nam and International Organisations" }] },
+    { "chapter_no": 8, "chapter_title": "Unit 8: New Ways to Learn (Our future)", "lessons": [{ "lesson_no": 8, "lesson_title": "New Ways to Learn" }] },
+    { "chapter_no": 9, "chapter_title": "Unit 9: Protecting the Environment (Our environment)", "lessons": [{ "lesson_no": 9, "lesson_title": "Protecting the Environment" }] },
+    { "chapter_no": 10, "chapter_title": "Unit 10: Ecotourism (Our environment)", "lessons": [{ "lesson_no": 10, "lesson_title": "Ecotourism" }] }
+  ]
+}

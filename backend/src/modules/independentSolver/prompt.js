@@ -54,13 +54,20 @@ CHỈ trả JSON: {"questionNumber": <số câu>, "status": "solved|ambiguous|in
 
 export function buildSolverUser(sanitized) {
   const { question, scope } = sanitized;
+  const hasOpts = [question.opt_a, question.opt_b, question.opt_c, question.opt_d].some((o) => String(o || "").trim() !== "");
   const lines = [
     `Câu ${question._num ?? question.ord ?? "?"}: ${question.content || ""}`,
-    `A. ${question.opt_a || ""}`,
-    `B. ${question.opt_b || ""}`,
-    `C. ${question.opt_c || ""}`,
-    `D. ${question.opt_d || ""}`,
   ];
+  if (hasOpts) {
+    lines.push(
+      `A. ${question.opt_a || ""}`,
+      `B. ${question.opt_b || ""}`,
+      `C. ${question.opt_c || ""}`,
+      `D. ${question.opt_d || ""}`
+    );
+  } else {
+    lines.push("(Dạng tự luận / trả lời ngắn — không có phương án A/B/C/D; hãy giải đầy đủ và ghi kết quả cuối cùng ngắn gọn vào trường answer)");
+  }
   const ctx = Object.entries(scope || {}).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join(" | ");
   if (ctx) lines.push(`(Phạm vi: ${ctx})`);
   return lines.join("\n");

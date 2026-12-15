@@ -36,7 +36,8 @@ function cosineTokens(a, b) {
 }
 
 // Từ khóa nháp / dummy / thử nghiệm
-const DUMMY_KEYWORDS = /\b(test|testing|abcd|asdf|qwerty|xyz|dummy|placeholder|sample|demo)\b/i;
+const DUMMY_KEYWORDS = /\b(test|testing|asdf|qwerty|dummy|placeholder|sample|demo)\b/i;
+const DUMMY_LOWER_ONLY = /\babcd\b/;
 
 // Phương án dummy phổ biến (lặp âm, placeholder vô nghĩa như HI, HA, HO, HU, aaa, bbb)
 const DUMMY_OPTS_PATTERN = /^(hi|ha|ho|hu|bla|xxx|aaa|bbb|ccc|ddd|test|abcd)$/i;
@@ -79,7 +80,6 @@ export const CATEGORY_TITLES = {
   mo_ho: "Từ ngữ có thể gây mơ hồ",
   thieu_du_kien: "Thiếu hình ảnh hoặc dữ kiện kèm theo",
   cau_dai: "Câu hỏi dài bất thường",
-  leech_do_dai: "Chênh lệch độ dài giữa các phương án",
   thieu_don_vi: "Thiếu đơn vị đo lường trong bài toán",
   trung_lap: "Nghi ngờ trùng lặp nội dung đề",
   en_article: "Lặp mạo từ tiếng Anh",
@@ -96,6 +96,7 @@ export const CATEGORY_TITLES = {
   ai_typo: "Nghi ngờ lỗi chính tả / thuật ngữ (AI góp ý)",
   ai_factual: "Nghi vấn kiến thức thực tế (AI góp ý)",
   ngoai_pham_vi_sgk: "Nội dung nằm ngoài chương trình môn học",
+  mat_cong_thuc_hoac_anh: "Công thức hoặc hình ảnh bị khuyết khi đọc tệp",
   on: "Đạt chuẩn",
   ok: "Đạt chuẩn",
 };
@@ -137,7 +138,12 @@ export function runRules(q, check = {}, siblings = []) {
     return out;
   }
 
-  if (isChoice && (!q.opt_a || !q.opt_b || !q.opt_c || !q.opt_d))
+  const qKind = q.question_kind || "";
+  const isNonMcqKind = qKind === "essay" || qKind === "short_answer" || qKind === "true_false";
+  const hasMcqKey = /^[A-D]$/i.test(String(q.expected_answer || "").trim());
+  // Chỉ báo thiếu A/B/C/D khi câu thực sự là trắc nghiệm 4 lựa chọn (đã có 1..3 PA hoặc có đáp án A-D),
+  // tránh báo oan cho câu tự luận / trả lời ngắn / Đúng-Sai hoặc đề không kèm A-D.
+  if (isChoice && !isNonMcqKind && (optCount > 0 || hasMcqKey) && (!q.opt_a || !q.opt_b || !q.opt_c || !q.opt_d))
     push("blocker", "thieu_thanh_phan", "Thiếu một hoặc nhiều phương án A/B/C/D.", "Bổ sung đủ 4 phương án trước khi kiểm tiếp.");
   // Đề không kèm đáp án (check.has_answer === 0): không báo thiếu, chỉ ghi nhận info
   const wantAnswer = check.has_answer == null || Number(check.has_answer) !== 0;
@@ -150,11 +156,12 @@ export function runRules(q, check = {}, siblings = []) {
   // 1. Kiểm tra cú pháp dấu hỏi '?'
   // Nhận diện câu dẫn lửng / khuyết chuẩn trắc nghiệm (kết thúc bằng ':', '...', '…', '___')
   const isIncompleteStem = /[:：…]\s*$/.test(content) || /\.{3,}\s*$/.test(content) || /(___|_{3,})/.test(content);
+  const contentWithoutTrailingNote = content.replace(/\s*(?:\([^)]{1,80}\)|\[[^\]]{1,80}\])\s*$/, "");
   if (QUESTION_MARK_LEADING.test(content)) {
     push("review", "dau_hoi_sai_vi_tri", "Dấu hỏi '?' bị đặt ở đầu câu hoặc sai vị trí cú pháp.", "Di chuyển dấu hỏi '?' về cuối câu hỏi.", "rule", "cao");
-  } else if (!isIncompleteStem && INTERROGATIVE_WORDS.test(content) && !/[\?？]\s*$/.test(content)) {
+  } else if (!isIncompleteStem && INTERROGATIVE_WORDS.test(content) && !/[\?？]\s*$/.test(contentWithoutTrailingNote)) {
     push("review", "thieu_dau_hoi", "Câu chứa từ nghi vấn nhưng cuối câu thiếu dấu '?'.", "Thêm dấu hỏi chấm '?' vào cuối câu hỏi.", "rule", "cao");
-  } else if (!isIncompleteStem && !isChoice && !/[\?？]\s*$/.test(content) && !/(chọn|điền|tính|tìm|nào sau đây|đúng|sai)/i.test(content)) {
+  } else if (!isIncompleteStem && !isChoice && !/[\?？]\s*$/.test(contentWithoutTrailingNote) && !/(chọn|điền|tính|tìm|nào sau đây|đúng|sai)/i.test(content)) {
     push("hint", "cau_chu", "Câu hỏi chưa có dấu hỏi hoặc động từ yêu cầu rõ ràng.", "Thêm yêu cầu: '... là gì? / Chọn đáp án đúng.'", "rule", "vừa");
   }
 
@@ -166,8 +173,8 @@ export function runRules(q, check = {}, siblings = []) {
     push("review", "cau_qua_ngan", `Câu hỏi quá ngắn (${trimmed.length} ký tự), nghi ngờ là văn bản nháp chưa hoàn thiện.`, "Bổ sung đầy đủ nội dung câu dẫn và câu hỏi.", "rule", "cao");
   }
 
-  // 3. Kiểm tra từ khóa nháp / test placeholder
-  if (DUMMY_KEYWORDS.test(content)) {
+  // 3. Kiểm tra từ khóa nháp / test placeholder (không bắt nhầm 'ABCD' trong hình học)
+  if (DUMMY_KEYWORDS.test(content) || DUMMY_LOWER_ONLY.test(content)) {
     push("review", "tu_khoa_test", "Nội dung câu hỏi chứa từ khóa nháp / thử nghiệm ('test', 'dummy', 'abcd'...).", "Thay thế bằng nội dung đề thi chính thức.", "rule", "cao");
   }
 
@@ -181,6 +188,20 @@ export function runRules(q, check = {}, siblings = []) {
 
   // 5. Kiểm tra phương án dummy / quá ngắn
   const rawOpts = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => String(s || "").trim());
+  // Phát hiện mất công thức/ảnh từ DOCX (phương án chỉ còn dấu '.', hoặc câu dẫn khuyết chỗ công thức)
+  const punctOnlyOpts = rawOpts.filter((s) => s.length > 0 && /^[.\s,;:\-_=()\[\]{}]+$/.test(s)).length;
+  const hasMissingFormulaStem = /(?:tập hợp|cho|bằng|chia hết cho|giá trị|biểu thức|hàm số|phương trình|bất phương trình|và)\s+[.]\s*(?:$|Khẳng định|Chọn|Tìm|Tính)/i.test(content)
+    || /\s+\.\s*$/.test(rawOpts[0] || "") && rawOpts.some((s) => s === ".");
+  if (punctOnlyOpts >= 2 || hasMissingFormulaStem) {
+    push(
+      "review",
+      "mat_cong_thuc_hoac_anh",
+      "Nội dung câu hỏi hoặc phương án chỉ còn dấu chấm / bị khuyết chỗ công thức (thường do file Word dùng MathType hoặc ảnh công thức).",
+      "Kiểm tra lại bản gốc; nếu đề dùng MathType hoặc ảnh công thức, nên chuyển sang Word Equation (OMML) hoặc dán nội dung văn bản đầy đủ.",
+      "rule",
+      "cao"
+    );
+  }
   const dummyOptsCount = rawOpts.filter((s) => DUMMY_OPTS_PATTERN.test(s)).length;
   if (dummyOptsCount >= 3) {
     push("review", "phuong_an_dummy", "Các phương án có dấu hiệu gõ thử / placeholder (ví dụ: HI, HA, HO, HU, test...).", "Nhập các phương án câu hỏi thực tế.", "rule", "cao");
@@ -212,15 +233,14 @@ for (const re of VAGUE_STRICT) {
     const m = content.match(re);
     if (m) { push("hint", "mo_ho_soft", `Câu dùng cụm "${m[0]}" — nên viết cụ thể hơn để tránh hiểu nhiều nghĩa.`, "Cân nhắc thay bằng cách diễn đạt dứt khoát.", "rule", "thấp"); break; }
   }
-  for (const re of MISSING_MEDIA) {
-    if (re.test(content)) { push("review", "thieu_du_kien", "Câu nhắc tới hình/đồ thị/bảng nhưng đề dán thiếu dữ kiện kèm theo.", "Bổ sung hình hoặc mô tả dữ kiện đầy đủ."); break; }
+  if (!/\[Hình ảnh/i.test(content)) {
+    for (const re of MISSING_MEDIA) {
+      if (re.test(content)) { push("review", "thieu_du_kien", "Câu nhắc tới hình/đồ thị/bảng nhưng đề dán thiếu dữ kiện kèm theo.", "Bổ sung hình hoặc mô tả dữ kiện đầy đủ."); break; }
+    }
   }
   // dài câu bất thường
   if (content.length > 400)
     push("hint", "cau_dai", `Câu hỏi dài ${content.length} ký tự — HS dễ nản, nguy cơ thừa dữ kiện.`, "Tách ý hoặc rút gọn đề.", "rule", "vừa");
-  const lens = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => (s || "").length);
-  if (Math.max(...lens) > 0 && Math.max(...lens) > 3 * (Math.min(...lens.filter(Boolean)) || 1))
-    push("hint", "leech_do_dai", "Một phương án dài bất thường — HS dễ đoán mẹo.", "Cân bằng độ dài các phương án.", "rule", "vừa");
   if (/đơn vị|tính .* (m|kg|s|mol|lít)/i.test(content) && !/(m|kg|s|mol|cm|km\/h)\b/i.test([q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ") + " " + content))
     push("review", "thieu_don_vi", "Câu tính toán nhưng chưa thấy đơn vị rõ ràng.", "Bổ sung đơn vị cho số liệu và đáp án.", "rule", "vừa");
   // Độ phủ chương trình: câu nhắc TƯỜNG MINH "Bài N" / "Chủ đề N" vượt quá chương trình.

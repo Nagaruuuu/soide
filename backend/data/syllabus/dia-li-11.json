@@ -1,0 +1,50 @@
+{
+  "subject": "Địa lí",
+  "grade": "11",
+  "book_series": "Kết nối tri thức",
+  "chapters": [
+    {
+      "chapter_no": 1,
+      "chapter_title": "Một số vấn đề về kinh tế - xã hội thế giới",
+      "lessons": [
+        { "lesson_no": 1, "lesson_title": "Sự khác biệt về trình độ phát triển kinh tế - xã hội của các nhóm nước" },
+        { "lesson_no": 2, "lesson_title": "Toàn cầu hóa và khu vực hóa kinh tế" },
+        { "lesson_no": 3, "lesson_title": "Thực hành: Tìm hiểu cơ hội, thách thức của toàn cầu hóa và khu vực hóa kinh tế" },
+        { "lesson_no": 4, "lesson_title": "Một số tổ chức quốc tế và khu vực, an ninh toàn cầu" },
+        { "lesson_no": 5, "lesson_title": "Thực hành: Viết báo cáo về nền kinh tế tri thức" }
+      ]
+    },
+    {
+      "chapter_no": 2,
+      "chapter_title": "Địa lí khu vực và quốc gia",
+      "lessons": [
+        { "lesson_no": 6, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội khu vực Mỹ La tinh" },
+        { "lesson_no": 7, "lesson_title": "Kinh tế khu vực Mỹ La tinh" },
+        { "lesson_no": 8, "lesson_title": "Thực hành: Viết báo cáo về tình hình phát triển kinh tế - xã hội ở Cộng hòa Liên bang Bra-xin" },
+        { "lesson_no": 9, "lesson_title": "Liên minh châu Âu - Một liên kết khu vực lớn" },
+        { "lesson_no": 10, "lesson_title": "Thực hành: Viết báo cáo về sự phát triển công nghiệp của Cộng hòa Liên bang Đức" },
+        { "lesson_no": 11, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội khu vực Đông Nam Á" },
+        { "lesson_no": 12, "lesson_title": "Kinh tế khu vực Đông Nam Á" },
+        { "lesson_no": 13, "lesson_title": "Hiệp hội các quốc gia Đông Nam Á (ASEAN)" },
+        { "lesson_no": 14, "lesson_title": "Thực hành: Tìm hiểu về hoạt động kinh tế đối ngoại của khu vực Đông Nam Á" },
+        { "lesson_no": 15, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội khu vực Tây Nam Á" },
+        { "lesson_no": 16, "lesson_title": "Kinh tế khu vực Tây Nam Á" },
+        { "lesson_no": 17, "lesson_title": "Thực hành: Viết báo cáo về vấn đề dầu khí của khu vực Tây Nam Á" },
+        { "lesson_no": 18, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên và dân cư Hoa Kỳ" },
+        { "lesson_no": 19, "lesson_title": "Kinh tế Hoa Kỳ" },
+        { "lesson_no": 20, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội Liên bang Nga" },
+        { "lesson_no": 21, "lesson_title": "Kinh tế Liên bang Nga" },
+        { "lesson_no": 22, "lesson_title": "Thực hành: Tìm hiểu về công nghiệp khai thác dầu khí của Liên bang Nga" },
+        { "lesson_no": 23, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội Nhật Bản" },
+        { "lesson_no": 24, "lesson_title": "Kinh tế Nhật Bản" },
+        { "lesson_no": 25, "lesson_title": "Thực hành: Viết báo cáo về hoạt động kinh tế đối ngoại của Nhật Bản" },
+        { "lesson_no": 26, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội Trung Quốc" },
+        { "lesson_no": 27, "lesson_title": "Kinh tế Trung Quốc" },
+        { "lesson_no": 28, "lesson_title": "Thực hành: Viết báo cáo về sự thay đổi của kinh tế vùng duyên hải Trung Quốc" },
+        { "lesson_no": 29, "lesson_title": "Thực hành: Tìm hiểu về kinh tế của Ô-xtrây-li-a" },
+        { "lesson_no": 30, "lesson_title": "Vị trí địa lí, điều kiện tự nhiên, dân cư và xã hội Cộng hòa Nam Phi" },
+        { "lesson_no": 31, "lesson_title": "Kinh tế Cộng hòa Nam Phi" }
+      ]
+    }
+  ]
+}

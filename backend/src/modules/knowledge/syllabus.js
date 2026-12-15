@@ -153,12 +153,17 @@ function loadJsonSyllabi() {
           const rows = rowsFromJsonSpec(item);
           if (!rows.length) continue;
           const k = key(item.subject, item.grade, item.book_series || "");
-          jsonIndex.set(k, {
+          const entry = {
             subject: item.subject,
             grade: String(item.grade),
             book_series: item.book_series || null,
             rows,
-          });
+          };
+          jsonIndex.set(k, entry);
+          const fallbackKey = key(item.subject, item.grade, "");
+          if (item.book_series && !jsonIndex.has(fallbackKey)) {
+            jsonIndex.set(fallbackKey, entry);
+          }
         }
       } catch (e) {
         console.error(`[syllabus] bỏ qua file lỗi ${file}:`, e?.message || e);

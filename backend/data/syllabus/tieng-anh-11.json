@@ -1,0 +1,17 @@
+{
+  "subject": "Tiếng Anh",
+  "grade": "11",
+  "book_series": "Global Success",
+  "chapters": [
+    { "chapter_no": 1, "chapter_title": "Unit 1: A Long and Healthy Life (Our lives)", "lessons": [{ "lesson_no": 1, "lesson_title": "A Long and Healthy Life" }] },
+    { "chapter_no": 2, "chapter_title": "Unit 2: The Generation Gap (Our lives)", "lessons": [{ "lesson_no": 2, "lesson_title": "The Generation Gap" }] },
+    { "chapter_no": 3, "chapter_title": "Unit 3: Cities of the Future (Our future)", "lessons": [{ "lesson_no": 3, "lesson_title": "Cities of the Future" }] },
+    { "chapter_no": 4, "chapter_title": "Unit 4: ASEAN and Viet Nam (Our society)", "lessons": [{ "lesson_no": 4, "lesson_title": "ASEAN and Viet Nam" }] },
+    { "chapter_no": 5, "chapter_title": "Unit 5: Global Warming (Our environment)", "lessons": [{ "lesson_no": 5, "lesson_title": "Global Warming" }] },
+    { "chapter_no": 6, "chapter_title": "Unit 6: Preserving Our Heritage (Our society)", "lessons": [{ "lesson_no": 6, "lesson_title": "Preserving Our Heritage" }] },
+    { "chapter_no": 7, "chapter_title": "Unit 7: Education Options for School-Leavers (Our future)", "lessons": [{ "lesson_no": 7, "lesson_title": "Education Options for School-Leavers" }] },
+    { "chapter_no": 8, "chapter_title": "Unit 8: Becoming Independent (Our lives)", "lessons": [{ "lesson_no": 8, "lesson_title": "Becoming Independent" }] },
+    { "chapter_no": 9, "chapter_title": "Unit 9: Social Issues (Our society)", "lessons": [{ "lesson_no": 9, "lesson_title": "Social Issues" }] },
+    { "chapter_no": 10, "chapter_title": "Unit 10: The Ecosystem (Our environment)", "lessons": [{ "lesson_no": 10, "lesson_title": "The Ecosystem" }] }
+  ]
+}

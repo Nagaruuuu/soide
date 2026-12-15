@@ -1,0 +1,88 @@
+{
+  "subject": "Toán",
+  "grade": "10",
+  "book_series": "Kết nối tri thức",
+  "chapters": [
+    {
+      "chapter_no": 1,
+      "chapter_title": "Mệnh đề và tập hợp",
+      "lessons": [
+        { "lesson_no": 1, "lesson_title": "Mệnh đề" },
+        { "lesson_no": 2, "lesson_title": "Tập hợp và các phép toán trên tập hợp" }
+      ]
+    },
+    {
+      "chapter_no": 2,
+      "chapter_title": "Bất phương trình và hệ bất phương trình bậc nhất hai ẩn",
+      "lessons": [
+        { "lesson_no": 3, "lesson_title": "Bất phương trình bậc nhất hai ẩn" },
+        { "lesson_no": 4, "lesson_title": "Hệ bất phương trình bậc nhất hai ẩn" }
+      ]
+    },
+    {
+      "chapter_no": 3,
+      "chapter_title": "Hệ thức lượng trong tam giác",
+      "lessons": [
+        { "lesson_no": 5, "lesson_title": "Giá trị lượng giác của một góc từ 0° đến 180°" },
+        { "lesson_no": 6, "lesson_title": "Hệ thức lượng trong tam giác" }
+      ]
+    },
+    {
+      "chapter_no": 4,
+      "chapter_title": "Vectơ",
+      "lessons": [
+        { "lesson_no": 7, "lesson_title": "Các khái niệm mở đầu" },
+        { "lesson_no": 8, "lesson_title": "Tổng và hiệu của hai vectơ" },
+        { "lesson_no": 9, "lesson_title": "Tích của một vectơ với một số" },
+        { "lesson_no": 10, "lesson_title": "Vectơ trong mặt phẳng tọa độ" },
+        { "lesson_no": 11, "lesson_title": "Tích vô hướng của hai vectơ" }
+      ]
+    },
+    {
+      "chapter_no": 5,
+      "chapter_title": "Các số đặc trưng của mẫu số liệu không ghép nhóm",
+      "lessons": [
+        { "lesson_no": 12, "lesson_title": "Số gần đúng và sai số" },
+        { "lesson_no": 13, "lesson_title": "Các số đặc trưng đo xu thế trung tâm" },
+        { "lesson_no": 14, "lesson_title": "Các số đặc trưng đo độ phân tán" }
+      ]
+    },
+    {
+      "chapter_no": 6,
+      "chapter_title": "Hàm số, đồ thị và ứng dụng",
+      "lessons": [
+        { "lesson_no": 15, "lesson_title": "Hàm số" },
+        { "lesson_no": 16, "lesson_title": "Hàm số bậc hai" },
+        { "lesson_no": 17, "lesson_title": "Dấu của tam thức bậc hai" },
+        { "lesson_no": 18, "lesson_title": "Phương trình quy về phương trình bậc hai" }
+      ]
+    },
+    {
+      "chapter_no": 7,
+      "chapter_title": "Phương pháp tọa độ trong mặt phẳng",
+      "lessons": [
+        { "lesson_no": 19, "lesson_title": "Phương trình đường thẳng" },
+        { "lesson_no": 20, "lesson_title": "Vị trí tương đối giữa hai đường thẳng. Góc và khoảng cách" },
+        { "lesson_no": 21, "lesson_title": "Đường tròn trong mặt phẳng tọa độ" },
+        { "lesson_no": 22, "lesson_title": "Ba đường Conic" }
+      ]
+    },
+    {
+      "chapter_no": 8,
+      "chapter_title": "Đại số tổ hợp",
+      "lessons": [
+        { "lesson_no": 23, "lesson_title": "Quy tắc đếm" },
+        { "lesson_no": 24, "lesson_title": "Hoán vị, chỉnh hợp và tổ hợp" },
+        { "lesson_no": 25, "lesson_title": "Nhị thức Newton" }
+      ]
+    },
+    {
+      "chapter_no": 9,
+      "chapter_title": "Tính xác suất theo định nghĩa cổ điển",
+      "lessons": [
+        { "lesson_no": 26, "lesson_title": "Biến cố và định nghĩa cổ điển của xác suất" },
+        { "lesson_no": 27, "lesson_title": "Thực hành tính xác suất theo định nghĩa cổ điển" }
+      ]
+    }
+  ]
+}

@@ -36,16 +36,22 @@ export function ragConfig() {
 // Trước đây so chuỗi thô -> sách "tin_hoc" không khớp đề "Tin học" -> RAG trả 0
 // trích dẫn mà không nói lý do, trông như hệ thống hỏng.
 function buildFilter({ subject, grade, bookSeries, userId }) {
-  const clauses = [];
+  const metaClauses = [];
   const params = [];
   const push = (col, val) => {
     if (val == null || val === "") return;
-    clauses.push(`COALESCE(${col}, '') = ?`);
+    metaClauses.push(`COALESCE(${col}, '') = ?`);
     params.push(normKey(val));
   };
   push("t.subject_key", subject);
   push("t.grade_key", grade);
   push("t.book_series_key", bookSeries);
+
+  const clauses = [];
+  if (metaClauses.length) {
+    // Bao gồm cả tài liệu quy định chung (subject = 'Chung', VD: CV 7991, CV 3456)
+    clauses.push(`((${metaClauses.join(" AND ")}) OR t.subject_key = 'chung')`);
+  }
   if (userId) {
     clauses.push("(t.user_id IS NULL OR t.user_id = ?)");
     params.push(String(userId));
@@ -107,6 +113,7 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
       if (ev) score = cosine(qv, ev);
     }
     if (score === null || score < cfg.minScore) continue;
+    if (r.subject_key === "chung" && subject && normKey(subject) !== "chung" && score < cfg.minTopScore) continue;
     hits.push({ id: r.id, score, title: r.title, chapter: r.chapter, page: r.page, page_source: r.page_source || "estimated", textbook_id: r.textbook_id, text_source: r.text_source || null });
   }
   if (!hits.length) {
@@ -168,7 +175,7 @@ function scanVectors({ subject, grade, bookSeries, userId = null, maxScan }) {
   // Query chính: cột BLOB `vec`, KHÔNG kéo embedding TEXT.
   const rows = db.prepare(
     `SELECT c.id, c.chapter, c.page, c.page_source, c.vec, NULL AS embedding, c.textbook_id,
-            t.title, t.subject, t.grade, t.book_series, t.text_source
+            t.title, t.subject, t.subject_key, t.grade, t.book_series, t.text_source
      ${base}
      AND c.vec IS NOT NULL
      LIMIT ?`
@@ -179,7 +186,7 @@ function scanVectors({ subject, grade, bookSeries, userId = null, maxScan }) {
   if (missing > 0) {
     const legacy = db.prepare(
       `SELECT c.id, c.chapter, c.page, c.page_source, NULL AS vec, c.embedding, c.textbook_id,
-              t.title, t.subject, t.grade, t.book_series, t.text_source
+              t.title, t.subject, t.subject_key, t.grade, t.book_series, t.text_source
        ${base}
        AND c.vec IS NULL LIMIT ?`
     ).all(...params, maxScan);
@@ -257,6 +264,7 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
     for (const d of docs) {
       const score = cosine(qv, d.vec);
       if (score < cfg.minScore) continue;
+      if (d.row.subject_key === "chung" && subject && normKey(subject) !== "chung" && score < cfg.minTopScore) continue;
       hits.push({
         id: d.row.id, score,
         title: d.row.title, chapter: d.row.chapter, page: d.row.page,

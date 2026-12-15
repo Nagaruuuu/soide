@@ -427,8 +427,106 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
           </div>
         </div>
 
+        {/* Ma trận & Cấu trúc toàn đề (CV 7991/BGDĐT-GDTrH) */}
+        {activeData?.matrix_summary && (() => {
+          const m = activeData.matrix_summary;
+          const cog = m.cognitive || {};
+          const kinds = m.question_kinds || {};
+          const kindLabels = [
+            ["mcq", "Nhiều lựa chọn"],
+            ["true_false", "Đúng - Sai"],
+            ["short_answer", "Trả lời ngắn"],
+            ["essay", "Tự luận"],
+          ].filter(([k]) => (kinds[k] || 0) > 0);
+          return (
+            <div
+              style={{
+                marginTop: 4,
+                marginBottom: 18,
+                padding: "14px 16px",
+                borderRadius: 10,
+                border: "1px solid #e5e7eb",
+                background: "#f8fafc",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
+                <div style={{ fontSize: 14, fontWeight: 700, color: "#0f172a" }}>
+                  Ma trận &amp; Phân bố đề thi ({m.standard || "CV 7991/BGDĐT-GDTrH"})
+                </div>
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: m.status === "balanced" ? "#dcfce7" : "#ffedd5",
+                    color: m.status === "balanced" ? "#166534" : "#9a3412",
+                  }}
+                >
+                  {m.status === "balanced" ? "Cân đối" : `${m.warnings?.length || 0} lưu ý cấu trúc`}
+                </span>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 10 }}>
+                {[
+                  ["biết", "Nhận biết", "40%", "#2563eb"],
+                  ["hiểu", "Thông hiểu", "30%", "#7c3aed"],
+                  ["vận dụng", "Vận dụng", "30%", "#059669"],
+                ].map(([key, label, target, color]) => {
+                  const item = cog[key] || { count: 0, pct: 0 };
+                  return (
+                    <div key={key} style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "8px 10px" }}>
+                      <div style={{ fontSize: 12, color: "#64748b", display: "flex", justifyContent: "space-between" }}>
+                        <span>{label}</span>
+                        <span>Chuẩn ~{target}</span>
+                      </div>
+                      <div style={{ fontSize: 16, fontWeight: 700, color, marginTop: 2 }}>
+                        {item.pct}% <span style={{ fontSize: 12, fontWeight: 500, color: "#475569" }}>({item.count} câu)</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {kindLabels.length > 0 && (
+                <div style={{ fontSize: 12.5, color: "#475569", marginBottom: m.chapters?.length || m.warnings?.length ? 8 : 0 }}>
+                  <strong>Dạng thức:</strong>{" "}
+                  {kindLabels.map(([k, lbl]) => `${lbl}: ${kinds[k]} câu`).join(" · ")}
+                </div>
+              )}
+
+              {m.chapters?.length > 0 && (
+                <div style={{ fontSize: 12.5, color: "#475569", marginBottom: m.warnings?.length ? 8 : 0 }}>
+                  <strong>Độ phủ chương:</strong>{" "}
+                  {m.chapters.map((c) => `Chương ${c.chapter_no} (${c.count} câu - ${c.pct}%)`).join(" · ")}
+                </div>
+              )}
+
+              {m.warnings?.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                  {m.warnings.map((w, idx) => (
+                    <div
+                      key={w.code || idx}
+                      style={{
+                        fontSize: 12.5,
+                        padding: "6px 10px",
+                        borderRadius: 6,
+                        background: w.severity === "review" ? "#fff7ed" : "#fefce8",
+                        border: `1px solid ${w.severity === "review" ? "#fed7aa" : "#fef08a"}`,
+                        color: "#7c2d12",
+                      }}
+                    >
+                      <strong>{w.title}:</strong> {w.detail}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* 3 KPI Metrics Row */}
-        <div className="report-kpi-grid">
+        <div className="report-kpi-grid" style={{ marginBottom: 18 }}>
           {/* Column 1: Chưa phát hiện lỗi */}
           <div>
             <div
@@ -463,7 +561,7 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
               {reviewCount}
             </div>
             <div className="kpi-label" style={{ fontSize: "13.5px", color: "#4b5563", marginTop: 6, fontWeight: 500 }}>
-              Cần xem lại
+              Nên kiểm tra lại
             </div>
           </div>
 
@@ -482,7 +580,7 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
               {blockerCount}
             </div>
             <div className="kpi-label" style={{ fontSize: "13.5px", color: "#4b5563", marginTop: 6, fontWeight: 500 }}>
-              Có dấu hiệu sai
+              Cần sửa ngay
             </div>
           </div>
         </div>

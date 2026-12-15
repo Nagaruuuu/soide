@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../db/db.js";
-import { parseExamText } from "../modules/parser/parser.js";
+import { detectQuestionKind, parseExamText } from "../modules/parser/parser.js";
 import { parseExamWithAI } from "../modules/parser/aiParser.js";
+import { parseAnswerTable } from "../modules/validator/rules/format.js";
 import { runRules, CATEGORY_TITLES } from "../modules/rules/rules.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
 import { solveNumeric } from "../modules/solver/solver.js";
@@ -14,7 +15,6 @@ import { checkQuota, consumeQuota, refundQuota, ensureUser, totalCost, recordCos
 import { retrieveMany, ragConfig, hasAnyTextbook } from "../modules/knowledge/retrieve.js";
 import { syllabusFor } from "../modules/knowledge/syllabus.js";
 import { classifyCognitiveLevel, matchQuestionChapter, analyzeExamMatrix } from "../modules/matrix/cv7991.js";
-import { detectQuestionKind } from "../modules/parser/parser.js";
 import { questionTextOf } from "../modules/knowledge/attach.js";
 import { mapLimit } from "../modules/util/mapLimit.js";
 import { CURRENT_USER, authRequired, freeQuota, quotaUnlimited } from "../config.js";
@@ -88,7 +88,17 @@ export function createCheck(req, res, next) {
     if (examLen > 20_000 || qsLen > 20_000) throw err("INPUT_TOO_LONG", "Nội dung quá dài (tối đa ~20.000 ký tự). Hãy chia nhỏ.", 413);
 
     let parsed = questions;
-    if (exam_text && (!questions || questions.length === 0)) parsed = parseExamText(exam_text);
+    if (exam_text && (!questions || questions.length === 0)) {
+      parsed = parseExamText(exam_text);
+      const ansKey = parseAnswerTable(exam_text);
+      if (ansKey && Object.keys(ansKey).length > 0 && Array.isArray(parsed)) {
+        parsed.forEach((q, idx) => {
+          if (String(q.expected_answer ?? "").trim()) return;
+          const k = q.ord != null ? String(q.ord) : String(idx + 1);
+          if (ansKey[k]) q.expected_answer = ansKey[k];
+        });
+      }
+    }
     if (!parsed || parsed.length === 0) throw err("INPUT_EMPTY", "Chưa tách được câu hỏi nào. Hãy kiểm tra định dạng A/B/C/D.", 400);
     if (parsed.length > MAX_QUESTIONS) throw err("INPUT_TOO_LONG", `Tối đa ${MAX_QUESTIONS} câu/lần.`, 413);
     // T18 paywall: chặn TRƯỚC khi tạo để free không dùng vô hạn.

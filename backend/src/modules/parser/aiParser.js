@@ -15,7 +15,7 @@ const SYSTEM_PARSE = [
   "- Nối lại các từ/câu bị PDF ngắt dòng sai (vd: 'Phầ\\nn' -> 'Phần', 'N\\nguyễn' -> 'Nguyễn', '“\\nĐẠI HỌC”' -> '“ĐẠI HỌC”', 'Dãn dòng\\ndưới' -> 'Dãn dòng dưới').",
   "- GIỮ NGUYÊN xuống dòng giữa các ý khác nhau và giữ thụt lề cấu trúc (vd: dòng ý chính bắt đầu bằng '- ...', ý con thụt 2 khoảng trắng '  o ...').",
   "- Nếu câu là trắc nghiệm có A/B/C/D: tách vào opt_a, opt_b, opt_c, opt_d và expected_answer (nếu có). Nếu là tự luận/thực hành: để opt_a..d rỗng.",
-  '- Trả về DUY NHẤT JSON hợp lệ: {"questions":[{"content":"...","opt_a":"","opt_b":"","opt_c":"","opt_d":"","expected_answer":"","explanation":""}]}',
+  '- Trả về DUY NHẤT JSON hợp lệ: {"questions":[{"content":"...","opt_a":"","opt_b":"","opt_c":"","opt_d":"","expected_answer":"","explanation":"","question_kind":"mcq|true_false|short_answer|essay"}]}',
 ].join("\n");
 
 export async function parseExamWithAI(examText, { subject = "", questionFormat = "auto", cfg = llmConfig(), onUsage = null } = {}) {
@@ -52,6 +52,7 @@ export async function parseExamWithAI(examText, { subject = "", questionFormat =
         opt_d: String(q?.opt_d ?? "").trim(),
         expected_answer: String(q?.expected_answer ?? "").trim().toUpperCase(),
         explanation: String(q?.explanation ?? "").trim(),
+        ...(q?.question_kind ? { question_kind: String(q.question_kind).trim() } : {}),
       }))
       .filter((q) => q.content.length > 0);
 

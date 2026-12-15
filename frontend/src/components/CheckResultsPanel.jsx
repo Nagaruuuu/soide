@@ -1,5 +1,6 @@
 import React from "react";
 import { IconBarChart } from "./Icons.jsx";
+import { QuestionCitations } from "./CitationBox.jsx";
 
 // Khung xem kết quả ngay sau khi thẩm định. Tách khỏi B_Input để trang nhập đề
 // không còn gánh 500 dòng JSX và chỉ cần truyền state/handler xuống.
@@ -299,7 +300,7 @@ export default function CheckResultsPanel({
           ) : (
             filteredQuestions.map((q) => {
               const visibleFindings = (q.findings || []).filter(
-                (f) => f.category !== "khong_kem_dap_an" && f.severity !== "info"
+                (f) => f.category !== "khong_kem_dap_an"
               );
               const secMatch = String(q.content || "").match(/^\[(Phần\s+[IVX0-9]+\s*-\s*Câu\s*\d+)\]\s*([\s\S]*)$/);
               const qLabel = secMatch ? secMatch[1] : `Câu ${q.ord}`;
@@ -474,7 +475,7 @@ export default function CheckResultsPanel({
                     const isOk = f.severity === "ok" || f.category === "ok" || f.category === "on" || f.evidence === "on" || !f.evidence;
                     const isBlocker = f.severity === "blocker" || f.severity === "error";
                     const isReview = f.severity === "review" || f.severity === "warning";
-                    const isHint = f.severity === "hint";
+                    const isHint = f.severity === "hint" || f.severity === "info";
                     return (
                       <div key={f.id} className={`finding-box sev-${f.severity}`}>
                         <div
@@ -539,7 +540,7 @@ export default function CheckResultsPanel({
                           </div>
 
                           {/* 3 nút duyệt câu: Đưa lên góc phải cùng hàng với nhãn Trạng thái */}
-                          {f.severity !== "ok" && (
+                          {f.severity !== "ok" && f.severity !== "info" && (
                             <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
                               <button
                                 className="btn btn-secondary btn-sm"
@@ -622,6 +623,12 @@ export default function CheckResultsPanel({
                     );
                   })
                 )}
+
+                <QuestionCitations
+                  citations={q.citations}
+                  status={q.citation_status}
+                  reason={q.citation_reason}
+                />
               </div>
             );
           })

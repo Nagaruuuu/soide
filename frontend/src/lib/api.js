@@ -1,8 +1,9 @@
 export async function api(path, opts = {}) {
+  const { headers: customHeaders, ...restOpts } = opts;
   const r = await fetch(path, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
+    headers: { "Content-Type": "application/json", ...(customHeaders || {}) },
+    ...restOpts,
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -30,7 +31,7 @@ export const createCheck = (payload) => api("/api/checks", { method: "POST", bod
 export const runCheck = (id, body = {}) => api(`/api/checks/${id}/run`, { method: "POST", body: JSON.stringify(body) });
 // Chạy nền: trả { job_id, check_id, reused } ngay; poll getCheckJob tới khi done/error.
 export const runCheckAsync = (id, body = {}) => api(`/api/checks/${id}/run-async`, { method: "POST", body: JSON.stringify(body) });
-export const getCheckJob = (jobId) => api(`/api/check-jobs/${jobId}`);
+export const getCheckJob = (jobId, opts = {}) => api(`/api/check-jobs/${jobId}`, opts);
 export const getResults = (id) => api(`/api/checks/${id}/results`);
 export const reviewFinding = (qid, finding_id, action) => api(`/api/results/${qid}`, { method: "PATCH", body: JSON.stringify({ finding_id, action }) });
 export const getReport = (id) => api(`/api/checks/${id}/report`);
@@ -39,7 +40,7 @@ export const deleteCheck = (id) => api(`/api/checks/${id}`, { method: "DELETE" }
 // Kho tài liệu đối chiếu riêng của giáo viên (BYOD) & mục lục CT GDPT 2018
 export const listSyllabi = () => api("/api/syllabus");
 export const listTextbooks = () => api("/api/textbooks");
-export const getTextbookJob = (jobId) => api(`/api/textbooks/jobs/${jobId}`);
+export const getTextbookJob = (jobId, opts = {}) => api(`/api/textbooks/jobs/${jobId}`, opts);
 export const deleteTextbook = (id) => api(`/api/textbooks/${id}`, { method: "DELETE" });
 
 export async function uploadTextbook({ file, subject, grade, bookSeries, title }) {
@@ -56,6 +57,9 @@ export async function uploadTextbook({ file, subject, grade, bookSeries, title }
     e.status = r.status;
     e.code = data.error_code;
     e.retryable = data.retryable;
+    if (r.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("soide:auth-required", { detail: data }));
+    }
     throw e;
   }
   return data;
@@ -73,6 +77,9 @@ export async function extractFile(file) {
     e.status = r.status;
     e.code = data.error_code;
     e.retryable = data.retryable;
+    if (r.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("soide:auth-required", { detail: data }));
+    }
     throw e;
   }
   return data; // { text, fileType, pageCount?, warnings[], metadata{} }

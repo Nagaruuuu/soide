@@ -1,4 +1,19 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+
+function sleepWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 import { api, extractFile, runCheckAsync, getCheckJob, listTextbooks, uploadTextbook, getTextbookJob, deleteTextbook } from "../lib/api.js";
 import CheckResultsPanel from "../components/CheckResultsPanel.jsx";
 import {
@@ -72,7 +87,7 @@ D. Nhân hóa
 Đáp án: B`,
 };
 
-export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, user, authRequired = false, onRequireUpgrade }) {
+export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, onClearCheck, user, authRequired = false, onRequireUpgrade }) {
   const [mode, setMode] = useState("file"); // "file" | "text"
   const [subject, setSubject] = useState("Tin học");
   const [grade, setGrade] = useState("Lớp 12");
@@ -110,12 +125,24 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
   // Results state if showing results on this page
   const [resultsData, setResultsData] = useState(null);
   const [severityFilter, setSeverityFilter] = useState("all");
+  const abortCtrlRef = useRef(null);
 
   const subjectsList = ["Tin học", "Toán", "Ngữ văn", "Tiếng Anh", "Vật lý", "Hóa học", "Lịch sử", "Địa lý", "Sinh học", "GDCD", "Khác"];
 
   useEffect(() => {
+    abortCtrlRef.current = new AbortController();
+    return () => {
+      abortCtrlRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (currentCheckId) {
-      loadResults(currentCheckId);
+      if (resultsData?.check?.id !== currentCheckId) {
+        loadResults(currentCheckId);
+      }
+    } else {
+      setResultsData(null);
     }
   }, [currentCheckId]);
 
@@ -139,18 +166,31 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
     if (!file || byodUploading) return;
     setByodUploading(true);
     setByodMsg("Đang tải tài liệu đối chiếu lên...");
+    const signal = abortCtrlRef.current?.signal;
     try {
       const res = await uploadTextbook({
         file,
         subject,
         grade: grade.replace("Lớp ", ""),
-        bookSeries: bookSeries === "Khác / Đề chung" ? "" : bookSeries,
+        bookSeries: bookSeries === "Khác / Đề chung" ? "chung" : bookSeries,
         title: file.name.replace(/\.[^/.]+$/, ""),
       });
       const deadline = Date.now() + 5 * 60 * 1000;
+      let pollMs = 1000;
       for (;;) {
-        await new Promise((r) => setTimeout(r, 1000));
-        const job = await getTextbookJob(res.job_id);
+        await sleepWithAbort(pollMs, signal);
+        let job;
+        try {
+          job = await getTextbookJob(res.job_id, { signal });
+          pollMs = 1000;
+        } catch (pollErr) {
+          if (pollErr?.status === 429 || pollErr?.retryable) {
+            pollMs = Math.min(5000, Math.round(pollMs * 1.5));
+            if (Date.now() > deadline) throw new Error("Quá thời gian xử lý tài liệu.");
+            continue;
+          }
+          throw pollErr;
+        }
         if (job.status === "done") {
           setByodMsg(`Đã nạp xong "${file.name}" (${job.result?.ingested?.chunks || 0} đoạn).`);
           await loadByodDocs();
@@ -163,12 +203,13 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
         if (Date.now() > deadline) throw new Error("Quá thời gian xử lý tài liệu.");
       }
     } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) return;
       if (err.status === 402 || err.code === "BYOD_LIMIT_REACHED") {
         onRequireUpgrade?.(err.message);
       }
       setByodMsg(err.message || "Lỗi tải tài liệu.");
     } finally {
-      setByodUploading(false);
+      if (!signal?.aborted) setByodUploading(false);
     }
   }
 
@@ -191,9 +232,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
     }
   }
 
-  async function handleFileSelect(e) {
-    const file = e.target.files?.[0];
-    e.target.value = ""; // cho phép chọn lại cùng file
+  async function processFile(file) {
     if (!file || extracting) return;
     setUploadedFileName(file.name);
     setUploadedFileInfo("");
@@ -216,6 +255,12 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
     }
   }
 
+  async function handleFileSelect(e) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // cho phép chọn lại cùng file
+    await processFile(file);
+  }
+
   async function handleCheck() {
     if (extracting) {
       setErrorMsg("File đang được trích xuất, vui lòng đợi xong rồi bấm thẩm định.");
@@ -233,21 +278,23 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
     setLoading(true);
     setCurrentStep(1); // Bước 1: Đọc đề
     setProgressPct(10);
+    const signal = abortCtrlRef.current?.signal;
 
     try {
       const title = uploadedFileName
         ? `Đề ${subject} - ${uploadedFileName.replace(/\.[^/.]+$/, "")}`
         : `Đề ${subject} - ${grade} (${bookSeries})`;
-      const textToAnalyze = mode === "file" ? (fileText || examText).trim() : examText.trim();
+      const textToAnalyze = mode === "file" ? fileText.trim() : examText.trim();
 
       // Bước 1: Đọc đề & gửi dữ liệu lên server
       const c = await api("/api/checks", {
         method: "POST",
+        signal,
         body: JSON.stringify({
           title,
           subject,
           grade: grade.replace("Lớp ", ""),
-          book_series: bookSeries === "Khác / Đề chung" ? "" : bookSeries,
+          book_series: bookSeries === "Khác / Đề chung" ? "chung" : bookSeries,
           exam_text: textToAnalyze,
           check_level: checkLevel,
           has_answer: answerMode === "auto" ? "auto" : answerMode === "yes",
@@ -261,9 +308,25 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
       setCurrentStep(2);
       const { job_id } = await runCheckAsync(c.check_id);
       const deadline = Date.now() + 15 * 60 * 1000;
+      let pollMs = 1000;
       for (;;) {
-        await new Promise((r) => setTimeout(r, 1000));
-        const job = await getCheckJob(job_id);
+        await sleepWithAbort(pollMs, signal);
+        let job;
+        try {
+          job = await getCheckJob(job_id, { signal });
+          pollMs = 1000;
+        } catch (pollErr) {
+          if (pollErr?.status === 429 || pollErr?.retryable) {
+            pollMs = Math.min(5000, Math.round(pollMs * 1.5));
+            if (Date.now() > deadline) {
+              const e = new Error("Thẩm định quá lâu (quá 15 phút). Vui lòng thử lại.");
+              e.code = "TIMEOUT";
+              throw e;
+            }
+            continue;
+          }
+          throw pollErr;
+        }
         if (job.status === "done") break;
         if (job.status === "error") {
           const e = new Error(job.message_vi || "Thẩm định thất bại.");
@@ -282,7 +345,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
 
       // Bước 3: Đối soát đáp án & logic
       setCurrentStep(3);
-      const d = await api(`/api/checks/${c.check_id}/results`);
+      const d = await api(`/api/checks/${c.check_id}/results`, { signal });
       setResultsData(d);
 
       // Bước 4: Xuất báo cáo & biên bản
@@ -292,6 +355,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
       setLoading(false);
       onDone(c.check_id);
     } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) return;
       setLoading(false);
       setCurrentStep(0);
       setProgressPct(0);
@@ -324,7 +388,15 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
         severityFilter={severityFilter}
         onSeverityFilter={setSeverityFilter}
         onReview={handleReview}
-        onReset={() => { setResultsData(null); setUploadedFileName(""); }}
+        onReset={() => {
+          setResultsData(null);
+          setUploadedFileName("");
+          setUploadedFileInfo("");
+          setFileText("");
+          setSeverityFilter("all");
+          setErrorMsg("");
+          onClearCheck?.();
+        }}
         onGoToReport={onGoToReport}
       />
     );
@@ -350,13 +422,13 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
       <div className="upload-mode-tabs">
         <button
           className={`upload-mode-tab ${mode === "file" ? "active" : ""}`}
-          onClick={() => setMode("file")}
+          onClick={() => { setMode("file"); setErrorMsg(""); }}
         >
           Tải tệp đề
         </button>
         <button
           className={`upload-mode-tab ${mode === "text" ? "active" : ""}`}
-          onClick={() => setMode("text")}
+          onClick={() => { setMode("text"); setErrorMsg(""); }}
         >
           Dán nội dung
         </button>
@@ -364,7 +436,16 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
 
       {/* Tab 1: Dropzone Box */}
       {mode === "file" ? (
-        <label className="dropzone-box" style={{ display: "block" }}>
+        <label
+          className="dropzone-box"
+          style={{ display: "block" }}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const f = e.dataTransfer?.files?.[0];
+            if (f) processFile(f);
+          }}
+        >
           <input
             type="file"
             accept=".docx,.pdf,.txt"

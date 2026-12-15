@@ -174,12 +174,31 @@ export default function HistoryPage({ onNewCheck, onSelectCheck, onGoToReport, o
                         fontWeight: 700,
                         padding: "3px 8px",
                         borderRadius: 4,
-                        background: c.status === "done" ? "#f0fdf4" : "#fefce8",
-                        color: c.status === "done" ? "#15803d" : "#a16207",
-                        border: c.status === "done" ? "1px solid #bbf7d0" : "1px solid #fef08a",
+                        background:
+                          c.status === "done"
+                            ? "#f0fdf4"
+                            : c.status === "failed"
+                            ? "#fef2f2"
+                            : "#fefce8",
+                        color:
+                          c.status === "done"
+                            ? "#15803d"
+                            : c.status === "failed"
+                            ? "#dc2626"
+                            : "#a16207",
+                        border:
+                          c.status === "done"
+                            ? "1px solid #bbf7d0"
+                            : c.status === "failed"
+                            ? "1px solid #fecaca"
+                            : "1px solid #fef08a",
                       }}
                     >
-                      {c.status === "done" ? "✓ Đã thẩm định" : "Đang xử lý"}
+                      {c.status === "done"
+                        ? "✓ Đã thẩm định"
+                        : c.status === "failed"
+                        ? "✕ Thất bại"
+                        : "Đang xử lý"}
                     </span>
 
                     <button

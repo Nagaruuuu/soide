@@ -32,9 +32,8 @@ const exportMenuItemStyle = {
 // Severity ranking: blocker/error > review/warning > hint > info
 import { getSeverityRank, isAffirmativeFinding } from "../lib/reportFindings.js";
 
-export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) {
+export default function ReportPage({ checkId, onToast, onBack }) {
   const [data, setData] = useState(null);
-  const [allChecks, setAllChecks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [currentId, setCurrentId] = useState(checkId);
@@ -106,16 +105,16 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
     setLoading(true);
     setLoadError("");
     try {
-      const listRes = await api("/api/checks").catch(() => ({ checks: [] }));
-      const checks = listRes.checks || [];
-      setAllChecks(checks);
-
       if (currentId === "sample-demo") {
         setData(MOCK_SAMPLE_REPORT);
         return;
       }
 
-      const activeId = currentId || checks[0]?.id;
+      let activeId = currentId;
+      if (!activeId) {
+        const listRes = await api("/api/checks").catch(() => ({ checks: [] }));
+        activeId = (listRes.checks || [])[0]?.id;
+      }
       if (activeId) {
         const res = await api(`/api/checks/${activeId}/report`);
         setData(res);
@@ -553,6 +552,18 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
           </div>
         </div>
 
+        {/* Citations from SGK / BYOD */}
+        {Array.isArray(data?.citations) && data.citations.length > 0 && (
+          <div style={{ marginBottom: 18 }}>
+            <div className="citations-title" style={{ marginBottom: 8 }}>
+              Trích dẫn SGK đối chiếu ({data.citations.length})
+            </div>
+            {data.citations.map((cit, idx) => (
+              <CitationBox key={cit.id || `${cit.textbook_id}-${cit.ord ?? idx}`} c={cit} />
+            ))}
+          </div>
+        )}
+
         {/* Findings List (Gom theo từng câu) */}
         <FindingsList groupedFindings={groupedFindings} onVerify={setVerifyingFinding} onEdit={setEditingFinding} />
 
@@ -771,7 +782,8 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
                 <button
                   className="btn btn-primary btn-sm"
                   onClick={() => {
-                    navigator.clipboard?.writeText?.(editingFinding.fix_suggestion || "");
+                    const fallbackFix = editingFinding.fix_suggestion || "Đổi đáp án đúng hoặc bổ sung ngữ cảnh chuẩn cho câu hỏi.";
+                    navigator.clipboard?.writeText?.(fallbackFix);
                     onToast?.("Đã sao chép gợi ý sửa!");
                     setEditingFinding(null);
                   }}

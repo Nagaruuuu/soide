@@ -769,19 +769,22 @@ button, input, select, textarea {
   }
 }
 
-.finding-box.sev-blocker {
+.finding-box.sev-blocker,
+.finding-box.sev-error {
   background: #fef2f2;
   border-color: #fecaca;
   border-left: 4px solid #ef4444;
 }
 
-.finding-box.sev-review {
+.finding-box.sev-review,
+.finding-box.sev-warning {
   background: #fffbeb;
   border-color: #fde68a;
   border-left: 4px solid #f59e0b;
 }
 
-.finding-box.sev-hint {
+.finding-box.sev-hint,
+.finding-box.sev-info {
   background: #eff6ff;
   border-color: #bfdbfe;
   border-left: 4px solid #3b82f6;

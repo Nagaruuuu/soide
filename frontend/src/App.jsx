@@ -25,7 +25,7 @@ export default function App() {
 
   useEffect(() => {
     loadQuota();
-  }, [selectedCheckId]);
+  }, []);
 
   useEffect(() => {
     const onAuthRequired = () => {
@@ -224,6 +224,7 @@ export default function App() {
                 onDone={handleCheckDone}
                 onGoToReport={handleGoToReport}
                 currentCheckId={selectedCheckId}
+                onClearCheck={() => setSelectedCheckId(null)}
                 user={user}
                 authRequired={authRequired}
                 onRequireUpgrade={openUpgrade}
@@ -235,7 +236,6 @@ export default function App() {
               <ReportPage
                 checkId={selectedCheckId}
                 onToast={handleToast}
-                onSelectCheck={(id) => setSelectedCheckId(id)}
                 onBack={() => setTab("check")}
               />
             )}

@@ -16,7 +16,7 @@ export default function FindingsList({ groupedFindings, onVerify, onEdit }) {
               const pillColor = isBlocker ? "#dc2626" : isReview ? "#ea580c" : isHint ? "#2563eb" : "#16a34a";
               const groupHeaderTitle = !hasRealIssues
                 ? "Đạt chuẩn — Chưa phát hiện vấn đề"
-                : (g.mainTitle || (isBlocker ? "Lỗi cần xử lý" : isReview ? "Nghi vấn cần kiểm tra" : "Gợi ý kiểm chứng"));
+                : (g.mainTitle || (isBlocker ? "Cần sửa ngay" : isReview ? "Nên kiểm tra lại" : "Lưu ý nhỏ"));
   
               return (
                 <React.Fragment key={g.key || groupIdx}>
@@ -54,7 +54,7 @@ export default function FindingsList({ groupedFindings, onVerify, onEdit }) {
                           fontWeight: 700,
                         }}
                       >
-                        {isBlocker ? "Lỗi nghiêm trọng" : isReview ? "Cần xem lại" : isHint ? "Gợi ý" : "Đạt chuẩn"}
+                        {isBlocker ? "Cần sửa ngay" : isReview ? "Nên kiểm tra lại" : isHint ? "Lưu ý nhỏ" : "Đạt chuẩn"}
                       </span>
   
                       {g.cognitiveLevel && (
@@ -153,14 +153,14 @@ export default function FindingsList({ groupedFindings, onVerify, onEdit }) {
                           const itemIsReview = item.severity === "review" || item.severity === "warning";
                           const itemPillBg = itemIsBlocker ? "#fee2e2" : itemIsReview ? "#ffedd5" : "#eff6ff";
                           const itemPillColor = itemIsBlocker ? "#dc2626" : itemIsReview ? "#ea580c" : "#2563eb";
-                          const itemPillLabel = itemIsBlocker ? "Lỗi" : itemIsReview ? "Xem lại" : "Gợi ý";
+                          const itemPillLabel = itemIsBlocker ? "Cần sửa ngay" : itemIsReview ? "Nên kiểm tra lại" : "Lưu ý nhỏ";
                           const itemTitle =
                             item.title ||
                             (itemIsBlocker
-                              ? "Lỗi cần xử lý"
+                              ? "Cần sửa ngay"
                               : itemIsReview
-                              ? "Nghi vấn cần kiểm tra"
-                              : "Gợi ý kiểm chứng");
+                              ? "Nên kiểm tra lại"
+                              : "Lưu ý nhỏ");
   
                         return (
                           <div

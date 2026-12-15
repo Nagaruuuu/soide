@@ -109,7 +109,6 @@ export const CATEGORY_TITLES = {
   mo_ho: "Từ ngữ có thể gây mơ hồ",
   thieu_du_kien: "Thiếu hình ảnh hoặc dữ kiện kèm theo",
   cau_dai: "Câu hỏi dài bất thường",
-  leech_do_dai: "Chênh lệch độ dài giữa các phương án",
   thieu_don_vi: "Thiếu đơn vị đo lường trong bài toán",
   trung_lap: "Nghi ngờ trùng lặp nội dung đề",
   en_article: "Lặp mạo từ tiếng Anh",
@@ -126,6 +125,7 @@ export const CATEGORY_TITLES = {
   ai_typo: "Nghi ngờ lỗi chính tả / thuật ngữ (AI góp ý)",
   ai_factual: "Nghi vấn kiến thức thực tế (AI góp ý)",
   ngoai_pham_vi_sgk: "Nội dung nằm ngoài chương trình môn học",
+  mat_cong_thuc_hoac_anh: "Công thức hoặc hình ảnh bị khuyết khi đọc tệp",
   on: "Đạt chuẩn",
   ok: "Đạt chuẩn",
 };
@@ -200,7 +200,12 @@ export function runRules(q, check = {}, siblings = []) {
     return out;
   }
 
-  if (isChoice && (!q.opt_a || !q.opt_b || !q.opt_c || !q.opt_d))
+  const qKind = q.question_kind || "";
+  const isNonMcqKind = qKind === "essay" || qKind === "short_answer" || qKind === "true_false";
+  const hasMcqKey = /^[A-D]$/i.test(String(q.expected_answer || "").trim());
+  // Chỉ báo thiếu A/B/C/D khi câu thực sự là trắc nghiệm 4 lựa chọn (đã có 1..3 PA hoặc có đáp án A-D),
+  // tránh báo oan cho câu tự luận / trả lời ngắn / Đúng-Sai hoặc đề không kèm A-D.
+  if (isChoice && !isNonMcqKind && (optCount > 0 || hasMcqKey) && (!q.opt_a || !q.opt_b || !q.opt_c || !q.opt_d))
     push("blocker", "thieu_thanh_phan", "Thiếu một hoặc nhiều phương án A/B/C/D.", "Bổ sung đủ 4 phương án trước khi kiểm tiếp.");
   // Đề không kèm đáp án (check.has_answer === 0) hoặc câu tự luận trong đề hỗn hợp: không báo thiếu đáp án A/B/C/D
   const wantAnswer = check.has_answer == null || Number(check.has_answer) !== 0;
@@ -257,6 +262,20 @@ export function runRules(q, check = {}, siblings = []) {
 
   // 5. Kiểm tra phương án dummy / quá ngắn
   const rawOpts = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => String(s || "").trim());
+  // Phát hiện mất công thức/ảnh từ DOCX (phương án chỉ còn dấu '.', hoặc câu dẫn khuyết chỗ công thức)
+  const punctOnlyOpts = rawOpts.filter((s) => s.length > 0 && /^[.\s,;:\-_=()\[\]{}]+$/.test(s)).length;
+  const hasMissingFormulaStem = /(?:tập hợp|cho|bằng|chia hết cho|giá trị|biểu thức|hàm số|phương trình|bất phương trình|và)\s+[.]\s*(?:$|Khẳng định|Chọn|Tìm|Tính)/i.test(content)
+    || /\s+\.\s*$/.test(rawOpts[0] || "") && rawOpts.some((s) => s === ".");
+  if (punctOnlyOpts >= 2 || hasMissingFormulaStem) {
+    push(
+      "review",
+      "mat_cong_thuc_hoac_anh",
+      "Nội dung câu hỏi hoặc phương án chỉ còn dấu chấm / bị khuyết chỗ công thức (thường do file Word dùng MathType hoặc ảnh công thức).",
+      "Kiểm tra lại bản gốc; nếu đề dùng MathType hoặc ảnh công thức, nên chuyển sang Word Equation (OMML) hoặc dán nội dung văn bản đầy đủ.",
+      "rule",
+      "cao"
+    );
+  }
   const dummyOptsCount = rawOpts.filter((s) => DUMMY_OPTS_PATTERN.test(s)).length;
   const EN_SHORT_FUNCTION_WORDS = /^(?:a|an|in|on|at|to|of|by|or|as|is|be|do|go|he|me|we|it|my|am|us|no|if|so|up|oh|Ø)$/i;
   if (dummyOptsCount >= 3) {
@@ -290,9 +309,11 @@ for (const re of VAGUE_STRICT) {
     if (m) { push("hint", "mo_ho_soft", `Câu dùng cụm "${m[0]}" — nên viết cụ thể hơn để tránh hiểu nhiều nghĩa.`, "Cân nhắc thay bằng cách diễn đạt dứt khoát.", "rule", "thấp"); break; }
   }
   const hasInlineDataTable = /\n/.test(content) && (content.match(/\d+(?:[.,]\d+)?/g) || []).length >= 6;
-  for (const re of MISSING_MEDIA) {
-    if (/bảng\s*số\s*liệu/i.test(re.source) && hasInlineDataTable) continue;
-    if (re.test(content)) { push("review", "thieu_du_kien", "Câu nhắc tới hình/đồ thị/bảng nhưng đề dán thiếu dữ kiện kèm theo.", "Bổ sung hình hoặc mô tả dữ kiện đầy đủ."); break; }
+  if (!/\[Hình ảnh/i.test(content)) {
+    for (const re of MISSING_MEDIA) {
+      if (/bảng\s*số\s*liệu/i.test(re.source) && hasInlineDataTable) continue;
+      if (re.test(content)) { push("review", "thieu_du_kien", "Câu nhắc tới hình/đồ thị/bảng nhưng đề dán thiếu dữ kiện kèm theo.", "Bổ sung hình hoặc mô tả dữ kiện đầy đủ."); break; }
+    }
   }
   // dài câu bất thường: trắc nghiệm cần ngắn gọn (> 400), tự luận cho phép ngữ liệu dài hơn (> 1500)
   const maxLen = isChoice ? 400 : 1500;

@@ -1,0 +1,17 @@
+{
+  "subject": "Tiếng Anh",
+  "grade": "12",
+  "book_series": "Global Success",
+  "chapters": [
+    { "chapter_no": 1, "chapter_title": "Unit 1: Life Stories We Admire (Our lives)", "lessons": [{ "lesson_no": 1, "lesson_title": "Life Stories We Admire" }] },
+    { "chapter_no": 2, "chapter_title": "Unit 2: A Multicultural World (Our society)", "lessons": [{ "lesson_no": 2, "lesson_title": "A Multicultural World" }] },
+    { "chapter_no": 3, "chapter_title": "Unit 3: Green Living (Our environment)", "lessons": [{ "lesson_no": 3, "lesson_title": "Green Living" }] },
+    { "chapter_no": 4, "chapter_title": "Unit 4: Urbanisation (Our society)", "lessons": [{ "lesson_no": 4, "lesson_title": "Urbanisation" }] },
+    { "chapter_no": 5, "chapter_title": "Unit 5: The World of Work (Our future)", "lessons": [{ "lesson_no": 5, "lesson_title": "The World of Work" }] },
+    { "chapter_no": 6, "chapter_title": "Unit 6: Artificial Intelligence (Our future)", "lessons": [{ "lesson_no": 6, "lesson_title": "Artificial Intelligence" }] },
+    { "chapter_no": 7, "chapter_title": "Unit 7: The World of Mass Media (Our society)", "lessons": [{ "lesson_no": 7, "lesson_title": "The World of Mass Media" }] },
+    { "chapter_no": 8, "chapter_title": "Unit 8: Wildlife Conservation (Our environment)", "lessons": [{ "lesson_no": 8, "lesson_title": "Wildlife Conservation" }] },
+    { "chapter_no": 9, "chapter_title": "Unit 9: Career Paths (Our future)", "lessons": [{ "lesson_no": 9, "lesson_title": "Career Paths" }] },
+    { "chapter_no": 10, "chapter_title": "Unit 10: Lifelong Learning (Our future)", "lessons": [{ "lesson_no": 10, "lesson_title": "Lifelong Learning" }] }
+  ]
+}

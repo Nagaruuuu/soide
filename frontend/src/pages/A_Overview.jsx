@@ -8,6 +8,22 @@ import {
   IconPlus,
 } from "../components/Icons.jsx";
 
+const SUBJECT_COLORS = {
+  "Toán": { bg: "#e0f2fe", fg: "#0284c7" },
+  "Tin học": { bg: "#f3e8ff", fg: "#7e22ce" },
+  "Ngữ văn": { bg: "#fef3c7", fg: "#b45309" },
+  "Tiếng Anh": { bg: "#dcfce7", fg: "#15803d" },
+  "Vật lý": { bg: "#e0e7ff", fg: "#4338ca" },
+  "Hóa học": { bg: "#fce7f3", fg: "#be185d" },
+  "Sinh học": { bg: "#d1fae5", fg: "#047857" },
+  "Lịch sử": { bg: "#ffedd5", fg: "#c2410c" },
+  "Địa lý": { bg: "#cffafe", fg: "#0e7490" },
+  "GDCD": { bg: "#f1f5f9", fg: "#334155" },
+};
+function subjectStyle(sub) {
+  return SUBJECT_COLORS[sub] || { bg: "#f1f5f9", fg: "#475569" };
+}
+
 export default function HistoryPage({ onNewCheck, onSelectCheck, onGoToReport, onToast }) {
   const [checks, setChecks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -122,8 +138,8 @@ export default function HistoryPage({ onNewCheck, onSelectCheck, onGoToReport, o
                         width: 42,
                         height: 42,
                         borderRadius: 8,
-                        background: c.subject === "Toán" ? "#e0f2fe" : c.subject === "Tin học" ? "#f3e8ff" : "#fee2e2",
-                        color: c.subject === "Toán" ? "#0284c7" : c.subject === "Tin học" ? "#7e22ce" : "#dc2626",
+                        background: subjectStyle(c.subject).bg,
+                        color: subjectStyle(c.subject).fg,
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",

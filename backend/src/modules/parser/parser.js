@@ -71,18 +71,74 @@ export function stripExamRubricFooter(text = "") {
   return normalized;
 }
 
+export function detectSectionMeta(line) {
+  const t = String(line || "").trim();
+  if (!t || t.length > 140) return null;
+  // Hỗ trợ: "PHẦN I...", "I. TRẮC NGHIỆM", "A. PHẦN TỰ LUẬN", "Phần trắc nghiệm:", "1. Trắc nghiệm..."
+  const m = t.match(/^(?:PHẦN\s+([IVX0-9]+)|([IVX]+)\.\s*(?:PHẦN\s+)?|(?:[AB]\.\s*)?PHẦN\s*)(.*)$/i);
+  if (!m) return null;
+  const roman = (m[1] || m[2] || "").toUpperCase();
+  const rest = (m[3] || "").trim();
+  // Tránh nhận nhầm câu hỏi bắt đầu bằng "I. ..." nếu không có từ khóa loại đề
+  if (!m[1] && !/phần|trắc\s*nghiệm|tự\s*luận|đúng\s*[-–/]?\s*sai|trả\s*lời\s*ngắn/i.test(t)) return null;
+
+  let kind = null;
+  if (/đúng\s*[-–/]?\s*sai/i.test(rest)) kind = "true_false";
+  else if (/trả\s*lời\s*ngắn/i.test(rest)) kind = "short_answer";
+  else if (/tự\s*luận/i.test(rest)) kind = "essay";
+  else if (/nhiều\s*(?:phương\s*án|lựa\s*chọn)|trắc\s*nghiệm/i.test(rest)) kind = "mcq";
+  else if (roman === "I") kind = "mcq";
+  else if (roman === "II") kind = "true_false";
+  else if (roman === "III") kind = "short_answer";
+  else if (roman === "IV") kind = "essay";
+
+  const label = roman ? `Phần ${roman}` : (kind === "essay" ? "Tự luận" : kind === "short_answer" ? "Trả lời ngắn" : kind === "true_false" ? "Đúng - Sai" : "Trắc nghiệm");
+  return { label, kind };
+}
+
 export function parseExamText(text = "") {
   const normalized = stripExamRubricFooter(text);
   const chunks = splitChunks(normalized);
   const out = [];
   const warnings = [];
   const seenOrd = new Map();
+  let curSection = null;
+  const seenSections = new Set();
+  let hasMultiSections = false;
 
   // Bỏ qua các ô rác bảng Ma trận / Bản đặc tả ở đầu file ("Câu 1\nX", "câu 40 Tổng số câu...", "15% (1,5 điểm)...")
   const hasMatrixHeader = /(?:(?:khung\s*)?ma\s*trận(?:\s*(?:nội\s*dung|đề\s*thi|kiểm\s*tra|\bkt\b))?|bản[g]?\s*đặc\s*tả|đơn\s*vị\s+kiến\s*thức[\s\S]{0,120}mức\s*độ|tỉ\s*lệ\s*%[\s\S]{0,140}(?:tỉ\s*lệ\s*chung|\(%?\))|\b\d{1,2}(?:[.,]\d+)?%[\s\n]+\(\s*\d+[.,]\d+\s*điểm\s*\))/i.test(normalized.slice(0, 8000));
 
   for (let i = 0; i < chunks.length; i++) {
-    const q = parseOne(chunks[i]);
+    let rawChunk = chunks[i];
+    // Kiểm tra nếu chunk chứa marker PHẦN I/II/III/IV ở đầu hoặc cuối (do split cắt ngang)
+    const lines = rawChunk.split("\n");
+    let nextSectionAfterThis = null;
+    const keptLines = [];
+    for (const ln of lines) {
+      const sec = detectSectionMeta(ln);
+      if (sec) {
+        seenSections.add(sec.label);
+        hasMultiSections = seenSections.size >= 2;
+        if (keptLines.length === 0) {
+          curSection = sec;
+        } else {
+          // Tiêu đề PHẦN mới nằm ở cuối câu trước -> lưu lại cho câu kế tiếp
+          nextSectionAfterThis = sec;
+        }
+        continue;
+      }
+      keptLines.push(ln);
+    }
+    rawChunk = keptLines.join("\n").trim();
+    if (!rawChunk) {
+      if (nextSectionAfterThis) curSection = nextSectionAfterThis;
+      continue;
+    }
+
+    const q = parseOne(rawChunk, { sectionKind: curSection?.kind || null });
+    const rawOrd = extractOrd(rawChunk);
+    if (nextSectionAfterThis) curSection = nextSectionAfterThis;
     if (!q || (!q.content && !q.opt_a && !q.opt_b && !q.opt_c && !q.opt_d)) continue;
     if (chunks.length > 1 && !q.opt_a && !q.opt_b && !q.expected_answer) {
       const bodyNoMeta = q.content.replace(/họ\s*(?:và\s*)?tên\s*:[\s\S]*$/i, "").trim();
@@ -95,7 +151,7 @@ export function parseExamText(text = "") {
           && tokens.every((t) => /^(?:[a-dA-DxX✓✔×BHTV]|[Nn][Bb]|[Tt][Hh]|[Vv][Dd][Cc]?|D\d+|\d+(?:[.,]\d+)?|câu|tổng|số|điểm|tỉ|lệ|%)$/i.test(t));
         const isMatrixSummary = /\b(?:tổng\s+số\s+câu|tổng\s+số\s+điểm|tỉ\s*lệ\s*(?:%|chung))\b/i.test(bodyNoMeta)
           || /^\s*(?:câu(?:\s*\/\s*\d+|\s+\d+)|tổng\s+số|bản[g]?\s*đặc\s*tả|xây\s*dựng\s+ma\s*trận)\b/i.test(bodyNoMeta)
-          || (!/^\s*(?:câu|bài|question)\s*\d+/i.test(chunks[i]) && (
+          || (!/^\s*(?:câu|bài|question)\s*\d+/i.test(rawChunk) && (
             /(?:ma\s*trận\s+đề\s+kiểm\s*tra|đơn\s*vị\s+kiến\s*thức[\s\S]{0,80}mức\s*độ|\b\d{1,2}(?:[.,]\d+)?%\s*(?:\(\s*\d+[.,]\d+\s*điểm\s*\)|(?:\n|$)))/i.test(bodyNoMeta)
             || (out.length === 0 && !/[?？]/.test(bodyNoMeta))
           ));
@@ -107,7 +163,7 @@ export function parseExamText(text = "") {
 
     // Loại bỏ các đoạn tiêu đề/đề cương/thông tin trường lớp bị trôi qua nếu không có phương án/đáp án
     const hasAnyOpt = Boolean(q.opt_a || q.opt_b || q.opt_c || q.opt_d);
-    const hasOrd = extractOrd(chunks[i]) != null;
+    const hasOrd = rawOrd != null;
     const isOutlineHeaderChunk = !hasAnyOpt && !q.expected_answer && chunks.length > 1 && (
       /^\s*(?:tài\s*liệu(?:\s*tham\s*khảo)?|mục\s*tiêu|yêu\s*cầu\s*cần\s*đạt|nội\s*dung\s*(?:ôn\s*tập|kiểm\s*tra)|hình\s*thức\s*kiểm\s*tra|kiến\s*thức(?:\s*(?:trọng\s*tâm|cần\s*nhớ))?|k[ỹĩ]\s*năng)\s*[:.]/i.test(q.content)
       || (/^\s*(?:chương|phần|chủ\s*đề)\s+(?:\d+|[IVX]+)\b/i.test(q.content) && /\b(?:YÊU\s*CẦU\s*CẦN\s*ĐẠT|MỤC\s*TIÊU|KIẾN\s*THỨC|BẢNG\s*ĐẶC\s*TẢ|KHUNG\s*MA\s*TRẬN)\b/i.test(q.content))
@@ -121,20 +177,28 @@ export function parseExamText(text = "") {
       continue;
     }
 
+    if (rawOrd != null) q.ord = rawOrd;
+    // Nếu đề có nhiều phần (Phần I, II, III, IV) đánh số lại từ Câu 1, gắn nhãn phần để khớp 1:1 với file gốc
+    if (hasMultiSections && curSection?.label && rawOrd != null && curSection.label !== "Phần I") {
+      q.content = `[${curSection.label} - Câu ${rawOrd}] ${q.content}`;
+    }
+
     out.push(q);
-    const n = extractOrd(chunks[i]);
-    if (n != null) {
-      if (seenOrd.has(n)) warnings.push(`Trùng số câu ${n} (câu ${seenOrd.get(n)} và câu ${out.length}).`);
-      else seenOrd.set(n, out.length);
+    if (rawOrd != null) {
+      const ordKey = hasMultiSections && curSection?.label ? `${curSection.label}:${rawOrd}` : rawOrd;
+      if (seenOrd.has(ordKey)) warnings.push(`Trùng số câu ${rawOrd} (câu ${seenOrd.get(ordKey)} và câu ${out.length}).`);
+      else seenOrd.set(ordKey, out.length);
     }
   }
 
-  // phát hiện nhảy số: 1,2,4... (chỉ kiểm tra với đánh số nguyên; bỏ qua dạng 1.1, 1.2)
-  const ords = [...seenOrd.keys()].filter(Number.isInteger).sort((a, b) => a - b);
-  for (let i = 1; i < ords.length; i++) {
-    if (ords[i] !== ords[i - 1] + 1) {
-      warnings.push(`Đánh số nhảy từ câu ${ords[i - 1]} sang câu ${ords[i]} — kiểm tra thiếu câu.`);
-      break;
+  // phát hiện nhảy số (chỉ khi đề 1 phần liên tục; bỏ qua dạng 1.1, 1.2)
+  if (!hasMultiSections) {
+    const ords = [...seenOrd.keys()].filter(Number.isInteger).sort((a, b) => a - b);
+    for (let i = 1; i < ords.length; i++) {
+      if (ords[i] !== ords[i - 1] + 1) {
+        warnings.push(`Đánh số nhảy từ câu ${ords[i - 1]} sang câu ${ords[i]} — kiểm tra thiếu câu.`);
+        break;
+      }
     }
   }
   out.warnings = warnings;
@@ -144,7 +208,7 @@ export function parseExamText(text = "") {
 // Tách text thô thành block theo mốc Câu/Bài/N. Dùng chung cho validator để block khớp 1:1 với questions.
 export function splitQuestionBlocks(text = "") {
   const normalized = stripExamRubricFooter(text);
-  // Tách trước các mốc đầu dòng (Câu N, Bài N, Question N, 1.1, 1.) VÀ các mốc X.Y inline sau phương án D (vd "...vật lý 1.2 A. Là...")
+  // Tách trước các mốc đầu dòng (PHẦN I/II/..., Câu N, Bài N, Question N, 1.1, 1.) VÀ các mốc X.Y inline sau phương án D (vd "...vật lý 1.2 A. Là...")
   // Lưu ý: dùng \p{Lu} (strict uppercase) để không khớp chữ thường 'đ' trong "(5.0 điểm)", và bỏ 0.xx / đơn vị điểm (kể cả ĐIỂM viết hoa).
   const withInlineBreaks = normalized.replace(/([^\n,])[ \t]+([1-9]\d*\.\d+[ \t]+(?!(?:[đĐ][iI][ểỂeE][mM]|[đĐ]\b|(?:Pa|kPa|Hz|kHz|MHz|GHz|mmHg|cmH2O|MeV|eV|kV|mV|mA|kJ|kW|MW|mol)(?![\p{L}\d])))(?=\p{Lu}))/gu, (m, prevCh, rest, offset, str) => {
     const before = str.slice(Math.max(0, offset - 20), offset + 1);
@@ -152,7 +216,7 @@ export function splitQuestionBlocks(text = "") {
     return `${prevCh}\n${rest}`;
   });
   // Dùng \p{Lu} ở ngoài /i để không tách nhầm "0.25 điểm)" hay "3.0 ĐIỂM)", cho phép X.Y có chữ thường nếu ngay dưới có phương án A. (vd "3.9 ổ đĩa CDROM...")
-  const splitRe = new RegExp(`(?=^(?:\\s*(?:[cC][âÂaA][uU]\\s*\\d+|[bB][àÀaA][iI]\\s*(?:\\d+|[IVX]+\\b)|[qQ][uU][eE][sS][tT][iI][oO][nN]\\s*\\d+)|\\s*[1-9]\\d*\\.\\d+(?![ \\t]*${SCORE_UNIT_RE})(?:[.)][ \\t]+|[ \\t]+(?=\\p{Lu}|[^\\n]{5,220}\\n\\s*A[.)])|[ \\t]*(?=\\n[ \\t]*[^\\s\\p{Ll}]))|\\s*\\d{1,3}[ \\t]*[.)](?:[ \\t]+(?=\\S)|(?=\\p{Lu}))))`, "gmu");
+  const splitRe = new RegExp(`(?=^(?:\\s*(?:(?:[AB]\\.[ \\t]*)?[pP][hH][ầẦaA][nN][ \\t]+[ivxIVX0-9a-zA-ZÀ-ỹ]+|[ivxIVX]+\\.[ \\t]*(?:[pP][hH][ầẦaA][nN][ \\t]+)?(?:trắc[ \\t]*nghiệm|tự[ \\t]*luận|đúng[ \\t]*[-–/]?[ \\t]*sai|trả[ \\t]*lời[ \\t]*ngắn)|[cC][âÂaA][uU]\\s*\\d+|[bB][àÀaA][iI]\\s*(?:\\d+|[IVX]+\\b)|[qQ][uU][eE][sS][tT][iI][oO][nN]\\s*\\d+)|\\s*[1-9]\\d*\\.\\d+(?![ \\t]*${SCORE_UNIT_RE})(?:[.)][ \\t]+|[ \\t]+(?=\\p{Lu}|[^\\n]{5,220}\\n\\s*A[.)])|[ \\t]*(?=\\n[ \\t]*[^\\s\\p{Ll}]))|\\s*\\d{1,3}[ \\t]*[.)](?:[ \\t]+(?=\\S)|(?=\\p{Lu}))))`, "gmu");
   const parts = withInlineBreaks.split(splitRe)
     .map((s) => s.trim()).filter(Boolean);
   if (!parts.length) return [normalized].map((s) => s.trim()).filter(Boolean);
@@ -178,7 +242,7 @@ export function splitQuestionBlocks(text = "") {
       if (hasOptions(p)) merged.push(p);
       continue;
     }
-    const isQStart = QUESTION_START_RE.test(p);
+    const isQStart = QUESTION_START_RE.test(p) || detectSectionMeta(p.split("\n")[0]) !== null;
     const hasExplicitCauBai = merged.some((m) => /^\s*(?:câu|bài)\s*\d+/i.test(m));
     // Nếu block trước chỉ là số thứ tự trơ (vd "6.3" hoặc "6.4") và block sau là số cũ "21. Ngôn ngữ..." -> gộp chung
     const prevIsBareDecimalId = merged.length > 0 && /^\s*[1-9]\d*\.\d+\s*$/.test(merged[merged.length - 1])
@@ -204,7 +268,23 @@ export function splitQuestionBlocks(text = "") {
       // Phần đầu tiên không bắt đầu bằng "Câu N":
       // Nếu có các câu phía sau mà phần này KHÔNG có phương án A/B/C/D (hoặc A..D thực ra là mục đề cương A. MỤC TIÊU...) thì bỏ qua!
       if (hasOptions(p) || parts.length === 1) {
-        merged.push(p);
+        // Lọc bỏ các dòng hành chính/tiêu đề đề thi đứng trước câu dẫn đầu tiên (VD: TRƯỜNG THPT..., PHẦN I..., Thời gian:...)
+        const cleanedLines = p.split("\n").filter((ln) => {
+          const t = ln.trim();
+          if (!t) return false;
+          if (/^(?:TRƯỜNG\s+|SỞ\s+GD|UBND\s+|PHÒNG\s+GD|TỔ\s+|NĂM\s+HỌC\b|ĐỀ\s+KIỂM\s+TRA|ĐỀ\s+THI|ĐỀ\s+CHÍNH\s+THỨC|MÔN\s*[:\-]|Thời\s+gian\s*[:\-]|PHẦN\s+[IVX0-9]+[.\s:]|Thí\s+sinh\s+trả\s+lời|Mỗi\s+câu\s+thí\s+sinh|Họ\s+và\s+tên|Số\s+báo\s+danh|Mã\s+đề)/i.test(t)) {
+            return false;
+          }
+          return true;
+        });
+        let cleaned = cleanedLines.join("\n").trim();
+        // Nếu tiêu đề bị dính trên cùng 1 dòng với câu dẫn (do mammoth/XML gộp dòng)
+        cleaned = cleaned
+          .replace(/^[\s\S]*?(?:Mỗi\s+câu\s+(?:thí\s+sinh|học\s+sinh)\s+chỉ\s+chọn\s+một\s+phương\s+án\.?|Thí\s+sinh\s+trả\s+lời\s+từ\s+câu\s+\d+\s+đến\s+câu\s+\d+\.?|Thời\s+gian\s*:\s*\d+\s*phút(?:\s*\([^)]*\))?)\s*/i, "")
+          .replace(/^[\s\S]*?\(Đề\s+thi\s+có[^)]*trang\)\s*/i, "")
+          .replace(/^NĂM\s+HỌC\s+\d{4}\s*[–\-]\s*\d{4}[^\n]*?(?:Lớp\s+\d{1,2}|\(Đề\s+thi[^)]*\))\s*/i, "")
+          .trim();
+        merged.push(cleaned || p);
       }
     }
   }
@@ -288,14 +368,22 @@ function stripTrailingAnswer(optText, q) {
   return s;
 }
 
-export function parseOne(block) {
+export function parseOne(block, { sectionKind = null } = {}) {
   let text = String(block || "").trim();
   if (!text) return null;
   const q = { content: "", opt_a: "", opt_b: "", opt_c: "", opt_d: "", expected_answer: "", explanation: "" };
+  if (sectionKind) q.question_kind = sectionKind;
 
-  // 1. Lời giải / đáp án ở cuối block (hỗ trợ cả "Lời giải:" và dòng riêng "Lời giải.")
-  let m = text.match(/(?:(?:lời giải|loi giai|giải thích|giai thich|hướng dẫn|huong dan)\s*[:\-]|(?:^|\n)\s*(?:lời giải|loi giai|hướng dẫn(?:\s*giải)?)\s*\.\s*(?:\n|$))\s*([\s\S]+)$/i);
-  if (m) { q.explanation = m[1].trim(); text = text.slice(0, m.index).trim(); }
+  // 1. Lời giải / đáp án ở cuối block (lấy trước để khỏi nuốt vào options; hỗ trợ cả dấu ':', '.', '-' hoặc xuống dòng, kể cả khi đứng cuối không có chữ)
+  let m = text.match(/(?:^|\n|\s)(lời giải|loi giai|bài giải|bai giai|giải thích|giai thich|hướng dẫn(?:\s*giải)?|huong dan(?:\s*giai)?)\s*(?:[:.\-]\s*|\n|$)([\s\S]*)$/i);
+  if (m) { q.explanation = (m[2] || "").trim(); text = text.slice(0, m.index).trim(); }
+
+  // 1b. Tách "Đáp số: ..." (thường dùng cho câu trả lời ngắn / tự luận)
+  const dapSoM = text.match(/(?:^|\n|\s)đáp\s*số\s*[:\-]\s*([^\n]+)/i);
+  if (dapSoM) {
+    if (!q.expected_answer) q.expected_answer = dapSoM[1].trim();
+    text = (text.slice(0, dapSoM.index) + "\n" + text.slice(dapSoM.index + dapSoM[0].length)).trim();
+  }
 
   // 2. Dòng đáp án riêng biệt (dùng ranh giới Unicode (?![\p{L}\d]) để 'Chọn câu...' KHÔNG khớp 'c')
   const ansFullLineRe = new RegExp(
@@ -328,6 +416,12 @@ export function parseOne(block) {
   text = cleanLines.join("\n").trim();
   if (!text) return null;
 
+  // Nếu là Tự luận (essay) hoặc Trả lời ngắn (short_answer): KHÔNG tách ý a), b), c) thành phương án trắc nghiệm!
+  if (sectionKind === "essay" || sectionKind === "short_answer") {
+    q.content = text.replace(/^(?:Câu\s*\d+|Bài\s*(?:\d+|[IVX]+\b)|Question\s*\d+|\d+\.\d+|\d+)\s*[:.)\-\s]*/i, "").trim();
+    return cleanup(q);
+  }
+
   // 3. Thử tách inline 1 dòng: A. xxx B. yyy C. zzz D. www
   const inline = splitInlineOptions(text);
   if (inline) {
@@ -338,10 +432,17 @@ export function parseOne(block) {
     return cleanup(q);
   }
 
-  // 4. Các dòng phương án thông thường (hỗ trợ cả multiline và định dạng đa dạng)
+  // 4. Các dòng phương án thông thường: chỉ bắt chữ HOA A/B/C/D cho trắc nghiệm, hoặc a/b/c/d nếu là câu Đúng-Sai / đủ 4 ý
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const allowLowerBySection = sectionKind === "true_false" || /(?:đúng\s*[-–/]\s*sai|đúng\s+hay\s+sai)/i.test(text);
+  const hasUpperOptA = lines.some((l) => /^(?:[-*•+–—]\s*)?(?:[\(\[（]A[\)\]）]|\*\*A\.\*\*|<b>A\.?<\/b>|A[\.\):\/\-])\s*/.test(l));
+  const lowerSubCount = ["a", "b", "c", "d"].filter((ch) =>
+    lines.some((l) => new RegExp(`^(?:[-*•+–—]\\s*)?(?:[\\(\\[（]${ch}[\\)\\]）]|${ch}[\\)\\.])\\s+`).test(l))
+  ).length;
+  const allowLowerOpts = allowLowerBySection || hasUpperOptA || lowerSubCount === 4;
   const optRe = (letter) => new RegExp(
-    `^(?:[-*•–—]\\s*)?(?:[\\(\\[（]${letter}[\\)\\]）]|\\*\\*${letter}\\.\\*\\*|<b>${letter}\\.?<\\/b>|${letter}[\\.\\):\\/\\-])\\s*(.+)`, "i"
+    `^(?:[-*•+–—]\\s*)?(?:[\\(\\[（]${letter}[\\)\\]）]|\\*\\*${letter}\\.\\*\\*|<b>${letter}\\.?<\\/b>|${letter}[\\.\\):\\/\\-])\\s*(.+)`,
+    allowLowerOpts ? "i" : ""
   );
 
   const FOOTER_STOP_RE = /^(?:[-=_~*]{1,}\s*(?:hết(?:\s+(?:đề|phần|bài)(?:\s+\S+){0,2})?|end)\s*[-=_~*]+|hết\s*!?|(?:bảng\s*)?đáp\s*án\s*[:.]?|hướng\s*dẫn\s*chấm\s*[:.]?|cán\s*bộ\s*coi\s*thi\s+không\s+giải\s+thích.*)$/i;
@@ -351,13 +452,6 @@ export function parseOne(block) {
   let currentOpt = null;
   let prevLn = "";
   const sawEmptyOpt = new Set();
-  // Chỉ nhận lowercase a) b) c) d) vào opt_a..d khi có đủ 4 ý (Đúng/Sai) hoặc uppercase A./B./C./D.;
-  // nếu câu tự luận chỉ có 2-3 ý con a) b) (hoặc a) b) c)), giữ nguyên trong content.
-  const hasUpperOptA = lines.some((l) => /^(?:[-*•+–—]\s*)?(?:[\(\[（]A[\)\]）]|\*\*A\.\*\*|<b>A\.?<\/b>|A[\.\):\/\-])\s*/.test(l));
-  const lowerSubCount = ["a", "b", "c", "d"].filter((ch) =>
-    lines.some((l) => new RegExp(`^(?:[-*•+–—]\\s*)?(?:[\\(\\[（]${ch}[\\)\\]）]|${ch}[\\)\\.])\\s+`).test(l))
-  ).length;
-  const allowLowerOpts = hasUpperOptA || lowerSubCount === 4;
 
   for (const ln of lines) {
     if (FOOTER_STOP_RE.test(ln)) break;
@@ -608,6 +702,23 @@ function reflowPdfLines(text) {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/**
+ * Phân loại dạng thức câu hỏi theo CV 7991/BGDĐT-GDTrH:
+ * mcq (nhiều lựa chọn) | true_false (đúng-sai 4 ý) | short_answer (trả lời ngắn) | essay (tự luận).
+ */
+export function detectQuestionKind(q = {}) {
+  const content = String(q.content || "");
+  const opts = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].filter((o) => String(o ?? "").trim() !== "");
+  if (/(?:đúng\s*[-–/]\s*sai|đúng\s+hay\s+sai|xác\s+định\s+tính\s+đúng\s+sai)/i.test(content)) {
+    return "true_false";
+  }
+  if (opts.length >= 2) return "mcq";
+  if (/(?:trả\s+lời\s+ngắn|điền\s+(?:số|từ|vào\s+chỗ\s+trống)|kết\s+quả\s+là|___+)/i.test(content)) {
+    return "short_answer";
+  }
+  return "essay";
+}
+
 function cleanup(q) {
   if (!q.expected_answer && q._ans) q.expected_answer = q._ans;
   delete q._ans;
@@ -615,5 +726,6 @@ function cleanup(q) {
   for (const k of ["opt_a", "opt_b", "opt_c", "opt_d", "explanation"]) {
     q[k] = (q[k] || "").replace(/\s+/g, " ").trim();
   }
+  if (!q.question_kind) q.question_kind = detectQuestionKind(q);
   return q;
 }

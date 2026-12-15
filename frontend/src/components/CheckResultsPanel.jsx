@@ -182,9 +182,9 @@ export default function CheckResultsPanel({
                 transition: "all 0.15s ease",
                 boxShadow: severityFilter === "blocker" ? "0 2px 6px rgba(255,77,79,0.3)" : "none",
               }}
-              title="Nhấp để lọc các câu có lỗi chặn lại"
+              title="Nhấp để lọc các câu cần sửa ngay"
             >
-              ⛔ Chặn lại: {counts.blocker} lỗi
+              🔴 Cần sửa ngay: {counts.blocker}
             </button>
 
             <button
@@ -203,9 +203,9 @@ export default function CheckResultsPanel({
                 transition: "all 0.15s ease",
                 boxShadow: severityFilter === "review" ? "0 2px 6px rgba(250,140,22,0.3)" : "none",
               }}
-              title="Nhấp để lọc các câu cần rà soát"
+              title="Nhấp để lọc các câu nên kiểm tra lại"
             >
-              ⚠️ Nên xem: {counts.review} cảnh báo
+              🟡 Nên kiểm tra lại: {counts.review}
             </button>
 
             <button
@@ -224,9 +224,9 @@ export default function CheckResultsPanel({
                 transition: "all 0.15s ease",
                 boxShadow: severityFilter === "hint" ? "0 2px 6px rgba(22,119,255,0.3)" : "none",
               }}
-              title="Nhấp để lọc các câu có gợi ý"
+              title="Nhấp để lọc các câu có lưu ý nhỏ"
             >
-              ℹ️ Gợi ý: {counts.hint}
+              🔵 Lưu ý nhỏ: {counts.hint}
             </button>
 
             <button
@@ -251,6 +251,26 @@ export default function CheckResultsPanel({
             </button>
           </div>
         </div>
+
+        {/* Cảnh báo nếu AI chưa chạy do thiếu API key */}
+        {(resultsData.questions || []).some((q) => q.ai_skip_reason === "chua_cau_hinh_key") && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: "11px 14px",
+              borderRadius: 10,
+              background: "#fffbeb",
+              border: "1px solid #fde68a",
+              color: "#92400e",
+              fontSize: 13,
+              lineHeight: 1.5,
+            }}
+          >
+            <strong>⚠️ AI chưa chạy:</strong> Máy chủ chưa được điền <code>LLM_API_KEY</code> trong file{" "}
+            <code>backend/.env</code> nên hệ thống mới kiểm tra theo quy tắc cấu trúc &amp; công thức cục bộ.
+            Hãy điền <code>LLM_API_KEY</code> vào <code>backend/.env</code> và khởi động lại backend để bật AI.
+          </div>
+        )}
 
         {/* Question Cards Feed */}
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -281,6 +301,9 @@ export default function CheckResultsPanel({
               const visibleFindings = (q.findings || []).filter(
                 (f) => f.category !== "khong_kem_dap_an" && f.severity !== "info"
               );
+              const secMatch = String(q.content || "").match(/^\[(Phần\s+[IVX0-9]+\s*-\s*Câu\s*\d+)\]\s*([\s\S]*)$/);
+              const qLabel = secMatch ? secMatch[1] : `Câu ${q.ord}`;
+              const qContent = secMatch ? secMatch[2] : q.content;
               return (
                 <div key={q.id} className="question-card">
                 <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 6 }}>
@@ -296,10 +319,10 @@ export default function CheckResultsPanel({
                       marginTop: 2,
                     }}
                   >
-                    Câu {q.ord}
+                    {qLabel}
                   </span>
-                  <span style={{ fontSize: 14.5, fontWeight: 400, color: q.content ? "#111827" : "#6b7280", fontStyle: q.content ? "normal" : "italic", lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
-                    {q.content || "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
+                  <span style={{ fontSize: 14.5, fontWeight: 400, color: qContent ? "#111827" : "#6b7280", fontStyle: qContent ? "normal" : "italic", lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
+                    {qContent || "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
                   </span>
                 </div>
 
@@ -483,11 +506,11 @@ export default function CheckResultsPanel({
                               }}
                             >
                               {isBlocker
-                                ? "Lỗi chặn lại"
+                                ? "Cần sửa ngay"
                                 : isReview
-                                ? "Cần xem lại"
+                                ? "Nên kiểm tra lại"
                                 : isHint
-                                ? "Gợi ý"
+                                ? "Lưu ý nhỏ"
                                 : "Đạt chuẩn"}
                             </span>
                             <span style={{ fontSize: 11.5, color: "#6b7280" }}>

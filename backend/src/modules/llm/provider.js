@@ -107,7 +107,7 @@ export function arguePrompt(q, solverAns, citations = null, refsBlock = null) {
   };
 }
 
-// ---- Gọi Gemini thật ----
+// ---- Gọi Gemini hoặc DeepSeek thật ----
 export async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig() } = {}) {
   if (!cfg.hasKey) {
     throw aiError("NO_KEY", "Chưa cấu hình LLM_API_KEY — chỉ dùng rules.", 400, false);
@@ -116,9 +116,53 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
   if (typeof doFetch !== "function") {
     throw aiError("LLM_API_ERROR", "Môi trường không có fetch.", 500, false);
   }
+  const started = Date.now();
+  if (String(cfg.provider || "").toLowerCase() === "deepseek") {
+    const base = String(cfg.baseUrl || "https://api.deepseek.com").replace(/\/$/, "");
+    const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
+    let res;
+    try {
+      res = await doFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`,
+        },
+        signal,
+        body: JSON.stringify({
+          model: cfg.model || "deepseek-chat",
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          response_format: { type: "json_object" },
+          temperature: 0.2,
+          max_tokens: maxTokens,
+        }),
+      });
+    } catch (e) {
+      if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
+      throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ DeepSeek.", 502, true);
+    }
+    const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
+    if (res.status === 429) throw aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
+    if (!res.ok) {
+      const msg = data?.error?.message;
+      throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
+    }
+    const text = String(data?.choices?.[0]?.message?.content || "");
+    if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
+    const u = data?.usage || {};
+    return {
+      text,
+      inputTokens: u.prompt_tokens ?? estimateTokens(system + user),
+      outputTokens: u.completion_tokens ?? estimateTokens(text),
+      latencyMs: Date.now() - started,
+    };
+  }
+
   // Key nằm ở HEADER, không nhét vào URL: tránh lọt vào access log/proxy history.
   const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
-  const started = Date.now();
   let res;
   try {
     res = await doFetch(url, {

@@ -87,6 +87,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
   const [extracting, setExtracting] = useState(false);
   const [loading, setLoading] = useState(false);
   const [currentStep, setCurrentStep] = useState(0); // 0 = idle, 1..4
+  const [progressPct, setProgressPct] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
   const [byodOpen, setByodOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -100,10 +101,10 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
     : Boolean(examText && examText.trim().length > 0);
 
   const STEPS = [
-    { id: 1, label: "Đọc đề", desc: "Phân tích cấu trúc & nhận diện dữ kiện câu hỏi" },
-    { id: 2, label: "Giải mù độc lập", desc: "Solver sandbox tính toán không nhìn đáp án" },
-    { id: 3, label: "Đối soát đáp án", desc: "So khớp chéo, rà soát sai lệch & câu mơ hồ" },
-    { id: 4, label: "Xuất báo cáo", desc: "Tổng hợp biên bản & ma trận GDPT 2018" },
+    { id: 1, label: "Đọc đề", desc: "Đang phân tích nội dung và cấu trúc đề..." },
+    { id: 2, label: "Kiểm tra đáp án", desc: "Đang kiểm tra logic và đáp án từng câu..." },
+    { id: 3, label: "Đối chiếu chuẩn", desc: "Đang đối chiếu đáp án và chuẩn chương trình..." },
+    { id: 4, label: "Tổng hợp báo cáo", desc: "Đang hoàn thiện biên bản & ma trận CV 7991..." },
   ];
 
   // Results state if showing results on this page
@@ -231,6 +232,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
     setErrorMsg("");
     setLoading(true);
     setCurrentStep(1); // Bước 1: Đọc đề
+    setProgressPct(10);
 
     try {
       const title = uploadedFileName
@@ -269,6 +271,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
           throw e;
         }
         const p = Number(job.progress || 0);
+        setProgressPct(Math.max(10, Math.min(99, p)));
         setCurrentStep(p < 45 ? 1 : p < 65 ? 2 : p < 95 ? 3 : 4);
         if (Date.now() > deadline) {
           const e = new Error("Thẩm định quá lâu (quá 15 phút). Vui lòng thử lại.");
@@ -284,12 +287,14 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
 
       // Bước 4: Xuất báo cáo & biên bản
       setCurrentStep(4);
+      setProgressPct(100);
 
       setLoading(false);
       onDone(c.check_id);
     } catch (err) {
       setLoading(false);
       setCurrentStep(0);
+      setProgressPct(0);
       if (err.status === 402 || err.code === "QUOTA_EXCEEDED" || err.code === "PREMIUM_REQUIRED") {
         onRequireUpgrade?.(err.message);
       }
@@ -690,12 +695,17 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={{ fontSize: 16 }}>⚡</span>
               <span style={{ fontSize: 13.5, fontWeight: 800, color: "#0f766e" }}>
-                Tiến trình Thẩm định Phản biện Chéo:
+                Tiến trình Thẩm định Đề thi:
               </span>
             </div>
             <span style={{ fontSize: 12, fontWeight: 800, color: "#0284c7", background: "#e0f2fe", padding: "2px 8px", borderRadius: 9999 }}>
-              {currentStep === 1 ? "Bước 1/4 (25%)" : currentStep === 2 ? "Bước 2/4 (50%)" : currentStep === 3 ? "Bước 3/4 (75%)" : "Bước 4/4 (100%)"}
+              Bước {currentStep}/4 ({progressPct}%)
             </span>
+          </div>
+
+          {/* Thanh tiến độ */}
+          <div style={{ width: "100%", height: 6, background: "#e2e8f0", borderRadius: 9999, overflow: "hidden", marginBottom: 12 }}>
+            <div style={{ width: `${progressPct}%`, height: "100%", background: "linear-gradient(90deg, #0284c7, #10b981)", transition: "width 0.35s ease" }} />
           </div>
 
           {/* Dải 4 bước kết nối */}

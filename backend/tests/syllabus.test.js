@@ -79,8 +79,8 @@ test("Độ phủ: câu KHÔNG nhắc số bài/chủ đề -> không suy diễn
 });
 
 test("Độ phủ: môn KHÔNG có mục lục thì không áp rule (không báo oàn)", () => {
-  const c = cats(rule("Theo Bài 99 của sách Toán, kết quả là bao nhiêu?", CHECK_TOAN));
-  assert.ok(!c.includes("ngoai_pham_vi_sgk"), "Toán chưa có mục lục thì không được báo ngoài phạm vi");
+  const c = cats(rule("Theo Bài 99 của sách Âm nhạc, kết quả là bao nhiêu?", { subject: "Âm nhạc", grade: "10" }));
+  assert.ok(!c.includes("ngoai_pham_vi_sgk"), "Môn chưa có mục lục thì không được báo ngoài phạm vi");
 });
 
 test("Độ phủ: rule có nhãn confidence cao + verification_method rule", () => {

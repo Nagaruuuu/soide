@@ -57,40 +57,31 @@ export default function FindingsList({ groupedFindings, onVerify, onEdit }) {
                         {isBlocker ? "Cần sửa ngay" : isReview ? "Nên kiểm tra lại" : isHint ? "Lưu ý nhỏ" : "Đạt chuẩn"}
                       </span>
   
-                      {g.cognitiveLevel && (
-                        <span
-                          style={{
-                            padding: "2.5px 10px",
-                            borderRadius: 9999,
-                            background:
-                              g.cognitiveLevel === "van_dung_cao"
-                                ? "#f3e8ff"
-                                : g.cognitiveLevel === "van_dung"
-                                ? "#fef3c7"
-                                : g.cognitiveLevel === "hieu"
-                                ? "#ecfdf5"
-                                : "#e0f2fe",
-                            color:
-                              g.cognitiveLevel === "van_dung_cao"
-                                ? "#7e22ce"
-                                : g.cognitiveLevel === "van_dung"
-                                ? "#b45309"
-                                : g.cognitiveLevel === "hieu"
-                                ? "#047857"
-                                : "#0369a1",
-                            fontSize: "11.5px",
-                            fontWeight: 700,
-                          }}
-                        >
-                          {g.cognitiveLevel === "van_dung_cao"
-                            ? "Vận dụng cao"
-                            : g.cognitiveLevel === "van_dung"
-                            ? "Vận dụng"
-                            : g.cognitiveLevel === "hieu"
-                            ? "Thông hiểu"
-                            : "Nhận biết"}
-                        </span>
-                      )}
+                      {g.cognitiveLevel && (() => {
+                        const lvl = String(g.cognitiveLevel).trim().toLowerCase();
+                        const style =
+                          lvl === "van_dung_cao" || lvl === "vận dụng cao"
+                            ? { bg: "#f3e8ff", color: "#7e22ce", label: "Vận dụng cao" }
+                            : lvl === "van_dung" || lvl === "vận dụng"
+                            ? { bg: "#fef3c7", color: "#b45309", label: "Vận dụng" }
+                            : lvl === "hieu" || lvl === "hiểu" || lvl === "thông hiểu"
+                            ? { bg: "#ecfdf5", color: "#047857", label: "Thông hiểu" }
+                            : { bg: "#e0f2fe", color: "#0369a1", label: "Nhận biết" };
+                        return (
+                          <span
+                            style={{
+                              padding: "2.5px 10px",
+                              borderRadius: 9999,
+                              background: style.bg,
+                              color: style.color,
+                              fontSize: "11.5px",
+                              fontWeight: 700,
+                            }}
+                          >
+                            {style.label}
+                          </span>
+                        );
+                      })()}
   
                       <span
                         style={{

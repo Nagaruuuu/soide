@@ -818,7 +818,7 @@ export function getReport(req, res, next) {
     const check = getOwnedCheck(id, userId);
     const questions = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
     const nQ = questions.length;
-    const rawFindings = db.prepare("SELECT f.*, q.ord, q.content, q.expected_answer AS q_expected_answer FROM findings f JOIN questions q ON q.id=f.question_id WHERE q.check_id=? ORDER BY q.ord").all(id);
+    const rawFindings = db.prepare("SELECT f.*, q.ord, q.content, q.cognitive_level, q.expected_answer AS q_expected_answer FROM findings f JOIN questions q ON q.id=f.question_id WHERE q.check_id=? ORDER BY q.ord").all(id);
     const findings = rawFindings.map(enrichFinding);
     const confirmed = findings.filter((f) => f.status === "confirmed");
     const pending = findings.filter((f) => f.status === "pending");

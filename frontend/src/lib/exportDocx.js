@@ -6,19 +6,26 @@ import {
   AlignmentType, BorderStyle, Document, Packer, Paragraph, ShadingType,
   Table, TableCell, TableRow, TextRun, VerticalAlign, WidthType,
 } from "docx";
+import { isAffirmativeFinding } from "./reportFindings.js";
 
 const FONT = "Times New Roman";
 const HALF_POINT = (pt) => Math.round(pt * 2);
 
+// Strip characters disallowed by XML 1.0 so Word never reports a corrupted .docx
+function stripXmlCtrl(value) {
+  return String(value ?? "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "");
+}
+
 function run(text, { bold = false, italics = false, size = 13, color = "000000" } = {}) {
-  return new TextRun({ text: String(text ?? ""), bold, italics, size: HALF_POINT(size), font: FONT, color });
+  return new TextRun({ text: stripXmlCtrl(text), bold, italics, size: HALF_POINT(size), font: FONT, color });
 }
 
 function p(content, { align = AlignmentType.LEFT, bold = false, italics = false, size = 13, after = 120, color = "000000", children = null } = {}) {
+  const resolvedChildren = children || (Array.isArray(content) ? content : [run(content, { bold, italics, size, color })]);
   return new Paragraph({
     alignment: align,
     spacing: { after, line: 276 },
-    children: children || [run(content, { bold, italics, size, color })],
+    children: resolvedChildren,
   });
 }
 
@@ -38,9 +45,10 @@ const thinBorder = {
   insideVertical: { style: BorderStyle.SINGLE, size: 4, color: "000000" },
 };
 
-function cell(content, { widthPct = 100, bold = false, align = AlignmentType.LEFT, shade = null, borders = thinBorder } = {}) {
+function cell(content, { widthPct = 100, bold = false, align = AlignmentType.LEFT, shade = null, borders = thinBorder, columnSpan = null } = {}) {
   return new TableCell({
     width: { size: widthPct, type: WidthType.PERCENTAGE },
+    ...(columnSpan ? { columnSpan } : {}),
     borders,
     verticalAlign: VerticalAlign.TOP,
     shading: shade ? { type: ShadingType.CLEAR, fill: shade, color: "auto" } : undefined,
@@ -50,7 +58,7 @@ function cell(content, { widthPct = 100, bold = false, align = AlignmentType.LEF
       : [new Paragraph({
         alignment: align,
         spacing: { after: 0, line: 264 },
-        children: [new TextRun({ text: String(content ?? ""), bold, size: HALF_POINT(12), font: FONT })],
+        children: [new TextRun({ text: stripXmlCtrl(content), bold, size: HALF_POINT(12), font: FONT })],
       })],
   });
 }
@@ -63,10 +71,13 @@ function table(rows, { widthPct = 100 } = {}) {
 }
 
 function cognitiveLabel(level) {
-  if (level === "van_dung_cao") return "Vận dụng cao";
-  if (level === "van_dung") return "Vận dụng";
-  if (level === "hieu") return "Thông hiểu";
-  return "Nhận biết";
+  const key = String(level ?? "").trim().toLowerCase();
+  if (!key) return "-";
+  if (key === "van_dung_cao" || key === "vận dụng cao") return "Vận dụng cao";
+  if (key === "van_dung" || key === "vận dụng") return "Vận dụng";
+  if (key === "hieu" || key === "hiểu" || key === "thông hiểu") return "Thông hiểu";
+  if (key === "nhan_biet" || key === "biết" || key === "nhận biết") return "Nhận biết";
+  return String(level);
 }
 
 function severityTitle(f) {
@@ -79,10 +90,13 @@ function severityTitle(f) {
 export async function buildReportDocx(data) {
   const c = data?.check || {};
   const s = data?.summary || {};
-  const findings = data?.findings || [];
+  const qs = s.question_stats || {};
+  const findings = (data?.findings || []).filter((f) => !isAffirmativeFinding(f));
   const citations = data?.citations || [];
-  const reviewCount = s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0;
-  const blockerCount = s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0;
+  const totalQuestions = qs.total ?? s.total_questions ?? 0;
+  const okCount = qs.ok ?? s.ok_questions ?? 0;
+  const reviewCount = qs.warnings ?? s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0;
+  const blockerCount = qs.errors ?? s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0;
   const now = new Date();
   const bookTitles = [...new Set(citations.map((x) => x.title).filter(Boolean))].join(" / ") || "Chưa nạp tài liệu đối chiếu";
 
@@ -133,11 +147,11 @@ export async function buildReportDocx(data) {
     p([run("Tên bài kiểm tra: ", { bold: true }), run(c.title || "Đề kiểm tra định kỳ")], { after: 60 }),
     p([run("Môn học: ", { bold: true }), run(`${c.subject || "Tin học"}${c.grade ? ` (Khối ${c.grade})` : ""}`)], { after: 60 }),
     p([run("Bộ sách tham chiếu: ", { bold: true }), run(bookTitles)], { after: 60 }),
-    p([run("Tổng số câu hỏi: ", { bold: true }), run(`${s.total_questions ?? 0} câu`)], { after: 60 }),
+    p([run("Tổng số câu hỏi: ", { bold: true }), run(`${totalQuestions} câu`)], { after: 60 }),
     p([run("Phương thức thẩm định: ", { bold: true }), run("Hệ thống Phản biện AI Soi Đề (Rules Engine + Solver Sandbox)")], { after: 160 }),
 
     p("II. TỔNG HỢP KẾT QUẢ ĐỐI SOÁT & DANH MỤC CÂU CẦN ĐIỀU CHỈNH", { bold: true, size: 13, after: 100 }),
-    p(`- Số câu đạt chuẩn hoàn toàn: ${s.ok_questions ?? 0} câu`, { after: 60 }),
+    p(`- Số câu đạt chuẩn hoàn toàn: ${okCount} câu`, { after: 60 }),
     p(`- Số câu có cảnh báo cần xem lại: ${reviewCount} câu`, { after: 60 }),
     p(`- Số câu có dấu hiệu sai đáp án / dữ liệu: ${blockerCount} câu`, { after: 60 }),
     p(`- Đã đối chiếu với SGK: ${data?.rag?.questions_with_source ?? 0} câu có nguồn, ${data?.rag?.questions_without_source ?? 0} câu chưa có nguồn`, { after: 160 }),
@@ -181,7 +195,7 @@ export async function buildReportDocx(data) {
   }
   if (!findings.length) {
     findingRows.push(new TableRow({
-      children: [cell("Không phát hiện vấn đề cần điều chỉnh.", { widthPct: 100, align: AlignmentType.CENTER })],
+      children: [cell("Không phát hiện vấn đề cần điều chỉnh.", { widthPct: 100, align: AlignmentType.CENTER, columnSpan: 5 })],
     }));
   }
   children.push(p("Danh mục câu cần điều chỉnh", { bold: true, size: 12.5, after: 80 }), table(findingRows));
@@ -196,17 +210,17 @@ export async function buildReportDocx(data) {
           cell("Số liệu đề này", { widthPct: 35, bold: true, align: AlignmentType.CENTER, shade: "F2F2F2" }),
         ],
       }),
-      new TableRow({ children: [cell("Tổng số câu hỏi", { bold: true }), cell(String(s.total_questions ?? findings.length), { align: AlignmentType.CENTER, bold: true })] }),
-      new TableRow({ children: [cell("Cảnh báo mức Chặn lại", { bold: true }), cell(String(blockerCount), { align: AlignmentType.CENTER, bold: true })] }),
-      new TableRow({ children: [cell("Cảnh báo mức Nên xem", { bold: true }), cell(String(reviewCount), { align: AlignmentType.CENTER, bold: true })] }),
-      new TableRow({ children: [cell("Câu không phát hiện vấn đề", { bold: true }), cell(String(s.ok_questions ?? 0), { align: AlignmentType.CENTER, bold: true })] }),
+      new TableRow({ children: [cell("Tổng số câu hỏi", { widthPct: 65, bold: true }), cell(String(totalQuestions), { widthPct: 35, align: AlignmentType.CENTER, bold: true })] }),
+      new TableRow({ children: [cell("Cảnh báo mức Chặn lại", { widthPct: 65, bold: true }), cell(String(blockerCount), { widthPct: 35, align: AlignmentType.CENTER, bold: true })] }),
+      new TableRow({ children: [cell("Cảnh báo mức Nên xem", { widthPct: 65, bold: true }), cell(String(reviewCount), { widthPct: 35, align: AlignmentType.CENTER, bold: true })] }),
+      new TableRow({ children: [cell("Câu không phát hiện vấn đề", { widthPct: 65, bold: true }), cell(String(okCount), { widthPct: 35, align: AlignmentType.CENTER, bold: true })] }),
     ]),
     p(
       "Ghi chú: Bảng trên chỉ phản ánh kết quả thẩm định của đúng đề thi này. Hệ thống không cam kết tỉ lệ phát hiện lỗi hay độ chính xác tổng quát.",
       { italics: true, size: 11.5, after: 160 }
     ),
     p("IV. KẾT LUẬN VÀ KIẾN NGHỊ CỦA TỔ CHUYÊN MÔN", { bold: true, size: 13, after: 100 }),
-    p("1. Đề thi đáp ứng yêu cầu về mục tiêu, chuẩn kiến thức kỹ năng theo Chương trình GDPT 2018 sau khi điều chỉnh các câu hỏi đã ghi nhận ở mục III.", { after: 80 }),
+    p("1. Đề thi đáp ứng yêu cầu về mục tiêu, chuẩn kiến thức kỹ năng theo Chương trình GDPT 2018 sau khi điều chỉnh các câu hỏi đã ghi nhận ở mục II.", { after: 80 }),
     p("2. Thống nhất phê duyệt đưa vào sử dụng làm đề kiểm tra chính thức.", { after: 220 }),
   );
 

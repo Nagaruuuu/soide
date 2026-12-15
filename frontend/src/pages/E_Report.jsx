@@ -137,16 +137,20 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
     if (!data) return;
     const c = data.check || {};
     const s = data.summary || {};
-    const findingsList = data.findings || [];
+    const qs = s.question_stats || {};
+    const findingsList = (data.findings || []).filter((f) => !isAffirmativeFinding(f));
+    const okCount = qs.ok ?? s.ok_questions ?? 0;
+    const reviewCount = qs.warnings ?? s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0;
+    const blockerCount = qs.errors ?? s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0;
 
     let md = `# BÁO CÁO KIỂM TRA ĐỀ — SOI ĐỀ AI\n\n`;
     md += `- **Đề thi:** ${c.title || "Đề kiểm tra Tin học 10"}\n`;
     md += `- **Môn học:** ${c.subject || "Tin học"} ${c.grade ? `· Lớp ${c.grade}` : ""}\n`;
     md += `- **Thời gian xuất:** ${new Date().toLocaleString("vi-VN")}\n\n`;
     md += `## THỐNG KÊ TỔNG QUAN\n`;
-    md += `- Chưa phát hiện lỗi: ${s.ok_questions ?? 0} câu\n`;
-    md += `- Cần xem lại (mức Nên xem): ${s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0} câu\n`;
-    md += `- Có dấu hiệu sai (mức Chặn lại): ${s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0} câu\n`;
+    md += `- Chưa phát hiện lỗi: ${okCount} câu\n`;
+    md += `- Cần xem lại (mức Nên xem): ${reviewCount} câu\n`;
+    md += `- Có dấu hiệu sai (mức Chặn lại): ${blockerCount} câu\n`;
     if (data.ai_coverage?.cross_check?.checked) {
       const cc = data.ai_coverage.cross_check;
       md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${cc.disagreements + cc.mismatches + cc.partial + cc.model_errors} câu có tín hiệu lệch; ${cc.adjudicated} câu được trọng tài xem.\n`;

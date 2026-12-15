@@ -89,6 +89,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
   const [currentStep, setCurrentStep] = useState(0); // 0 = idle, 1..4
   const [errorMsg, setErrorMsg] = useState("");
   const [byodOpen, setByodOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [byodDocs, setByodDocs] = useState([]);
   const [byodLimits, setByodLimits] = useState({ maxBooks: 1, maxMb: 5, used_books: 0 });
   const [byodUploading, setByodUploading] = useState(false);
@@ -286,9 +287,6 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
 
       setLoading(false);
       onDone(c.check_id);
-      if (onGoToReport) {
-        onGoToReport(c.check_id);
-      }
     } catch (err) {
       setLoading(false);
       setCurrentStep(0);
@@ -449,41 +447,18 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
               </svg>
               Xóa nhanh
             </button>
-            <div style={{ display: "flex", gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ padding: "3px 10px", fontSize: 12 }}
-                onClick={() => {
-                  setSubject("Tin học");
-                  setExamText(DEFAULT_EXAM_SAMPLES["Tin học"]);
-                }}
-              >
-                Mẫu Tin học
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ padding: "3px 10px", fontSize: 12 }}
-                onClick={() => {
-                  setSubject("Toán");
-                  setExamText(DEFAULT_EXAM_SAMPLES["Toán"]);
-                }}
-              >
-                Mẫu Toán
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ padding: "3px 10px", fontSize: 12 }}
-                onClick={() => {
-                  setSubject("Ngữ văn");
-                  setExamText(DEFAULT_EXAM_SAMPLES["Ngữ văn"]);
-                }}
-              >
-                Mẫu Ngữ văn
-              </button>
-            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ padding: "3px 10px", fontSize: 12 }}
+              onClick={() => {
+                const sampleSubject = DEFAULT_EXAM_SAMPLES[subject] ? subject : "Tin học";
+                if (!DEFAULT_EXAM_SAMPLES[subject]) setSubject(sampleSubject);
+                setExamText(DEFAULT_EXAM_SAMPLES[sampleSubject]);
+              }}
+            >
+              Dùng đề mẫu
+            </button>
           </div>
           <textarea
             className="spec-textarea"
@@ -512,38 +487,22 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
         </div>
       </div>
 
-      {/* Lớp & Bộ sách (chia đều 2 ô) */}
-      <div className="select-row">
-        <div className="select-col">
-          <label style={{ fontSize: "13px", fontWeight: 600, color: "#374151" }}>Lớp</label>
-          <select
-            className="pill-select"
-            value={grade}
-            onChange={(e) => setGrade(e.target.value)}
-          >
-            <option value="Lớp 12">Lớp 12 (THPT)</option>
-            <option value="Lớp 11">Lớp 11 (THPT)</option>
-            <option value="Lớp 10">Lớp 10 (THPT)</option>
-            <option value="Lớp 9">Lớp 9</option>
-            <option value="Lớp 8">Lớp 8</option>
-            <option value="Lớp 7">Lớp 7</option>
-            <option value="Lớp 6">Lớp 6</option>
-          </select>
-        </div>
-
-        <div className="select-col">
-          <label style={{ fontSize: "13px", fontWeight: 600, color: "#374151" }}>Bộ sách</label>
-          <select
-            className="pill-select"
-            value={bookSeries}
-            onChange={(e) => setBookSeries(e.target.value)}
-          >
-            <option>Kết nối tri thức</option>
-            <option>Cánh diều</option>
-            <option>Chân trời sáng tạo</option>
-            <option>Khác / Đề chung</option>
-          </select>
-        </div>
+      {/* Lớp */}
+      <div style={{ marginBottom: 14 }}>
+        <label style={{ fontSize: "13px", fontWeight: 600, color: "#374151", display: "block", marginBottom: 5 }}>Lớp</label>
+        <select
+          className="pill-select"
+          value={grade}
+          onChange={(e) => setGrade(e.target.value)}
+        >
+          <option value="Lớp 12">Lớp 12 (THPT)</option>
+          <option value="Lớp 11">Lớp 11 (THPT)</option>
+          <option value="Lớp 10">Lớp 10 (THPT)</option>
+          <option value="Lớp 9">Lớp 9</option>
+          <option value="Lớp 8">Lớp 8</option>
+          <option value="Lớp 7">Lớp 7</option>
+          <option value="Lớp 6">Lớp 6</option>
+        </select>
       </div>
 
       {/* Đính kèm tài liệu đối chiếu riêng (BYOD) */}
@@ -607,42 +566,74 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
         )}
       </div>
 
-      {/* Định dạng đề */}
-      <div className="custom-radio-group">
-        <div className="custom-radio-label">Dạng câu hỏi trong đề?</div>
-        <div className="custom-radio-row">
-          {[
-            ["auto", "Tự đoán — có A-D thì là trắc nghiệm"],
-            ["choice", "Trắc nghiệm — kiểm đủ 4 phương án"],
-            ["essay", "Tự luận — không đòi phương án"],
-          ].map(([v, label]) => (
-            <div key={v} className="custom-radio-item" onClick={() => setQuestionFormat(v)}>
-              <div className={`custom-radio-circle ${questionFormat === v ? "checked" : ""}`}>
-                {questionFormat === v && <div className="custom-radio-dot" />}
-              </div>
-              <span>{label}</span>
-            </div>
-          ))}
+      {/* Tùy chọn nâng cao (mặc định Tự nhận diện) */}
+      <div style={{ marginBottom: 14, border: "1px solid #e2e8f0", borderRadius: 12, padding: "10px 14px", background: "#f8fafc" }}>
+        <div
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
+          onClick={() => setAdvancedOpen((v) => !v)}
+        >
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a" }}>
+            ⚙️ Tùy chọn nâng cao (bộ sách, dạng câu hỏi, đáp án)
+          </div>
+          <span style={{ fontSize: 11.5, color: "#0284c7", fontWeight: 700 }}>
+            {advancedOpen ? "Thu gọn ▲" : "Mặc định: Tự nhận diện ▼"}
+          </span>
         </div>
-      </div>
 
-      {/* Đáp án kèm theo */}
-      <div className="custom-radio-group">
-        <div className="custom-radio-label">Đề có kèm đáp án không?</div>
-        <div className="custom-radio-row">
-          {[
-            ["auto", "Tự đoán — hệ thống tự nhận biết"],
-            ["yes", "Có — đối chiếu đáp án GV"],
-            ["no", "Không — chỉ soi cấu trúc + gợi ý đáp án"],
-          ].map(([v, label]) => (
-            <div key={v} className="custom-radio-item" onClick={() => setAnswerMode(v)}>
-              <div className={`custom-radio-circle ${answerMode === v ? "checked" : ""}`}>
-                {answerMode === v && <div className="custom-radio-dot" />}
-              </div>
-              <span>{label}</span>
+        {advancedOpen && (
+          <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px dashed #cbd5e1", display: "flex", flexDirection: "column", gap: 10 }}>
+            <div>
+              <label style={{ fontSize: "12.5px", fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>Bộ sách</label>
+              <select
+                className="pill-select"
+                value={bookSeries}
+                onChange={(e) => setBookSeries(e.target.value)}
+              >
+                <option>Kết nối tri thức</option>
+                <option>Cánh diều</option>
+                <option>Chân trời sáng tạo</option>
+                <option>Khác / Đề chung</option>
+              </select>
             </div>
-          ))}
-        </div>
+
+            <div className="custom-radio-group" style={{ marginBottom: 0 }}>
+              <div className="custom-radio-label">Dạng câu hỏi trong đề?</div>
+              <div className="custom-radio-row">
+                {[
+                  ["auto", "Tự đoán — tự nhận diện trắc nghiệm, tự luận hoặc hỗn hợp"],
+                  ["choice", "Trắc nghiệm — kiểm đủ 4 phương án"],
+                  ["essay", "Tự luận — không đòi phương án"],
+                  ["mixed", "Hỗn hợp — đề có cả trắc nghiệm và tự luận"],
+                ].map(([v, label]) => (
+                  <div key={v} className="custom-radio-item" onClick={() => setQuestionFormat(v)}>
+                    <div className={`custom-radio-circle ${questionFormat === v ? "checked" : ""}`}>
+                      {questionFormat === v && <div className="custom-radio-dot" />}
+                    </div>
+                    <span>{label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="custom-radio-group" style={{ marginBottom: 0 }}>
+              <div className="custom-radio-label">Đề có kèm đáp án không?</div>
+              <div className="custom-radio-row">
+                {[
+                  ["auto", "Tự đoán — hệ thống tự nhận biết"],
+                  ["yes", "Có — đối chiếu đáp án GV"],
+                  ["no", "Không — chỉ soi cấu trúc + gợi ý đáp án"],
+                ].map(([v, label]) => (
+                  <div key={v} className="custom-radio-item" onClick={() => setAnswerMode(v)}>
+                    <div className={`custom-radio-circle ${answerMode === v ? "checked" : ""}`}>
+                      {answerMode === v && <div className="custom-radio-dot" />}
+                    </div>
+                    <span>{label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Mức kiểm tra */}
@@ -783,15 +774,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, us
         }}
       >
         {loading ? (
-          <span>
-            {currentStep === 1
-              ? "① Đang đọc đề & trích xuất câu hỏi..."
-              : currentStep === 2
-              ? "② Đang giải mù độc lập qua Solver Sandbox..."
-              : currentStep === 3
-              ? "③ Đang đối soát đáp án & rà soát logic..."
-              : "④ Đang tổng hợp biên bản & xuất báo cáo..."}
-          </span>
+          <span>Đang thẩm định đề...</span>
         ) : (
           <>
             <svg

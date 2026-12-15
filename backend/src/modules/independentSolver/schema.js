@@ -47,6 +47,7 @@ export function validateSolution(o) {
     alternativeAnswers: (o.alternativeAnswers || []).map(String).slice(0, 5),
     verificationMethod: o.verificationMethod,
     warnings: (o.warnings || []).map(String).slice(0, 5),
+    ...(typeof o.isQuestion === "boolean" ? { isQuestion: o.isQuestion } : {}),
     ...(Number.isInteger(o.questionNumber) && o.questionNumber > 0 ? { questionNumber: o.questionNumber } : {}),
   };
 }

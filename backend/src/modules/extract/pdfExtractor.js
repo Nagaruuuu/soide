@@ -55,7 +55,19 @@ export async function extractPdf(buffer, { maxPages, timeoutMs } = {}) {
   if (pageCount > maxP) {
     throw extractError("TOO_MANY_PAGES", `PDF có ${pageCount} trang, vượt giới hạn ${maxP} trang. Hãy tách file.`, 413);
   }
-  const text = String(data?.text ?? "").replace(/\r\n/g, "\n").trim();
+  const PUA_MATH_MAP = {
+    "\uF028": "(", "\uF029": ")", "\uF02A": "*", "\uF02B": "+", "\uF02D": "-", "\uF02F": "/",
+    "\uF03C": "<", "\uF03D": "=", "\uF03E": ">",
+    "\uF070": "π", "\uF072": "ρ", "\uF075": "u",
+    "\uF0A3": "≤", "\uF0A5": "∞", "\uF0B1": "±", "\uF0B3": "≥", "\uF0B4": "×", "\uF0B8": "÷",
+    "\uF0B9": "≠", "\uF0BB": "≈", "\uF0CE": "∈", "\uF0CF": "∉", "\uF0D0": "∠", "\uF0D6": "√",
+    "\uF0DB": "⇔", "\uF0DE": "⇒",
+  };
+  let text = String(data?.text ?? "").replace(/\r\n/g, "\n").trim();
+  const cyrillicCount = (text.match(/[\u0400-\u04FF]/g) || []).length;
+  if (cyrillicCount <= 10) {
+    text = text.replace(/[\uF028-\uF0DE]/g, (ch) => PUA_MATH_MAP[ch] ?? ch);
+  }
   const warnings = [
     // P0-7: cảnh báo thứ tự mặc định cho mọi PDF (trừ khi chắc chắn 1 cột — chưa detect được nên luôn warn)
     "Thứ tự câu/chữ trong PDF có thể bị xáo trộn (2 cột, bảng, header/footer, footnote). Đối chiếu lại với file gốc trước khi chốt.",

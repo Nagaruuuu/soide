@@ -18,6 +18,7 @@ const OK_RANGES = [
   [0xa0, 0xff], // Latin-1: à á â ã ä å è é ê ì í ì ò ó ù ú ý ñ...
   [0x100, 0x17f], // Latin Extended-A: Đ đ Ă ă Ĩ...
   [0x180, 0x24f], // Latin Extended-B
+  [0x0370, 0x03ff], // Greek and Coptic: α, β, γ, Δ, θ, π, ω, Ω
   [0x1ea0, 0x1ef9], // Latin Extended Additional: toàn bộ nguyên âm Việt có dấu
   // Ký hiệu toán — BẮT BUỘC: nếu thiếu, đề Toán/Lý hợp lệ (≤ ≥ ≠ × ÷ ⇒ ∈ √)
   // sẽ bị quy oan là file hỏng. Đây là lý do danh sách phải theo dải, không theo chữ.
@@ -30,6 +31,7 @@ const OK_RANGES = [
   [0x2500, 0x257f], // Box Drawing
   [0x25a0, 0x25ff], // Geometric Shapes: ■ □ ● ○ ▲
   [0x2600, 0x26ff], // Misc Symbols
+  [0x1d400, 0x1d7ff], // Mathematical Alphanumeric Symbols: 𝐴, 𝐵, 𝐶, 𝑥, 𝑦
 ];
 
 function isReadable(code) {

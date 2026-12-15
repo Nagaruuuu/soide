@@ -12,13 +12,32 @@ import { createHash } from "node:crypto";
 
 const MAX_TEXT_CHARS = 20000; // đề thi: khớp giới hạn exam_text của POST /api/checks
 
-// P0-6: cắt theo ranh câu/đoạn gần nhất DƯỚI ngưỡng, không cắt giữa câu/đáp án.
+// P0-6: cắt theo ranh câu hỏi / đoạn gần nhất DƯỚI ngưỡng, không cắt giữa câu/đáp án.
 export function cutAtBoundary(text, max = MAX_TEXT_CHARS) {
   if (text.length <= max) return { text, cut: false };
-  const window = text.slice(Math.max(0, max - 500), max);
-  const marks = [...window.matchAll(/([.!?…]\s+|\n\s*\n)/g)];
+  const start = Math.max(0, max - 2500);
+  const window = text.slice(start, max);
+  const qMarks = [...window.matchAll(/\n\s*(?=(?:Câu|Bài|Question)\s+\d+|[1-9]\d*\.\d+(?:\s|$))/gi)];
+  if (qMarks.length) {
+    const cutAt = start + qMarks[qMarks.length - 1].index;
+    return { text: text.slice(0, cutAt).trimEnd(), cut: true, cutAt };
+  }
+  // Với đề trắc nghiệm không đánh số (vd C./D. rồi xuống dòng trống sang câu mới), dừng ngay sau phương án kết thúc gần nhất.
+  const blanks = [...window.matchAll(/\n[ \t]*\n/g)];
+  for (let i = blanks.length - 1; i >= 0; i--) {
+    const idx = blanks[i].index;
+    const prevStart = i > 0 ? blanks[i - 1].index + blanks[i - 1][0].length : 0;
+    const prevBlock = window.slice(prevStart, idx);
+    if (/(?:^|\n)[ \t]*[CD][.)][ \t]+\S/.test(prevBlock)) {
+      const cutAt = start + idx;
+      return { text: text.slice(0, cutAt).trimEnd(), cut: true, cutAt };
+    }
+  }
+  const smallStart = Math.max(0, max - 500);
+  const smallWindow = text.slice(smallStart, max);
+  const marks = [...smallWindow.matchAll(/([.!?…]\s+|\n\s*\n)/g)];
   const cutAt = marks.length
-    ? Math.max(0, max - 500) + marks[marks.length - 1].index + marks[marks.length - 1][0].length
+    ? smallStart + marks[marks.length - 1].index + marks[marks.length - 1][0].length
     : max;
   return { text: text.slice(0, cutAt).trimEnd(), cut: true, cutAt };
 }
@@ -91,6 +110,7 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
     }
   }
 
+  text = String(text || "").normalize("NFC");
   if (!text.trim()) {
     throw extractError("NO_TEXT_EXTRACTED", "Không trích xuất được chữ nào từ file. File có thể rỗng hoặc là bản scan.", 422);
   }

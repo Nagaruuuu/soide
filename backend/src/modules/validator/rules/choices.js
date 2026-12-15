@@ -32,6 +32,27 @@ export function checkMissingChoices(questions = [], { questionType = "single", e
   const expected = expectedLabelsFor(questionType, expectedLabels);
   questions.forEach((q, i) => {
     const num = q._num ?? i + 1;
+    if (questionType === "mixed") {
+      const present = presentLabels(q);
+      if (!present.length) return; // câu tự luận / trả lời ngắn trong đề hỗn hợp không đòi A/B/C/D
+      if (present.length === 2
+        && /^(?:đúng|sai|true|false)\b/i.test(String(q.opt_a ?? "").trim())
+        && /^(?:đúng|sai|true|false)\b/i.test(String(q.opt_b ?? "").trim())) {
+        return;
+      }
+      const mixedExpected = expectedLabelsFor("single", expectedLabels);
+      for (const label of mixedExpected) {
+        const key = OPT_KEYS[label];
+        const val = key ? q[key] : undefined;
+        if (val == null || String(val).trim() === "") {
+          issues.push(issue("CHOICE_MISSING", "error", num,
+            `Thiếu lựa chọn ${label}.`,
+            `Không tìm thấy nội dung cho nhãn ${label} (loại câu: mixed).`,
+            `Bổ sung lựa chọn ${label} hoặc sửa nhãn bị đánh sai.`));
+        }
+      }
+      return;
+    }
     if (questionType === "true_false") {
       const n = presentLabels(q).length;
       if (n < 2) {
@@ -67,15 +88,35 @@ export function checkRawOptionProblems(examText = "", { questionType = "single" 
   blocks.forEach((block, bi) => {
     const num = blockNumber(block, bi + 1);
     const seen = new Map();
-    for (const line of block.split("\n")) {
-      const t = line.trim();
+    const blockLines = block.split("\n");
+    const hasUpperChoices = /(?:^|[\s.(])[A-D][\.\)](?:\s+\S|[0-9\\$([{+\-−]|d:|[a-z](?=[=<>≤≥≠∈·+\-−*\/^(:])|[A-ZÀ-ỸĐ])/u.test(block);
+    const lowerLabelCount = ["a", "b", "c", "d"].filter((ch) =>
+      new RegExp(`(?:^|\\n)\\s*(?:[(（]?${ch}[)）.\\-:)]\\s+)`, "m").test(block)
+    ).length;
+    const useLower = !hasUpperChoices && lowerLabelCount >= 2;
+    const labelRegex = useLower
+      ? /^(?:[(（]([A-Za-z])[)）]|\[([A-Za-z])\]|([A-Za-z])[.)\-:])\s*(.*)$/
+      : /^(?:[(（]([A-Z])[)）]|\[([A-Z])\]|([A-Z])[.)\-:])\s*(.*)$/;
+    const badFmtRegex = useLower
+      ? /^(?:[(（][A-Fa-f][)）]|\[[A-Fa-f]\]|[A-Fa-f][.):])\S/
+      : /^(?:[(（][A-F][)）]|\[[A-F]\]|[A-F][.):])\S/;
+    for (let li = 0; li < blockLines.length; li++) {
+      const t = blockLines[li].trim();
       if (!t) continue;
+      // Gặp tiêu đề Chương/Phần kế tiếp sau khi đã đọc phương án -> dừng để không quét nhầm "A. YÊU CẦU CẦN ĐẠT" hay "B. READING"
+      if (seen.size > 0 && /^(?:phần\s+[IVX0-9]+|chương\s+[IVX0-9]+|hướng\s*dẫn\s*chấm|đáp\s*án\b|[A-D]\.\s*(?:trắc\s*nghiệm|tự\s*luận|language\s+focus|reading|writing|listening|speaking|phonetics|vocabulary|grammar|use\s+of\s+english)\b)/i.test(t)) break;
       // dòng đáp án/lời giải: bỏ qua, do answer.js xử lý
       if (/^(đáp án|dap an|answer|lời giải|loi giai)/i.test(t)) continue;
-      const m = t.match(/^[(（]?([A-Za-z])[)）.\-:)\]]\s*(.*)$/);
+      // Nhiệt độ bị vỡ dòng PDF: "113\no\nC." -> chữ "C." là độ C, không phải nhãn phương án C
+      let prevNonEmpty = "";
+      for (let p = li - 1; p >= 0; p--) {
+        if (blockLines[p].trim()) { prevNonEmpty = blockLines[p].trim(); break; }
+      }
+      if (/^C(?:[.)]|\s|$)/i.test(t) && /(?:^|\d\s*)(?:0|o|°)$/.test(prevNonEmpty)) continue;
+      const m = t.match(labelRegex);
       if (!m) {
-        // dòng bắt đầu giống nhãn nhưng dính liền nội dung, vd "A.xyz" không cách
-        if (/^[(（]?[A-Za-z][)）.\-:)\]]\S/.test(t)) {
+        // dòng bắt đầu giống nhãn A-F nhưng dính liền nội dung, vd "A.xyz" không cách (không bắt nhầm "(g)" trạng thái khí)
+        if (badFmtRegex.test(t)) {
           issues.push(issue("OPT_BAD_FORMAT", "warning", num,
             "Dòng lựa chọn sai định dạng (thiếu khoảng trắng sau nhãn).",
             `Dòng: "${t.slice(0, 60)}"`,
@@ -83,9 +124,9 @@ export function checkRawOptionProblems(examText = "", { questionType = "single" 
         }
         continue;
       }
-      const label = m[1].toUpperCase();
+      const label = (m[1] || m[2] || m[3]).toUpperCase();
       if (!/^[A-F]$/.test(label)) continue; // nhãn ngoài A-F: không kết luận
-      const body = (m[2] || "").trim();
+      const body = (m[4] || "").trim();
       // nhãn E/F ở loại single: có thể là đề 5-6 lựa chọn hợp lệ -> info, không kết luận sai
       if ((label === "E" || label === "F") && questionType === "single" && body) {
         issues.push(issue("OPT_EXTRA", "info", num,
@@ -103,10 +144,21 @@ export function checkRawOptionProblems(examText = "", { questionType = "single" 
       } else {
         seen.set(label, 1);
         if (!body) {
-          issues.push(issue("CHOICE_EMPTY", "error", num,
-            `Lựa chọn ${label} không có nội dung.`,
-            `Dòng "${t}" chỉ có nhãn.`,
-            "Bổ sung nội dung cho lựa chọn hoặc xóa nhãn thừa."));
+          // Trong PDF công thức, nhãn 'A.' có thể đứng riêng 1 dòng rồi nội dung công thức nằm ở các dòng ngay dưới trước 'B.'
+          let hasCont = false;
+          for (let k = li + 1; k < blockLines.length; k++) {
+            const nt = blockLines[k].trim();
+            if (!nt) continue;
+            if (labelRegex.test(nt) || /^(đáp án|dap an|answer|lời giải|loi giai)/i.test(nt)) break;
+            hasCont = true;
+            break;
+          }
+          if (!hasCont) {
+            issues.push(issue("CHOICE_EMPTY", "error", num,
+              `Lựa chọn ${label} không có nội dung.`,
+              `Dòng "${t}" chỉ có nhãn.`,
+              "Bổ sung nội dung cho lựa chọn hoặc xóa nhãn thừa."));
+          }
         }
       }
     }

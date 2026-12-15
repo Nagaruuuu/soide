@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../db/db.js";
 import { parseExamText } from "../modules/parser/parser.js";
+import { parseExamWithAI } from "../modules/parser/aiParser.js";
 import { runRules, CATEGORY_TITLES } from "../modules/rules/rules.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
 import { solveNumeric } from "../modules/solver/solver.js";
@@ -94,24 +95,50 @@ export function createCheck(req, res, next) {
     if (level === "deep" && deepLocked) {
       throw err("PREMIUM_REQUIRED", "Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho tài khoản Premium.", 402);
     }
-    // has_answer: true | false | "auto" (mặc định). auto: <30% câu có đáp án -> coi như không có.
-    const answeredCount = parsed.filter((q) => String(q.expected_answer ?? "").trim() !== "").length;
-    const detectedHasAnswer = answeredCount / parsed.length >= 0.3;
+    // has_answer: true | false | "auto" (mặc định). auto: <30% câu (hoặc câu trắc nghiệm trong đề hỗn hợp) có đáp án -> coi như không có.
+    const choiceQs = parsed.filter((q) => [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => String(o ?? "").trim() !== ""));
+    const optCount = choiceQs.length;
+    const detectedFormat = optCount === 0 ? "essay" : (optCount === parsed.length ? "choice" : "mixed");
+    const format = question_format === "auto" || question_format == null
+      ? detectedFormat
+      : (question_format === "essay" ? "essay" : (question_format === "mixed" ? "mixed" : "choice"));
+    const ansTarget = format === "mixed" && choiceQs.length ? choiceQs : parsed;
+    const answeredCount = ansTarget.filter((q) => String(q.expected_answer ?? "").trim() !== "").length;
+    const detectedHasAnswer = ansTarget.length > 0 && answeredCount / ansTarget.length >= 0.3;
     const hasAnswer = has_answer === "auto" || has_answer == null
       ? detectedHasAnswer
       : has_answer === true || has_answer === 1 || has_answer === "true";
-    // question_format: choice | essay | "auto". auto: có dấu hiệu A-D -> choice, ngược lại essay.
-    const optCount = parsed.filter((q) => [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => String(o ?? "").trim() !== "")).length;
-    const detectedFormat = optCount / parsed.length >= 0.3 ? "choice" : "essay";
-    const format = question_format === "auto" || question_format == null
-      ? detectedFormat
-      : (question_format === "essay" ? "essay" : "choice");
     db.prepare("INSERT INTO checks(id,user_id,title,subject,grade,book_series,level_expect,group_kind,has_answer,question_format,quota_charged,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .run(id, userId, cleanTitle, cleanSubject, cleanGrade, cleanBookSeries || null, level, group, hasAnswer ? 1 : 0, format, parsed.length, "created", new Date().toISOString());
     const qins = db.prepare("INSERT INTO questions(id,check_id,ord,content,opt_a,opt_b,opt_c,opt_d,expected_answer,explanation) VALUES(?,?,?,?,?,?,?,?,?,?)");
     parsed.forEach((q, i) => qins.run(randomUUID(), id, i + 1, q.content ?? "", q.opt_a ?? "", q.opt_b ?? "", q.opt_c ?? "", q.opt_d ?? "", q.expected_answer ?? "", q.explanation ?? ""));
     consumeQuota(parsed.length, userId);
     res.json({ check_id: id, question_count: parsed.length, group_kind: group, book_series: cleanBookSeries || null, level_expect: level, has_answer: hasAnswer, answer_detected: detectedHasAnswer, question_format: format, format_detected: detectedFormat, quota_left: quota.unlimited ? null : quota.quota_left });
+  } catch (e) { next(e); }
+}
+
+// Endpoint wrapper cho POST /api/checks: khi khách chọn Chế độ Chuyên sâu ("deep") và có exam_text,
+// dùng AI phân tích cấu trúc đề trước để tách đúng câu hỏi và sửa lỗi ngắt dòng PDF.
+export async function createCheckWithAI(req, res, next) {
+  try {
+    const b = req.body ?? {};
+    const level = b.check_level || b.level_expect || "standard";
+    const hasExamText = typeof b.exam_text === "string" && b.exam_text.trim().length > 0;
+    const noPreParsed = !Array.isArray(b.questions) || b.questions.length === 0;
+    if (level === "deep" && hasExamText && noPreParsed && b.exam_text.length <= 20_000) {
+      const cfg = llmConfig();
+      if (cfg.hasKey) {
+        const aiQuestions = await parseExamWithAI(b.exam_text, {
+          subject: b.subject || "",
+          questionFormat: b.question_format || "auto",
+          cfg,
+        });
+        if (aiQuestions && aiQuestions.length > 0) {
+          req.body = { ...b, questions: aiQuestions };
+        }
+      }
+    }
+    return createCheck(req, res, next);
   } catch (e) { next(e); }
 }
 
@@ -219,7 +246,7 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
       q,
       ruleFindings,
       myCitations: citationsByQ.get(q.id) || null,
-      isInsufficient: ruleFindings.some((f) => f.category === "noi_dung_chua_du"),
+      isInsufficient: ruleFindings.some((f) => f.category === "noi_dung_chua_du" || f.category === "khong_phai_cau_hoi"),
       solver: null,
       solverNote: null,
     };
@@ -321,6 +348,7 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
             solver: it.solver,
             llm: null,
             cross: row.finding,
+            aiQuestionValid: row.aiQuestionValid,
             citations: it.myCitations,
           }));
           const anySolution = Boolean(row.primary || row.secondary);
@@ -386,10 +414,11 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
       if (!cfg.hasKey) { setAi.run(0, "chua_cau_hinh_key", q.id); continue; }
       if (deep && !deepCfg?.secondary?.hasKey) { setAi.run(0, "thieu_model_doi_chieu", q.id); }
       const needArgue = it.solver?.matchLetter && q.expected_answer && it.solver.matchLetter !== q.expected_answer;
+      const needQuestionCheck = it.ruleFindings.some((f) => f.category === "cau_chu");
       const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an"));
       const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
       const wantDeep = deep && aiLeft > 0;
-      if (!(needArgue || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
+      if (!(needArgue || needQuestionCheck || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
       if (aiLeft <= 0) { setAi.run(0, "het_ngan_sach_ai", q.id); continue; }
       aiLeft--;
       candidates.push(it);
@@ -400,11 +429,16 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
       progress: candidates.length ? 60 : 90,
     });
     await mapLimit(candidates, llmConc, async (it) => {
-      const blind = await solveBlind(it.q, it.myCitations);
+      const hasOpts = [it.q.opt_a, it.q.opt_b, it.q.opt_c, it.q.opt_d].some((o) => String(o ?? "").trim() !== "");
+      const isEssayQ = check.question_format === "essay" || (check.question_format === "mixed" && !hasOpts);
+      const blind = await solveBlind(it.q, it.myCitations, null, undefined, { isEssay: isEssayQ });
       let llm = null;
       if (!blind?.status) {
         if (it.q.expected_answer) {
           llm = await counterArgue(it.q, blind.answer || "", it.myCitations);
+          if (llm && typeof llm === "object" && llm.isQuestion === undefined && typeof blind?.isQuestion === "boolean") {
+            llm.isQuestion = blind.isQuestion;
+          }
         } else {
           llm = blind;
         }

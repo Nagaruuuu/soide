@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { createCheck, runCheck, createCheckJob, getCheckJob, getResults, review, getReport, removeCheck, listChecks, getMe } from "./checks.js";
+import { createCheckWithAI, runCheck, createCheckJob, getCheckJob, getResults, review, getReport, removeCheck, listChecks, getMe } from "./checks.js";
 import filesRouter from "./files.js";
 import validateRouter from "./validate.js";
 import aiReviewRouter from "./aiReview.js";
@@ -24,7 +24,7 @@ r.use(aiReviewRouter);
 r.use(aiSolveRouter);
 r.use(textbooksRouter);
 r.get("/checks", listChecks);
-r.post("/checks", createCheck);
+r.post("/checks", createCheckWithAI);
 r.post("/checks/preview", (req, res) => {
   const { exam_text = "" } = req.body ?? {};
   if (String(exam_text).length > 20_000) return res.status(413).json({ error_code: "INPUT_TOO_LONG", message_vi: "Nội dung quá dài (tối đa ~20.000 ký tự).", retryable: false });

@@ -1,37 +1,98 @@
 // Lỗi định dạng đánh số và tham chiếu: trùng số (error), nhảy số (warning —
 // có thể chủ ý bỏ câu), câu rỗng (error), đáp án trỏ câu không tồn tại (error).
 // Không kết luận lỗi chỉ vì khác mẫu trình bày.
-import { splitQuestionBlocks } from "../../parser/parser.js";
+import { splitQuestionBlocks, stripExamRubricFooter } from "../../parser/parser.js";
+import { contentBlocks } from "../blocks.js";
+
+const SECTION_BOUNDARY_RE = /^(?:phần\s+(?:[IVX]+|\d+|[A-D]\b)|part\s+(?:[IVX]+|\d+|[A-Z]\b)|section\s+(?:[IVX]+|\d+|[A-Z]\b)|đề\s+(?:số\s*)?\d+\b|(?:[IVX]+|[A-D])\.\s*(?:trắc\s*nghiệm|tự\s*luận|đúng\s*[- ]?sai|trả\s*lời\s*ngắn|đọc\s*[- ]?hiểu|làm\s*văn|language\s+focus|reading|writing|listening|speaking|phonetics|vocabulary|grammar|use\s+of\s+english)\b)/im;
+
+function assignQuestionSections(questions, examText, questionType) {
+  const secs = new Array(questions.length).fill(0);
+  const src = String(examText ?? "").trim() ? stripExamRubricFooter(String(examText)) : "";
+  const blocks = src ? contentBlocks(src) : [];
+
+  if (src && blocks.length === questions.length) {
+    let sec = 0;
+    let cursor = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      const probe = b.split("\n")[0].slice(0, 40).trim();
+      const idx = probe ? src.indexOf(probe, cursor) : -1;
+      if (idx >= 0) {
+        const gap = src.slice(cursor, idx);
+        if (i > 0 && SECTION_BOUNDARY_RE.test(gap)) sec++;
+        cursor = idx + b.length;
+      }
+      const bLines = b.split("\n");
+      const firstQLineIdx = bLines.findIndex((l) => /^\s*(?:câu|bài|question|\d+(?:\.\d+)?[.):\s])/i.test(l));
+      const headPart = firstQLineIdx > 0 ? bLines.slice(0, firstQLineIdx).join("\n") : "";
+      const tailPart = firstQLineIdx >= 0 ? bLines.slice(firstQLineIdx + 1).join("\n") : b;
+      if (i > 0 && headPart && SECTION_BOUNDARY_RE.test(headPart)) sec++;
+      secs[i] = sec;
+      if (tailPart && SECTION_BOUNDARY_RE.test(tailPart)) sec++;
+    }
+    return secs;
+  }
+
+  // Không có examText khớp block (vd gọi từ DB trong ai-review) với đề hỗn hợp:
+  // nếu đánh số khởi động lại về 1 sau khi đã có >= 2 câu -> sang phần mới (GDPT 2018 I/II/III).
+  if (questionType === "mixed") {
+    let sec = 0;
+    let maxInSec = 0;
+    for (let i = 0; i < questions.length; i++) {
+      const n = questions[i]._num;
+      if (n === 1 && maxInSec >= 2) {
+        sec++;
+        maxInSec = 0;
+      }
+      secs[i] = sec;
+      if (n != null && n > maxInSec) maxInSec = n;
+    }
+  }
+  return secs;
+}
 
 function issue(ruleId, severity, questionNumber, message, evidence, suggestion) {
   return { ruleId, severity, questionNumber, message, evidence, suggestion };
 }
 
 // questions đã parse (có _num) + exam_text (để bắt câu rỗng parser đã lọc bỏ).
-export function checkNumbering(questions = [], examText = "") {
+// Hỗ trợ đề nhiều phần GDPT 2018 (PHẦN I / PHẦN II / PHẦN III) đánh số lại từ Câu 1 ở mỗi phần.
+export function checkNumbering(questions = [], examText = "", { questionType = "single" } = {}) {
   const issues = [];
-  const counts = new Map();
-  for (const q of questions) {
-    if (q._num == null) continue;
-    counts.set(q._num, (counts.get(q._num) || 0) + 1);
-  }
-  for (const [num, c] of counts) {
-    if (c > 1) {
-      issues.push(issue("NUM_DUP", "error", num,
-        `Trùng số câu ${num} (${c} câu).`,
-        `Số ${num} xuất hiện ${c} lần trong đề.`,
-        "Đánh lại số thứ tự liên tục trước khi chấm/tính điểm."));
+  const sections = assignQuestionSections(questions, examText, questionType);
+  const bySec = new Map();
+  questions.forEach((q, i) => {
+    if (q._num == null) return;
+    const sec = sections[i] ?? 0;
+    if (!bySec.has(sec)) bySec.set(sec, new Map());
+    const secCounts = bySec.get(sec);
+    secCounts.set(q._num, (secCounts.get(q._num) || 0) + 1);
+  });
+  for (const secCounts of bySec.values()) {
+    for (const [num, c] of secCounts) {
+      if (c > 1) {
+        issues.push(issue("NUM_DUP", "error", num,
+          `Trùng số câu ${num} (${c} câu).`,
+          `Số ${num} xuất hiện ${c} lần trong cùng phần đề.`,
+          "Đánh lại số thứ tự liên tục trước khi chấm/tính điểm."));
+      }
     }
   }
-  const ords = [...counts.keys()].sort((a, b) => a - b);
-  for (let i = 1; i < ords.length; i++) {
-    if (ords[i] !== ords[i - 1] + 1) {
-      issues.push(issue("NUM_GAP", "warning", ords[i],
-        `Nhảy số từ câu ${ords[i - 1]} sang câu ${ords[i]}.`,
-        `Thiếu các số ${ords[i - 1] + 1}–${ords[i] - 1} trong dãy đánh số.`,
-        "Nếu bỏ câu chủ ý thì bỏ qua; nếu thiếu câu thật thì bổ sung."));
-      break; // chỉ báo 1 lần để khỏi spam
+  for (const secCounts of bySec.values()) {
+    const ords = [...secCounts.keys()].sort((a, b) => a - b);
+    let reportedGap = false;
+    for (let i = 1; i < ords.length; i++) {
+      if (ords[i] !== ords[i - 1] + 1) {
+        issues.push(issue("NUM_GAP", "warning", ords[i],
+          `Nhảy số từ câu ${ords[i - 1]} sang câu ${ords[i]}.`,
+          `Thiếu các số ${ords[i - 1] + 1}–${ords[i] - 1} trong dãy đánh số.`,
+          "Nếu bỏ câu chủ ý thì bỏ qua; nếu thiếu câu thật thì bổ sung."));
+        reportedGap = true;
+        break; // chỉ báo 1 lần mỗi phần để khỏi spam
+      }
     }
+    if (reportedGap) break;
   }
   // Câu rỗng: block đánh số có dấu phân cách nhưng không còn nội dung
   // (vd "Câu 5:" trơ trụi). Mảnh vụn split ("Câu 2" không dấu phân cách) thì bỏ qua.

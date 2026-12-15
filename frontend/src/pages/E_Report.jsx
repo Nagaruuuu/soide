@@ -357,44 +357,8 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
             </div>
           </div>
 
-          {/* Right Action Icons & Warning Badge */}
+          {/* Right Action Badge */}
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              <button
-                onClick={handleCopyMarkdown}
-                title="Chia sẻ / Sao chép"
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#4b5563",
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: 16,
-                  padding: 4,
-                }}
-              >
-                📤
-              </button>
-
-              <button
-                onClick={onBack}
-                title="Đóng / Quay lại"
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: "#6b7280",
-                  cursor: "pointer",
-                  fontSize: 16,
-                  padding: 4,
-                  lineHeight: 1,
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
             {/* Warning / OK Badge */}
             {hasWarnings ? (
               <div
@@ -698,23 +662,20 @@ export default function ReportPage({ checkId, onToast, onSelectCheck, onBack }) 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 10 }}>
                 <button
                   className="btn btn-secondary btn-sm"
+                  onClick={() => setEditingFinding(null)}
+                >
+                  Đóng
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
                   onClick={() => {
                     navigator.clipboard?.writeText?.(editingFinding.fix_suggestion || "");
-                    onToast?.("Đã sao chép nội dung sửa!");
+                    onToast?.("Đã sao chép gợi ý sửa!");
                     setEditingFinding(null);
                   }}
                 >
                   <IconCopy size={14} />
                   <span>Sao chép gợi ý sửa</span>
-                </button>
-                <button
-                  className="btn btn-primary btn-sm"
-                  onClick={() => {
-                    onToast?.("Đã áp dụng ghi chú sửa câu hỏi!");
-                    setEditingFinding(null);
-                  }}
-                >
-                  Áp dụng & Đóng
                 </button>
               </div>
             </div>

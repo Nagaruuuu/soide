@@ -15,12 +15,31 @@ export default function CheckResultsPanel({
     const CATEGORY_LABELS = {
       ok: "Đánh giá sơ bộ",
       on: "Đánh giá sơ bộ",
-      noi_dung_chua_du: "Nội dung chưa đủ",
+      noi_dung_chua_du: "Nội dung chưa đủ để đánh giá",
+      khong_phai_cau_hoi: "Không phải câu hỏi đề thi",
       dap_an_sai: "Sai lệch đáp án",
+      goi_y_dap_an: "Gợi ý đáp án",
       solver_khong_khop: "Không khớp lời giải mù",
-      thieu_thanh_phan: "Thiếu thành phần câu",
+      thieu_thanh_phan: "Thiếu phương án lựa chọn",
       phu_dinh_kep: "Phủ định kép / Dễ gây nhiễu",
       thieu_dap_an: "Thiếu đáp án",
+      dau_hoi_sai_vi_tri: "Dấu hỏi sai vị trí",
+      thieu_dau_hoi: "Thiếu dấu hỏi chấm",
+      cau_chu: "Chưa có dấu hỏi hoặc yêu cầu rõ ràng",
+      cau_qua_ngan: "Câu hỏi quá ngắn",
+      cau_dai: "Câu hỏi dài bất thường",
+      leech_do_dai: "Lệch độ dài phương án",
+      mo_ho: "Phương án dễ đoán mẹo",
+      mo_ho_soft: "Diễn đạt chưa cụ thể",
+      thieu_du_kien: "Thiếu hình / dữ kiện đính kèm",
+      thieu_don_vi: "Thiếu đơn vị đo",
+      trung_lap: "Câu hỏi có nguy cơ trùng lặp",
+      ngoai_pham_vi_sgk: "Ngoài phạm vi chương trình SGK",
+      thuat_ngu_khong_chuan_sgk: "Thuật ngữ chưa chuẩn SGK",
+      tu_khoa_test: "Chứa từ khóa nháp / thử nghiệm",
+      entropy_thap: "Chuỗi ký tự lặp / nghi spam",
+      phuong_an_dummy: "Phương án nháp / chưa hoàn thiện",
+      phuong_an_qua_ngan: "Các phương án quá ngắn",
       ambiguous: "Câu hỏi đa nghĩa / Mơ hồ",
       ai_ambiguous: "Câu hỏi đa nghĩa",
       ai_cross_mismatch: "Hai AI cùng lệch đáp án GV",
@@ -28,6 +47,12 @@ export default function CheckResultsPanel({
       ai_cross_partial: "Một AI lệch / chưa kết luận",
       ai_cross_suggest: "Gợi ý đáp án từ 2 AI",
       ai_cross_model_error: "AI lệch nhưng solver code khớp GV",
+      ai_cross_needs_review: "AI chưa đủ căn cứ kết luận",
+    };
+    const FORMAT_LABELS = {
+      choice: "Trắc nghiệm",
+      essay: "Tự luận",
+      mixed: "Hỗn hợp (Trắc nghiệm + Tự luận)",
     };
 
     const qs = resultsData.question_stats || null;
@@ -86,6 +111,9 @@ export default function CheckResultsPanel({
               <div style={{ fontSize: 13, color: "#6b7280", marginTop: 2 }}>
                 Môn: <strong>{resultsData.check?.subject}</strong> {resultsData.check?.grade ? `(Lớp ${resultsData.check.grade})` : ""} •{" "}
                 <strong>{resultsData.questions.length}</strong> câu hỏi
+                {resultsData.check?.question_format && FORMAT_LABELS[resultsData.check.question_format] && (
+                  <span> • Dạng: <strong>{FORMAT_LABELS[resultsData.check.question_format]}</strong></span>
+                )}
                 {crossChecked > 0 && (
                   <span style={{ color: "#0f766e", fontWeight: 700 }}>
                     {" "}• Đã đối chiếu chéo {crossChecked}/{resultsData.questions.length} câu
@@ -255,7 +283,7 @@ export default function CheckResultsPanel({
               );
               return (
                 <div key={q.id} className="question-card">
-                <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
+                <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 6 }}>
                   <span
                     style={{
                       background: "#111827",
@@ -265,12 +293,13 @@ export default function CheckResultsPanel({
                       padding: "2px 7px",
                       borderRadius: 4,
                       flexShrink: 0,
+                      marginTop: 2,
                     }}
                   >
                     Câu {q.ord}
                   </span>
-                  <span style={{ fontSize: 14.5, fontWeight: 700, color: "#111827", lineHeight: 1.45 }}>
-                    {q.content}
+                  <span style={{ fontSize: 14.5, fontWeight: 400, color: q.content ? "#111827" : "#6b7280", fontStyle: q.content ? "normal" : "italic", lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
+                    {q.content || "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
                   </span>
                 </div>
 
@@ -316,46 +345,53 @@ export default function CheckResultsPanel({
                 )}
 
                 {/* Đối chiếu chéo: hiện đúng dữ liệu 2 solver, không suy diễn */}
-                {q.ai_cross_check && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      marginBottom: 8,
-                      padding: "9px 12px",
-                      background: "#f8fafc",
-                      border: "1px solid #e2e8f0",
-                      borderRadius: 8,
-                      fontSize: 12.5,
-                      color: "#334155",
-                      lineHeight: 1.55,
-                    }}
-                  >
-                    <div style={{ fontWeight: 800, color: "#0f766e", marginBottom: 3 }}>
-                      Đối chiếu chéo 2 AI
-                    </div>
-                    <div>
-                      {q.ai_cross_check.primary_model}:{" "}
-                      {q.ai_cross_check.primary_answer
-                        ? `chọn ${q.ai_cross_check.primary_answer}`
-                        : `không kết luận (${q.ai_cross_check.primary_status || "lỗi"})`}
-                      {" · "}
-                      {q.ai_cross_check.secondary_model}:{" "}
-                      {q.ai_cross_check.secondary_answer
-                        ? `chọn ${q.ai_cross_check.secondary_answer}`
-                        : `không kết luận (${q.ai_cross_check.secondary_status || "lỗi"})`}
-                      {q.ai_cross_check.expected_answer ? ` · GV: ${q.ai_cross_check.expected_answer}` : ""}
-                    </div>
-                    {q.ai_cross_check.adjudicator_verdict && (
-                      <div style={{ marginTop: 2, fontWeight: 600 }}>
-                        Trọng tài: {q.ai_cross_check.adjudicator_verdict === "inconclusive"
-                          ? "chưa kết luận"
-                          : q.ai_cross_check.adjudicator_verdict === "teacher_correct"
-                          ? "nghiêng về đáp án GV"
-                          : "nghiêng về đáp án khác"}
+                {q.ai_cross_check && (() => {
+                  const hasChoices = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => Boolean(o && String(o).trim()));
+                  const verb = hasChoices ? "chọn" : "gợi ý";
+                  return (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        marginBottom: 8,
+                        padding: "9px 12px",
+                        background: "#f8fafc",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: 8,
+                        fontSize: 12.5,
+                        color: "#334155",
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, color: "#0f766e", marginBottom: 4 }}>
+                        Đối chiếu chéo 2 AI
                       </div>
-                    )}
-                  </div>
-                )}
+                      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                        <div>
+                          • <strong>{q.ai_cross_check.primary_model}:</strong>{" "}
+                          {q.ai_cross_check.primary_answer
+                            ? `${verb} ${q.ai_cross_check.primary_answer}`
+                            : `không kết luận (${q.ai_cross_check.primary_status || "lỗi"})`}
+                        </div>
+                        <div>
+                          • <strong>{q.ai_cross_check.secondary_model}:</strong>{" "}
+                          {q.ai_cross_check.secondary_answer
+                            ? `${verb} ${q.ai_cross_check.secondary_answer}`
+                            : `không kết luận (${q.ai_cross_check.secondary_status || "lỗi"})`}
+                          {q.ai_cross_check.expected_answer ? ` · Đáp án GV: ${q.ai_cross_check.expected_answer}` : ""}
+                        </div>
+                      </div>
+                      {q.ai_cross_check.adjudicator_verdict && (
+                        <div style={{ marginTop: 4, fontWeight: 600 }}>
+                          Trọng tài: {q.ai_cross_check.adjudicator_verdict === "inconclusive"
+                            ? "chưa kết luận"
+                            : q.ai_cross_check.adjudicator_verdict === "teacher_correct"
+                            ? "nghiêng về đáp án GV"
+                            : "nghiêng về đáp án khác"}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Hướng dẫn giáo viên khi nội dung chưa đủ để đánh giá */}
                 {q.findings?.some((f) => f.category === "noi_dung_chua_du") && (

@@ -18,7 +18,7 @@ function lettersOf(ans) {
 }
 
 // ANS_MISSING: thiếu đáp án khi đề được cho biết là có đáp án.
-export function checkMissingAnswers(questions = [], { hasAnswerKey = false } = {}) {
+export function checkMissingAnswers(questions = [], { hasAnswerKey = false, questionType = "single" } = {}) {
   const issues = [];
   const skipped = [];
   if (!hasAnswerKey) {
@@ -26,6 +26,7 @@ export function checkMissingAnswers(questions = [], { hasAnswerKey = false } = {
     return { issues, skipped };
   }
   questions.forEach((q, i) => {
+    if (questionType === "mixed" && !presentLabels(q).length) return; // tự luận / trả lời ngắn không có bảng đáp án A-F
     const num = q._num ?? i + 1;
     if (!String(q.expected_answer ?? "").trim()) {
       issues.push(issue("ANS_MISSING", "error", num,
@@ -47,6 +48,8 @@ export function checkAnswerValidity(questions = [], { questionType = "single" } 
     if (!raw) return; // do ANS_MISSING xử lý
     const labels = presentLabels(q);
     if (questionType === "essay") return;
+    if (questionType === "mixed" && !labels.length) return; // tự luận / trả lời ngắn
+    if (questionType === "mixed" && /^(?:đ|s|đúng|sai|t|f|true|false)(?:[\s,;\/\-]+(?:đ|s|đúng|sai|t|f|true|false))*$/i.test(raw)) return;
     if (questionType === "true_false") {
       // Đáp án Đ/S không nằm trong A-F: chấp nhận, chỉ kiểm khi là 1 chữ cái A-F
       if (/^[A-F]$/i.test(raw) && labels.length && !labels.includes(raw.toUpperCase())) {
@@ -72,6 +75,7 @@ export function checkAnswerValidity(questions = [], { questionType = "single" } 
         "Xác nhận: đề nhiều đáp án thật (đổi questionType=multi) hay gõ thừa."));
       return;
     }
+    if (questionType === "mixed" && labels.size === 0) return; // tự luận / trả lời ngắn không so với nhãn A-F
     for (const L of new Set(letters)) {
       if (!labels.includes(L)) {
         issues.push(issue("ANS_INVALID", "error", num,
@@ -121,6 +125,7 @@ export function checkRawAnswers(examText = "", { questionType = "single", hasAns
         "Xác nhận: đề nhiều đáp án thật (đổi questionType=multi) hay gõ thừa."));
       return;
     }
+    if (questionType === "mixed" && labels.size === 0) return; // tự luận / trả lời ngắn không so với nhãn A-F
     for (const L of new Set(letters)) {
       if (!labels.has(L)) {
         issues.push(issue("ANS_INVALID", "error", num,

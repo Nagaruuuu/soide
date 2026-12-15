@@ -40,9 +40,19 @@ export const SYSTEM_SOLVER = [
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
-  '  {"answer":"A|B|C|D","steps":"lời giải ngắn gọn","confidence":"thấp|vừa|cao"}',
+  '  {"answer":"A|B|C|D","steps":"lời giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
+  "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là đoạn văn thiếu câu hỏi.",
   "- Nếu đề thiếu dữ kiện để giải: answer trùng nội dung câu hỏi, confidence \"thấp\",",
   '  steps ghi rõ "thiếu dữ kiện" — KHÔNG được bịa đáp án.',
+].join("\n");
+
+export const SYSTEM_SOLVER_ESSAY = [
+  "Bạn là giáo viên ra đề, giải câu hỏi tự luận / thực hành độc lập.",
+  "QUY TẮC:",
+  "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
+  '  {"answer":"tóm tắt kết quả hoặc hướng dẫn giải chính","steps":"các bước giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
+  "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập tự luận có yêu cầu rõ ràng; false nếu chỉ là danh sách/bảng hành chính/đoạn văn thiếu yêu cầu.",
 ].join("\n");
 
 export const SYSTEM_ARGUE = [
@@ -51,7 +61,8 @@ export const SYSTEM_ARGUE = [
   "- Chỉ trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"category":"...","evidence":"...","suggested_answer":"B",',
   '   "fix_suggestion":"...","severity":"blocker|review|hint|ok",',
-  '   "confidence":"thấp|vừa|cao"}',
+  '   "confidence":"thấp|vừa|cao","isQuestion":true}',
+  "- isQuestion: true nếu đề thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu thiếu câu hỏi hoặc yêu cầu làm bài.",
   "- KIỂM TRA ĐỘ BÁM SÁT SGK: Nếu có danh sách <references> từ SGK:",
   "  + Hãy đối chiếu từng câu chữ, định nghĩa trong khung Ghi nhớ / Khái niệm của SGK với phương án đúng của giáo viên.",
   "  + Nếu phương án đúng dùng định nghĩa diễn giải tự do từ tài liệu bên ngoài (Wikipedia, giáo trình đại học, chuyên ngành CNTT...) thay vì dùng đúng định nghĩa chuẩn trong SGK (ví dụ: SGK định nghĩa 'Phần mềm độc hại là phần mềm viết ra với ý đồ xấu, gây ra các tác động không mong muốn', nhưng đề thi lại viết diễn giải khác): BẮT BUỘC trả về `severity: \"review\"`, `category: \"thuat_ngu_khong_chuan_sgk\"`, trích dẫn chính xác định nghĩa trong SGK và hướng dẫn sửa lại phương án theo đúng SGK.",
@@ -69,11 +80,14 @@ function refsOf(citations, refsBlock) {
   return referencesBlock(citations || []);
 }
 
-export function solverPrompt(q, citations = null, refsBlock = null) {
+export function solverPrompt(q, citations = null, refsBlock = null, { isEssay = false } = {}) {
   const refs = refsOf(citations, refsBlock);
+  const opts = isEssay
+    ? ""
+    : `\nA. ${q.opt_a}\nB. ${q.opt_b}\nC. ${q.opt_c}\nD. ${q.opt_d}`;
   return {
-    system: SYSTEM_SOLVER,
-    user: `Đề: ${q.content}\nA. ${q.opt_a}\nB. ${q.opt_b}\nC. ${q.opt_c}\nD. ${q.opt_d}${refs ? `\n${refs}` : ""}`,
+    system: isEssay ? SYSTEM_SOLVER_ESSAY : SYSTEM_SOLVER,
+    user: `Đề: ${q.content}${opts}${refs ? `\n${refs}` : ""}`,
   };
 }
 
@@ -94,7 +108,7 @@ export function arguePrompt(q, solverAns, citations = null, refsBlock = null) {
 }
 
 // ---- Gọi Gemini thật ----
-async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig() } = {}) {
+export async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig() } = {}) {
   if (!cfg.hasKey) {
     throw aiError("NO_KEY", "Chưa cấu hình LLM_API_KEY — chỉ dùng rules.", 400, false);
   }
@@ -160,26 +174,27 @@ async function withRetry(fn, tries = 2) {
   throw last;
 }
 
-export async function solveBlind(question, citations = null, refsBlock = null, cfg = llmConfig()) {
+export async function solveBlind(question, citations = null, refsBlock = null, cfg = llmConfig(), { isEssay = false } = {}) {
   if (!cfg.hasKey) return { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." };
-  const cacheKey = buildQuestionCacheKey({ mode: "solve", model: cfg.model, question, citations });
+  const cacheKey = buildQuestionCacheKey({ mode: isEssay ? "solve-essay" : "solve", model: cfg.model, question, citations });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
   try {
     const out = await withRetry(async () => {
-      const p = solverPrompt(question, citations, refsBlock);
+      const p = solverPrompt(question, citations, refsBlock, { isEssay });
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
         const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg });
+        const validated = isEssay ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text);
         return {
-          ...validateSolverJSON(r.text),
+          ...validated,
           usage: { inputTokens: r.inputTokens, outputTokens: r.outputTokens, latencyMs: r.latencyMs },
         };
       } finally {
         done();
       }
     });
-    setCachedAiResult(cacheKey, { model: cfg.model, mode: "solve", result: out });
+    setCachedAiResult(cacheKey, { model: cfg.model, mode: isEssay ? "solve-essay" : "solve", result: out });
     return out;
   } catch (e) {
     return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
@@ -230,7 +245,7 @@ function fallbackResult(e, note) {
 // Parse phải BỌC LỖI: nếu model trả text rác thì JSON.parse ném SyntaxError KHÔNG có
 // `code`, và withRetry chỉ retry khi code === "LLM_BAD_JSON" -> trước đây JSON hỏng
 // không được retry (lỗi đã sửa).
-function parseJsonLoose(text) {
+export function parseJsonLoose(text) {
   let s = String(text ?? "").trim();
   const fence = s.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fence) s = fence[1];
@@ -252,7 +267,25 @@ export function validateSolverJSON(o) {
   if (!obj || !["A", "B", "C", "D"].includes(String(obj.answer || "").toUpperCase()) || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
     throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
   }
-  return { answer: String(obj.answer).toUpperCase(), steps: obj.steps, confidence: obj.confidence };
+  return {
+    answer: String(obj.answer).toUpperCase(),
+    steps: obj.steps,
+    confidence: obj.confidence,
+    ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
+  };
+}
+
+export function validateEssaySolverJSON(o) {
+  const obj = parseJsonLoose(o);
+  if (!obj || typeof obj.answer !== "string" || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
+    throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
+  }
+  return {
+    answer: obj.answer.trim().slice(0, 400),
+    steps: obj.steps,
+    confidence: obj.confidence,
+    ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
+  };
 }
 
 export function validateFindingJSON(o) {
@@ -261,5 +294,9 @@ export function validateFindingJSON(o) {
     && SEV.includes(obj.severity) && CONF.includes(obj.confidence)
     && (obj.verification_method === undefined || VER.includes(obj.verification_method));
   if (!ok) throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
-  return { ...obj, verification_method: obj.verification_method || "llm-suggest" };
+  return {
+    ...obj,
+    verification_method: obj.verification_method || "llm-suggest",
+    ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
+  };
 }

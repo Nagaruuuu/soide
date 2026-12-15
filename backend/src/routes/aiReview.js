@@ -35,10 +35,13 @@ r.post("/checks/:id/ai-review", async (req, res, next) => {
       e.status = 400; e.code = "INPUT_EMPTY";
       throw e;
     }
+    const resolvedType = b.questionType
+      || (check.question_format === "essay" ? "essay" : (check.question_format === "mixed" ? "mixed" : "single"));
+    const resolvedHasAnswer = b.hasAnswerKey != null ? b.hasAnswerKey === true : Boolean(check.has_answer);
     const v = validateExam({
       questions: dbQs,
-      questionType: b.questionType || "single",
-      hasAnswerKey: b.hasAnswerKey === true,
+      questionType: resolvedType,
+      hasAnswerKey: resolvedHasAnswer,
     });
     // RAG opt-in (mặc định tắt): trích dẫn sách khớp môn/lớp vào prompt
     const referencesUsed = {};

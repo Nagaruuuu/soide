@@ -49,9 +49,9 @@ function answerOf(s) {
   return solved(s) ? String(s.answer).trim() : null;
 }
 
-function fmtModel(s, name) {
+function fmtModel(s, name, isEssay = false) {
   if (!s) return `${name}: không có kết quả`;
-  if (solved(s)) return `${name}: chọn ${String(s.answer).trim()}`;
+  if (solved(s)) return `${name}: ${isEssay ? "gợi ý" : "chọn"} ${String(s.answer).trim()}`;
   return `${name}: không kết luận (${s.status || "không rõ"})`;
 }
 
@@ -60,10 +60,10 @@ function snippet(s) {
   return t ? t.slice(0, 240) : "";
 }
 
-function buildEvidence({ primary, secondary, expectedAnswer, codeAnswer, primaryModel, secondaryModel, conclusion }) {
+function buildEvidence({ primary, secondary, expectedAnswer, codeAnswer, primaryModel, secondaryModel, conclusion, isEssay = false }) {
   const lines = [
-    fmtModel(primary, primaryModel),
-    fmtModel(secondary, secondaryModel),
+    fmtModel(primary, primaryModel, isEssay),
+    fmtModel(secondary, secondaryModel, isEssay),
     expectedAnswer ? `Đáp án GV: ${expectedAnswer}` : "Đề không kèm đáp án",
   ];
   if (codeAnswer) lines.push(`Solver code: ${codeAnswer}`);
@@ -96,6 +96,7 @@ export function crossCheckSolution({
   codeResult = null,
   primaryModel = "Gemini",
   secondaryModel = "DeepSeek",
+  isEssay = false,
 } = {}) {
   const expRaw = String(expectedAnswer ?? "").trim();
   const exp = normLetter(expRaw);
@@ -104,7 +105,7 @@ export function crossCheckSolution({
   const pLetter = normLetter(pa);
   const sLetter = normLetter(sa);
   const codeAnswer = normLetter(codeResult?.matchLetter) || null;
-  const evidenceBase = { primary, secondary, expectedAnswer: expRaw, codeAnswer, primaryModel, secondaryModel };
+  const evidenceBase = { primary, secondary, expectedAnswer: expRaw, codeAnswer, primaryModel, secondaryModel, isEssay };
 
   // ---------- Có đáp án GV ----------
   if (expRaw) {
@@ -250,6 +251,17 @@ export function crossCheckSolution({
     });
   }
   if (pa != null && sa != null) {
+    if (isEssay) {
+      return result({
+        verdict: "match",
+        severity: null,
+        category: "ai_cross_essay_ok",
+        evidence: buildEvidence({
+          ...evidenceBase,
+          conclusion: "Câu tự luận: cả 2 model độc lập đều đã giải và nhận xét hợp lệ (không so khớp chuỗi tuyệt đối như trắc nghiệm).",
+        }),
+      });
+    }
     const same = exp ? pLetter === sLetter : normText(pa) === normText(sa);
     if (same) {
       const alt = pLetter || pa;

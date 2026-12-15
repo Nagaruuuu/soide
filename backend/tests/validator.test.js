@@ -134,3 +134,64 @@ test("multi: đáp án nhiều chữ cái không báo ANS_INVALID", () => {
   });
   assert.ok(!ids(out).filter((id) => id === "ANS_INVALID").length || out.issues.every((i) => i.ruleId !== "ANS_INVALID" || i.severity !== "error"));
 });
+
+// ---------- đề hỗn hợp GDPT 2018 & raw option math edge ----------
+test("mixed (GDPT 2018): 3 phần I/II/III đánh lại Câu 1 không báo NUM_DUP hay CHOICE_MISSING; câu lỗi vẫn bắt đúng", () => {
+  const gdpt2018 = [
+    "PHẦN I. Thí sinh trả lời từ câu 1 đến câu 2.",
+    "Câu 1: Tập xác định của hàm số y = ln x là",
+    "A. (0; +∞). B. R. C. [0; +∞). D. R\\{0}.",
+    "Câu 2: Đạo hàm của sin x là",
+    "A. cos x. B. -cos x. C. sin x. D. -sin x.",
+    "PHẦN II. Câu trắc nghiệm đúng sai.",
+    "Câu 1: Cho hàm số f(x) = x^2.",
+    "a) f(0) = 0.",
+    "b) f(1) = 1.",
+    "c) f(-1) = -1.",
+    "d) Hàm số đồng biến trên R.",
+    "PHẦN III. Câu trắc nghiệm trả lời ngắn.",
+    "Câu 1: Tính tổng hai nghiệm của phương trình x^2 - 5x + 6 = 0.",
+    "Câu 2: Tìm giá trị lớn nhất của biểu thức 10 - x^2.",
+    "Đáp án",
+    "1A 2A",
+  ].join("\n");
+  const clean = validateExam({ exam_text: gdpt2018, questionType: "mixed", hasAnswerKey: true });
+  assert.equal(clean.validatedQuestions, 5);
+  assert.equal(clean.summary.error, 0, JSON.stringify(clean.issues));
+  assert.ok(!ids(clean).includes("NUM_DUP"));
+  assert.ok(!ids(clean).includes("CHOICE_MISSING"));
+  assert.ok(!ids(clean).includes("ANS_MISSING"));
+
+  // Khi truyền questions[] trực tiếp (luồng aiReview) vẫn bắt thiếu D nếu là câu có lựa chọn & bắt trùng số trong cùng phần
+  const partialDb = validateExam({
+    questionType: "mixed",
+    questions: [
+      { _num: 1, content: "Câu trắc nghiệm thiếu D?", opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "" },
+      { _num: 2, content: "Câu đủ?", opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" },
+      { _num: 2, content: "Trùng số 2 cùng phần?", opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" },
+      { _num: 1, content: "Câu tự luận phần sau." },
+    ],
+  });
+  assert.ok(ids(partialDb).includes("CHOICE_MISSING"));
+  assert.ok(ids(partialDb).includes("NUM_DUP"));
+
+  // Math a)bằng không bị checkRawOptionProblems bắt nhầm là lặp nhãn A với A.3.B.
+  const mathLabelEdge = [
+    "Câu 11. Cho a là số thực dương. Giá trị của biểu thức P = log",
+    "a",
+    "(a·³√",
+    "a)bằng",
+    "A.3.B.",
+    "1",
+    "3",
+    ".C.",
+    "2",
+    "3",
+    ".D.",
+    "3",
+    "2",
+    ".",
+  ].join("\n");
+  const outMath = validateExam({ exam_text: mathLabelEdge, questionType: "single" });
+  assert.ok(!ids(outMath).includes("LABEL_DUP"), JSON.stringify(outMath.issues));
+});

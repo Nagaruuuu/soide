@@ -66,9 +66,12 @@ export async function runCrossCheck({
     }
     const citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
     const codeResult = codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id];
+    const hasAnyOpt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => String(o ?? "").trim() !== "");
+    const isEssay = scope?.questionType === "essay" || (!hasAnyOpt && !String(q.expected_answer ?? "").trim());
+    const qScope = { ...scope, questionType: isEssay ? "essay" : "choice" };
     const [p, s] = await Promise.all([
-      solveOne({ question: q, scope, provider: primaryProvider, cfg: primaryCfg, citations, codeResult }),
-      solveOne({ question: q, scope, provider: secondaryProvider, cfg: secondaryCfg, citations, codeResult }),
+      solveOne({ question: q, scope: qScope, provider: primaryProvider, cfg: primaryCfg, citations, codeResult }),
+      solveOne({ question: q, scope: qScope, provider: secondaryProvider, cfg: secondaryCfg, citations, codeResult }),
     ]);
     const pCost = costOf(p.usage, primaryCfg);
     const sCost = costOf(s.usage, secondaryCfg);
@@ -87,6 +90,7 @@ export async function runCrossCheck({
       codeResult,
       primaryModel: primaryProvider?.name || "Model 1",
       secondaryModel: secondaryProvider?.name || "Model 2",
+      isEssay,
     });
 
     let adjudication = null;
@@ -125,7 +129,15 @@ export async function runCrossCheck({
       }
     }
 
-    const skipFinding = skipFindingQuestionIds.has(q.id);
+    const pIsQ = p.solution?.isQuestion;
+    const sIsQ = s.solution?.isQuestion;
+    let aiQuestionValid;
+    if (pIsQ === false && sIsQ === false) aiQuestionValid = false;
+    else if ((pIsQ === false || sIsQ === false) && p.solution?.status !== "solved" && s.solution?.status !== "solved") aiQuestionValid = false;
+    else if (pIsQ === true || sIsQ === true) aiQuestionValid = true;
+    else if (p.solution?.status === "solved" || s.solution?.status === "solved") aiQuestionValid = true;
+
+    const skipFinding = skipFindingQuestionIds.has(q.id) || aiQuestionValid === false;
     const finding = cross.severity && !skipFinding ? {
       severity: cross.severity,
       category: cross.category,
@@ -143,6 +155,7 @@ export async function runCrossCheck({
       secondary: s,
       cross,
       finding,
+      aiQuestionValid,
       adjudication,
       pCost,
       sCost,
@@ -165,6 +178,7 @@ export async function runCrossCheck({
       secondaryError: r.secondary?.error || null,
       cross: r.cross,
       finding: r.finding,
+      aiQuestionValid: r.aiQuestionValid,
       adjudication: r.adjudication,
     });
   }

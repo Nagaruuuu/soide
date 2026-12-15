@@ -22,13 +22,34 @@ export function citationLabel(citations = []) {
 }
 
 export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
-  // Nếu nội dung chưa đủ để đánh giá: CHỈ trả duy nhất 1 warning này, không chạy thêm solver/LLM hay kết luận sai
+  // Nếu không phải câu hỏi đề thi hoặc nội dung chưa đủ: CHỈ trả duy nhất 1 warning này
+  const nonQuestionFinding = ruleFindings.find((f) => f.category === "khong_phai_cau_hoi");
+  if (nonQuestionFinding) {
+    return [nonQuestionFinding];
+  }
   const insufficientFinding = ruleFindings.find((f) => f.category === "noi_dung_chua_du");
   if (insufficientFinding) {
     return [insufficientFinding];
   }
 
-  const out = [...ruleFindings];
+  const aiQuestionValid = typeof extra.aiQuestionValid === "boolean"
+    ? extra.aiQuestionValid
+    : (typeof extra.llm?.isQuestion === "boolean" ? extra.llm.isQuestion : undefined);
+  if (aiQuestionValid === false) {
+    return [{
+      severity: "warning",
+      category: "khong_phai_cau_hoi",
+      title: "Không phải câu hỏi đề thi",
+      evidence: "AI xác nhận nội dung này không phải câu hỏi hay bài tập (có thể là danh sách, bảng biểu, tiêu đề hoặc văn bản hành chính bị tách nhầm).",
+      fix_suggestion: "Bỏ qua mục này hoặc loại khỏi danh sách kiểm tra.",
+      verification_method: "llm-suggest",
+      confidence: "cao",
+      expected_answer: q.expected_answer || "",
+      suggested_answer: "",
+    }];
+  }
+
+  const out = ruleFindings.filter((f) => !(aiQuestionValid === true && f.category === "cau_chu"));
   const group = check.group_kind || "H";
 
   // AI Reviewer: high/medium/low -> review/hint/hint. AI KHÔNG bao giờ blocker.

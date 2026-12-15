@@ -49,8 +49,9 @@ NGUYÊN TẮC BẮT BUỘC:
 - reasoningSummary ngắn gọn, đủ để giáo viên hiểu cách giải (tối đa ~5 dòng).
 - alternativeAnswers: chỉ ghi đáp án khác KHI có căn cứ cụ thể (kèm điều kiện trong assumptions).
 - verificationMethod: "computed" nếu tự nhẩm số học chắc chắn; "reference" chỉ khi đề đã cho nguồn; còn lại "model-reasoning".
+- isQuestion: true nếu nội dung thực sự là câu hỏi hoặc bài tập có yêu cầu rõ ràng (kể cả khi thiếu dấu '?'); false nếu KHÔNG PHẢI câu hỏi đề thi (vd: danh sách cán bộ, bảng phân công, số điện thoại, tiêu đề, thông báo, văn bản hành chính). Khi isQuestion=false, đặt status="unsupported", answer=null và ghi rõ đây là văn bản gì trong reasoningSummary.
 - KHÔNG trả trường confidence dưới mọi hình thức.
-CHỈ trả JSON: {"questionNumber": <số câu>, "status": "solved|ambiguous|insufficient_information|unsupported|failed", "answer": "<A/B/C/D hoặc kết quả tự luận, null nếu không kết luận>", "reasoningSummary": "<cách giải>", "assumptions": [], "alternativeAnswers": [], "verificationMethod": "computed|reference|model-reasoning", "warnings": []}`;
+CHỈ trả JSON: {"questionNumber": <số câu>, "isQuestion": true, "status": "solved|ambiguous|insufficient_information|unsupported|failed", "answer": "<A/B/C/D hoặc kết quả tự luận, null nếu không kết luận>", "reasoningSummary": "<cách giải>", "assumptions": [], "alternativeAnswers": [], "verificationMethod": "computed|reference|model-reasoning", "warnings": []}`;
 
 export function buildSolverUser(sanitized) {
   const { question, scope } = sanitized;

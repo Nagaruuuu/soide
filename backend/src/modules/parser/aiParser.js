@@ -1,0 +1,64 @@
+// Phân tích cấu trúc đề bằng AI cho Chế độ Chuyên sâu:
+// - Tách đúng các câu hỏi thực sự (không tách nhầm mục con / bảng biểu / văn bản mẫu bên trong đề).
+// - Nối lại các từ/dòng bị pdf-parse ngắt sai, đồng thời giữ nguyên cấu trúc xuống dòng & thụt lề (- / o).
+import { llmConfig, callLLM, parseJsonLoose } from "../llm/provider.js";
+import { withTimeout } from "../aiReview/provider.js";
+
+const SYSTEM_PARSE = [
+  "Bạn là chuyên gia phân tích cấu trúc đề thi tiếng Việt.",
+  "NHIỆM VỤ: Từ văn bản đề thi thô (có thể trích xuất từ PDF/Word bị ngắt dòng lỗi), hãy tách ĐÚNG danh sách các câu hỏi/bài tập.",
+  "QUY TẮC BẮT BUỘC:",
+  "- Chỉ tách các câu hỏi/bài tập chính thức (vd: Câu 1, Câu 2, Bài 1, Bài 2, hoặc 1.1, 1.2, 1.3...).",
+  "- Nếu đề có các câu hỏi đánh số dạng 1.1, 1.2, 1.3... kèm phương án A/B/C/D thì MỖI mục 1.1, 1.2, 1.3... là MỘT câu hỏi riêng biệt, phải tách đầy đủ từng câu!",
+  "- KHÔNG tách nhầm các mục con (1., 2., 3., a., b.) hoặc văn bản mẫu/bảng danh sách nằm BÊN TRONG đề bài (vd: GIẤY TRIỆU TẬP, danh sách cán bộ, bảng điểm...) thành câu hỏi riêng — phải giữ nguyên chúng trong trường `content` của câu hỏi chứa nó.",
+  "- Bỏ phần tiêu đề chung của đề/phần thi ở đầu nếu không thuộc câu hỏi (vd: 'PHẦN I: SOẠN THẢO VĂN BẢN MS WORD (30 điểm)'), nhưng giữ lại tên/yêu cầu câu hỏi.",
+  "- Nối lại các từ/câu bị PDF ngắt dòng sai (vd: 'Phầ\\nn' -> 'Phần', 'N\\nguyễn' -> 'Nguyễn', '“\\nĐẠI HỌC”' -> '“ĐẠI HỌC”', 'Dãn dòng\\ndưới' -> 'Dãn dòng dưới').",
+  "- GIỮ NGUYÊN xuống dòng giữa các ý khác nhau và giữ thụt lề cấu trúc (vd: dòng ý chính bắt đầu bằng '- ...', ý con thụt 2 khoảng trắng '  o ...').",
+  "- Nếu câu là trắc nghiệm có A/B/C/D: tách vào opt_a, opt_b, opt_c, opt_d và expected_answer (nếu có). Nếu là tự luận/thực hành: để opt_a..d rỗng.",
+  '- Trả về DUY NHẤT JSON hợp lệ: {"questions":[{"content":"...","opt_a":"","opt_b":"","opt_c":"","opt_d":"","expected_answer":"","explanation":""}]}',
+].join("\n");
+
+export async function parseExamWithAI(examText, { subject = "", questionFormat = "auto", cfg = llmConfig() } = {}) {
+  const text = String(examText || "").trim();
+  if (!text || !cfg?.hasKey) return null;
+
+  const { signal, done } = withTimeout(Math.max(cfg.timeoutMs || 20000, 45000));
+  try {
+    const user = [
+      subject ? `Môn: ${subject}` : "",
+      questionFormat && questionFormat !== "auto" ? `Định dạng dự kiến: ${questionFormat}` : "",
+      "Văn bản đề thi:",
+      text,
+    ].filter(Boolean).join("\n");
+
+    const res = await callLLM({
+      system: SYSTEM_PARSE,
+      user,
+      maxTokens: Math.max(cfg.maxTokensArgue || 800, 8192),
+      signal,
+      cfg,
+    });
+    const parsed = parseJsonLoose(res.text);
+    const list = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : null);
+    if (!list || list.length === 0) return null;
+
+    const clean = list
+      .map((q) => ({
+        content: String(q?.content ?? "").trim(),
+        opt_a: String(q?.opt_a ?? "").trim(),
+        opt_b: String(q?.opt_b ?? "").trim(),
+        opt_c: String(q?.opt_c ?? "").trim(),
+        opt_d: String(q?.opt_d ?? "").trim(),
+        expected_answer: String(q?.expected_answer ?? "").trim().toUpperCase(),
+        explanation: String(q?.explanation ?? "").trim(),
+      }))
+      .filter((q) => q.content.length > 0);
+
+    return clean.length > 0 ? clean : null;
+  } catch (e) {
+    console.error("[aiParser] lỗi phân tích cấu trúc đề, fallback về parser thường:", e?.code || e?.message || e);
+    return null;
+  } finally {
+    done();
+  }
+}

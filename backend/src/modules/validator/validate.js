@@ -10,7 +10,7 @@ import { checkNumbering, checkAnswerRefs, parseAnswerTable } from "./rules/forma
 import { checkMissingAnswers, checkAnswerValidity, checkRawAnswers } from "./rules/answer.js";
 import { checkArithmetic, checkTotals } from "./rules/arithmetic.js";
 
-const VALID_TYPES = new Set(["single", "multi", "true_false", "essay"]);
+const VALID_TYPES = new Set(["single", "multi", "true_false", "essay", "mixed"]);
 
 // Rule nào chạy cho loại câu nào. essay chỉ kiểm khung (trùng/numbering).
 function registryFor(questionType) {
@@ -69,11 +69,13 @@ export function validateExam(input = {}) {
   if (!mergedKey && text) mergedKey = parseAnswerTable(text);
   let withNum = questions.filter((q) => q._num != null);
   if (mergedKey && Object.keys(mergedKey).length) {
-    withNum = withNum.map((q) => (
-      String(q.expected_answer ?? "").trim() === "" && mergedKey[q._num] != null
+    withNum = withNum.map((q) => {
+      const hasOpts = [q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.opt_e, q.opt_f].some((v) => v != null && String(v).trim() !== "");
+      if (type === "mixed" && !hasOpts) return q;
+      return String(q.expected_answer ?? "").trim() === "" && mergedKey[q._num] != null
         ? { ...q, expected_answer: mergedKey[q._num], _answerFromKey: true }
-        : q
-    ));
+        : q;
+    });
   }
   const enabled = new Set(registryFor(type));
 
@@ -81,7 +83,7 @@ export function validateExam(input = {}) {
     issues.push(...checkExactDuplicates(withNum), ...checkNearDuplicates(withNum));
   }
   if (enabled.has("numbering")) {
-    issues.push(...checkNumbering(withNum, text));
+    issues.push(...checkNumbering(withNum, text, { questionType: type }));
   }
   if (enabled.has("choices")) {
     issues.push(...checkMissingChoices(withNum, { questionType: type, expectedLabels }));
@@ -93,7 +95,7 @@ export function validateExam(input = {}) {
     skippedChecks.push({ check: "LABEL_DUP/CHOICE_EMPTY/OPT_EXTRA", reason: "Cần exam_text thô (questions[] đã mất nhãn trùng/rỗng)." });
   }
   if (enabled.has("answerPresence")) {
-    const r = checkMissingAnswers(withNum, { hasAnswerKey });
+    const r = checkMissingAnswers(withNum, { hasAnswerKey, questionType: type });
     issues.push(...r.issues);
     skippedChecks.push(...r.skipped);
   }

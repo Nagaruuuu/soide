@@ -4,17 +4,24 @@ import { syllabusFor } from "../knowledge/syllabus.js";
 // Từ ngữ MƠ HỒ — tách 2 mức vì mức độ báo oàn khác nhau rất xa.
 // Nguyên nhân tách: regex cũ gộp "có thể" vào danh sách chặn nhưng "có thể dẫn đến
 // hiện tượng nhật thực" là cách diễn đạt khoa học HOÀN TOÀN HỢP LỆ -> báo oàn hàng loạt.
-// STRICT: phương án "tất cả đều đúng" — lỗi thật, phải chặn (review).
-const VAGUE_STRICT = [/tất cả\s+(?:đều|các|phương\s+án)/i];
+// STRICT: phương án "tất cả đều đúng" / "tất cả các phương án đều đúng" — lỗi thật, phải chặn (review);
+// KHÔNG chặn các lượng từ danh từ bình thường ("tất cả các tuyến đường", "tất cả các chất").
+const VAGUE_STRICT = [
+  /tất cả\s+đều(?:\s+(?:đúng|sai|hợp\s*lệ))?(?![\p{L}\d])/iu,
+  /tất cả\s+(?:các\s+)?(?:phương\s*án|đáp\s*án|lựa\s*chọn)(?:\s+trên)?(?:\s+đều(?:\s+(?:đúng|sai))?)?(?![\p{L}\d])/iu,
+];
 // SOFT: dùng cách nói phép nhuần — chỉ nhắc ở mức gợi ý (hint), không chặn GV.
 // KHÔNG dùng \b ở cuối pattern: \b dựa trên [A-Za-z0-9_] nên "thể" (có dấu) không tạo
 // được word boundary với dấu cách -> pattern không bao giờ khớp.
 const VAGUE_SOFT = [/có thể/i, /một số/i, /hầu hết/i];
-// Phủ định kép: chỉ nhận khi 2 từ phủ định CÁCH NHAU TỐI ĐA 2 TỪ.
-// Regex cũ `/không\s+.*\bkhông\b/` tham lam -> bắt nhầm câu hợp lệ
-// "không đúng về quy luật không khí" (rất phổ biến ở Lý/Hóa/Sử/Địa).
-const DOUBLE_NEG = [/\b(?:không|chưa)\s+(?:[^\s0-9?!.,;:()]{1,20}\s+){0,2}(?:không|chưa)\b/i];
-const MISSING_MEDIA = [/hình (vẽ|dưới|trên|bên)/i, /đồ thị/i, /bảng số liệu/i, /đoạn trích/i, /hình vẽ kèm theo/i, /như hình/i];
+// Phủ định kép: chỉ nhận khi 2 từ phủ định CÁCH NHAU TỐI ĐA 2 TỪ;
+// tránh bắt danh từ ghép hợp lệ như "không khí", "không gian", "chân không", "không trung".
+const DOUBLE_NEG = [/(?<!\bchân\s+)\b(?:không|chưa)\s+(?:[^\s0-9?!.,;:()]{1,20}\s+){0,2}(?:chưa|không(?!\s*(?:khí|gian|trung|lưu|ảnh|tải)))\b/i];
+const MISSING_MEDIA = [
+  /hình (vẽ|dưới|trên|bên)/i,
+  /(?:đồ\s*thị\s*(?:hình\s*)?(?:bên|dưới|trên|sau|kèm\s*theo)|(?:dựa\s*vào|từ|quan\s*sát|cho)\s+đồ\s*thị(?:\s+(?:nêu|trên|dưới|sau|bên|biểu\s*diễn))?)(?!\s*(?:của\s+)?hàm\s*số)/i,
+  /bảng số liệu/i, /đoạn trích/i, /hình vẽ kèm theo/i, /như hình/i,
+];
 const MISSING_CTX_H = [/năm nào/i, /thời (gian|kì|kỳ)/i, /ở đâu/i, /tác giả/i, /nguồn/i];
 const EN_TENSE = [/\b(is|are|was|were|has|have|had)\b/i];
 
@@ -36,7 +43,11 @@ function cosineTokens(a, b) {
 }
 
 // Từ khóa nháp / dummy / thử nghiệm
-const DUMMY_KEYWORDS = /\b(test|testing|abcd|asdf|qwerty|xyz|dummy|placeholder|sample|demo)\b/i;
+// - test/sample/demo chỉ bắt khi câu ngắn (<80 ký tự) để không bắt nhầm "Turing test", "sample size" trong đề thật
+// - abcd chỉ bắt chữ thường khi câu ngắn để không bắt nhầm hình vuông ABCD / 4 ý a,b,c,d
+const DUMMY_KEYWORDS_STRICT = /\b(?:testing|asdf|qwerty|dummy|placeholder)\b/i;
+const DUMMY_KEYWORDS_SHORT = /\b(?:test|sample|demo)\b/i;
+const DUMMY_KEYWORDS_CS = /\babcd\b/;
 
 // Phương án dummy phổ biến (lặp âm, placeholder vô nghĩa như HI, HA, HO, HU, aaa, bbb)
 const DUMMY_OPTS_PATTERN = /^(hi|ha|ho|hu|bla|xxx|aaa|bbb|ccc|ddd|test|abcd)$/i;
@@ -44,8 +55,26 @@ const DUMMY_OPTS_PATTERN = /^(hi|ha|ho|hu|bla|xxx|aaa|bbb|ccc|ddd|test|abcd)$/i;
 // Dấu hỏi đặt ở đầu câu
 const QUESTION_MARK_LEADING = /^\s*[\?？]/;
 
-// Từ nghi vấn đặc trưng tiếng Việt
-const INTERROGATIVE_WORDS = /(là gì|ở đâu|khi nào|bao nhiêu|ai|tại sao|vì sao|thế nào|như thế nào|phải không|mấy|nào)/i;
+// Từ nghi vấn đặc trưng tiếng Việt:
+// - dùng ranh giới từ để không bắt nhầm "hai" -> "ai"
+// - không bắt "AI" viết hoa (Trí tuệ nhân tạo AI) là từ nghi vấn "ai"
+const INTERROGATIVE_PHRASE = /(?:^|[^a-zA-Zà-ỹÀ-ỸđĐ])(là gì|ở đâu|khi nào|bao nhiêu|tại sao|vì sao|thế nào|như thế nào|phải không|mấy|nào)(?=$|[^a-zA-Zà-ỹÀ-ỸđĐ])/i;
+const NEGATIVE_ANY_NAO = /(?:không|chưa|chẳng|chả|bất\s*k[ìỳ])[^\n,.?!;:]{1,35}\bnào\s*\.(?:\s|$)/i;
+// Loại trừ "ai" dùng làm đại từ phiếm chỉ ("không cần ai nhắc nhở", "bất kì ai", "hơn ai hết", "dù bạn là ai thì...")
+const INTERROGATIVE_WHO = /(?:^|[^a-zA-Zà-ỹÀ-ỸđĐ])(?<!(?:cần|có|chẳng|không|nhờ|giúp|với|cho|mọi|một|hơn|bất\s*k[ìỳ])\s+)(?:ai|Ai)(?=$|[^a-zA-Zà-ỹÀ-ỸđĐ])(?!\s+(?:cũng|nấy|đó|nào|làm|nhắc|biết|muốn|phải|cần|đều|thì|hết))/;
+const INTERROGATIVE_WORDS = {
+  test: (s) => {
+    if (INTERROGATIVE_WHO.test(s)) return true;
+    // Loại bỏ đại từ phiếm chỉ "nào đó", "nào đây", "nào cũng", "nào nấy" trước khi bắt từ nghi vấn "nào"
+    const cleaned = String(s || "").replace(/(?:^|[^a-zA-Zà-ỹÀ-ỸđĐ])(?:nào\s+(?:đó|đây|cũng|nấy))(?=$|[^a-zA-Zà-ỹÀ-ỸđĐ])/gi, " ");
+    const m = cleaned.match(INTERROGATIVE_PHRASE);
+    if (!m) return false;
+    if (m[1].toLowerCase() === "nào" && NEGATIVE_ANY_NAO.test(cleaned) && !/(?:^|[^a-zA-Zà-ỹÀ-ỸđĐ])(là gì|ở đâu|khi nào|bao nhiêu|tại sao|vì sao|thế nào|như thế nào|phải không|mấy)(?=$|[^a-zA-Zà-ỹÀ-ỸđĐ])/i.test(cleaned)) {
+      return false;
+    }
+    return true;
+  },
+};
 
 export function shannonEntropy(str = "") {
   const s = String(str || "").replace(/\s+/g, "").toLowerCase();
@@ -64,6 +93,7 @@ export function dupSimilarity(a, b) { return cosineTokens(a, b); }
 
 export const CATEGORY_TITLES = {
   noi_dung_chua_du: "Nội dung chưa đủ để đánh giá",
+  khong_phai_cau_hoi: "Không phải câu hỏi đề thi",
   thieu_thanh_phan: "Thiếu phương án A/B/C/D",
   thieu_dap_an: "Chưa nhập đáp án dự kiến",
   khong_kem_dap_an: "Đề không kèm đáp án",
@@ -115,20 +145,53 @@ export function runRules(q, check = {}, siblings = []) {
       suggested_answer: "",
     });
 
-  // Chỉ kiểm tra thiếu A-D khi xác định là trắc nghiệm (không mặc định mọi câu đều là trắc nghiệm)
-  const isChoice = (check.question_format ?? "choice") !== "essay";
-  const content = q.content || "";
+  // Chỉ kiểm tra thiếu A-D khi xác định là trắc nghiệm.
+  // Nếu đề ở dạng "mixed" (hỗn hợp) hoặc "auto", tự nhận diện theo từng câu hỏi.
+  const fmt = check.question_format ?? "choice";
+  const isEnglish = /tiếng anh|tieng anh|english/i.test(check.subject || "");
+  const content = String(q.content || "").normalize("NFC");
   const trimmed = content.trim();
-  const optCount = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].filter((o) => String(o ?? "").trim() !== "").length;
+  const optCount = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].filter((o) => String(o ?? "").normalize("NFC").trim() !== "").length;
+  const isChoice = fmt === "essay"
+    ? false
+    : (fmt === "mixed" || fmt === "auto"
+      ? (optCount > 0 || /\b(chọn đáp án|khoanh tròn|phương án nào|câu nào sau đây)\b/i.test(content))
+      : true);
+
+  // Bảng danh sách nhân sự / phân công coi thi / văn bản hành chính bị parser tách nhầm theo STT
+  const isAdminRoster = optCount === 0 && !q.expected_answer && (
+    /(số\s*tt|stt)\s+họ\s*(và\s*)?tên/i.test(content)
+    || (/họ\s*(và\s*)?tên/i.test(content) && /chức\s*vụ|ghi\s*chú|điện\s*thoại|sđt/i.test(content))
+    || (/(phó\s*trưởng|trưởng\s*điểm\s*thi|thư\s*ký\s*điểm\s*thi|cán\s*bộ\s*giám\s*sát|giám\s*thị|coi\s*thi)/i.test(content) && /\b0\d{7,10}\b/.test(content))
+  );
+  if (isAdminRoster) {
+    push("warning", "khong_phai_cau_hoi",
+      "Nội dung này là dòng danh sách / bảng phân công hành chính, không phải câu hỏi đề thi.",
+      "Bỏ qua mục này hoặc xóa khỏi danh sách câu hỏi trước khi kiểm tra.",
+      "rule", "cao", "Không phải câu hỏi đề thi");
+    return out;
+  }
 
   // Nội dung chưa đủ để đánh giá: không phương án + không đáp án + thiếu dấu hiệu câu hỏi
-  // (không "?", không từ nghi vấn, không số/phép tính — nên "2+2=?" vẫn qua, "ashasjdad" dính).
+  // (không "?", không từ nghi vấn, không phép tính — nên "2+2=?" vẫn qua, "ashasjdad" dính).
   // Khi dính rule này thì CHỈ trả 1 finding duy nhất với mức warning/info, không kết luận đáp án sai.
+  const hasFillBlankPrompt = /(?:_{3,}|\.{4,}|…)/.test(content) && trimmed.replace(/[._…\s]/g, "").length >= 10;
+  const enNorm = trimmed.replace(/[’‘`]/g, "'").replace(/[()[\]]/g, " ");
+  const enWords = enNorm.match(/\b[A-Za-z]+(?:'[A-Za-z]+)?\b/g) || [];
+  const hasEnglishVerbBracket = isEnglish && /\(\s*(?:not\s+)?[a-z]{2,}(?:\s+[a-z]{2,})?\s*\)/.test(trimmed);
+  const hasEnglishSentence = isEnglish && (
+    /\b(?:choose|complete|rewrite|mark|read|fill|circle|find|correct|combine|arrange|put|use|give|make|write|decide|select|match|identify)\b/i.test(content)
+    || (trimmed.length >= 15 && enWords.length >= 4)
+    || hasEnglishVerbBracket
+  );
   const hasQuestionSignal = /[?？]/.test(content)
     || INTERROGATIVE_WORDS.test(content)
-    || /\d/.test(content)
+    || /\d\s*[+\-*/=^%√]\s*\d/.test(content)
     || /[+\-*/=^%√]/.test(content)
-    || /(chọn|điền|tính|tìm|nào sau đây|đúng|sai|hãy|viết|trình bày|giải thích|chứng minh)/i.test(content);
+    || hasFillBlankPrompt
+    || hasEnglishSentence
+    || /(chọn|điền|tính|tìm|nào sau đây|đúng|sai|hãy|viết|trình bày|giải thích|chứng minh|giải|phân biệt|nêu|mô tả|so sánh|phân tích|vẽ|lập|xác định|cho biết|kể|tóm tắt|liệt kê|làm rõ|chỉ ra|nhận xét|đánh giá|chứng tỏ|rút gọn|thực\s*hành|cập\s*nhật|sao\s*lưu|hoàn\s*thiện|sắp\s*xếp|ghép\s*nối)/i.test(content)
+    || /(?:^|\b(?:hãy|em\s*hãy)\s+)nối\b|\bnối\s+(?:nội\s*dung|cột|hai\s*cột|các\s*(?:cột|ý|câu|hình|từ|thông\s*tin)|ý|mỗi)\b/i.test(content);
   if (optCount === 0 && !q.expected_answer && !hasQuestionSignal) {
     push("warning", "noi_dung_chua_du",
       "Nội dung chưa đủ để đánh giá (câu quá ngắn/vô nghĩa, chưa thấy phương án hay đáp án).",
@@ -139,22 +202,32 @@ export function runRules(q, check = {}, siblings = []) {
 
   if (isChoice && (!q.opt_a || !q.opt_b || !q.opt_c || !q.opt_d))
     push("blocker", "thieu_thanh_phan", "Thiếu một hoặc nhiều phương án A/B/C/D.", "Bổ sung đủ 4 phương án trước khi kiểm tiếp.");
-  // Đề không kèm đáp án (check.has_answer === 0): không báo thiếu, chỉ ghi nhận info
+  // Đề không kèm đáp án (check.has_answer === 0) hoặc câu tự luận trong đề hỗn hợp: không báo thiếu đáp án A/B/C/D
   const wantAnswer = check.has_answer == null || Number(check.has_answer) !== 0;
   if (!q.expected_answer) {
-    if (wantAnswer)
+    if (wantAnswer && (isChoice || fmt !== "mixed"))
       push("review", "thieu_dap_an", "Chưa nhập đáp án dự kiến nên không đối chiếu được.", "Nhập đáp án A/B/C/D dự kiến.", "rule", "vừa");
     else
-      push("info", "khong_kem_dap_an", "Đề không kèm đáp án (chế độ chỉ soi cấu trúc & gợi ý đáp án).", "", "rule", "thấp");
+      push("info", "khong_kem_dap_an", isChoice ? "Đề không kèm đáp án (chế độ chỉ soi cấu trúc & gợi ý đáp án)." : "Câu tự luận không bắt buộc đáp án A/B/C/D.", "", "rule", "thấp");
   }
   // 1. Kiểm tra cú pháp dấu hỏi '?'
-  // Nhận diện câu dẫn lửng / khuyết chuẩn trắc nghiệm (kết thúc bằng ':', '...', '…', '___')
-  const isIncompleteStem = /[:：…]\s*$/.test(content) || /\.{3,}\s*$/.test(content) || /(___|_{3,})/.test(content);
+  // Nhận diện câu dẫn lửng / khuyết chuẩn trắc nghiệm (kết thúc bằng ':', '...', '…', '___', hoặc từ nối câu dẫn 'là', 'bằng'...)
+  const stemNoScore = content.replace(/(?:\s*[\(\[]\s*\d+(?:[.,]\d+)?\s*(?:đ|điểm|diem|pts?|marks?)?\s*[\)\]])+\s*$/i, "").trimEnd();
+  const isIncompleteStem = /[:：…]\s*$/.test(stemNoScore)
+    || /\.{3,}\s*$/.test(stemNoScore)
+    || /(___|_{3,})/.test(content)
+    || (isChoice && /(?:^|\s)(?:là|bằng|gồm|thuộc|nằm|của|với|khi|để|luôn|sẽ|sau đây|dưới đây)\s*$/i.test(stemNoScore));
+  const ESSAY_ACTION_VERBS = /(chọn|điền|tính|tìm|nào sau đây|đúng|sai|hãy|viết|trình bày|giải thích|chứng minh|phân tích|nêu|so sánh|kể|lập|vẽ|thiết kế|mô tả|đánh giá|nhận xét|làm rõ|chỉ ra|xác định|tạo|xây dựng|chuyển|đổi|rút gọn|giải|cho biết|trả lời|tóm tắt|liệt kê|khai báo|cài đặt|thực\s*hành|cập\s*nhật|sao\s*lưu|hoàn\s*thiện|sắp\s*xếp|ghép\s*nối|(?:^|\b(?:hãy|em\s*hãy)\s+)nối\b|\bnối\s+(?:nội\s*dung|cột|hai\s*cột|các\s*(?:cột|ý|câu|hình|từ|thông\s*tin)|ý|mỗi)\b)/i;
+  const EN_ACTION_VERBS = /\b(?:choose|complete|rewrite|mark|read|fill|circle|find|correct|combine|arrange|put|use|give|make|write|select|match|identify|answer|explain|describe)\b/i;
+  const isIndirectCommand = (
+    /(?:\b(?:hãy|em hãy)(?:\s+[^\n]{1,70})?\s+(?:cho\s+biết|nêu|kể|tính|tìm|xác\s+định)\b|^\s*(?:-\s*)?(?:nêu\s*được|hiểu\s*được|trình\s*bày\s*được|nắm\s*được|phân\s*tích\s*được|giải\s*thích\s*được)\b)/im.test(content)
+    && /\.\s*(?:\n|$)/.test(trimmed)
+  );
   if (QUESTION_MARK_LEADING.test(content)) {
     push("review", "dau_hoi_sai_vi_tri", "Dấu hỏi '?' bị đặt ở đầu câu hoặc sai vị trí cú pháp.", "Di chuyển dấu hỏi '?' về cuối câu hỏi.", "rule", "cao");
-  } else if (!isIncompleteStem && INTERROGATIVE_WORDS.test(content) && !/[\?？]\s*$/.test(content)) {
+  } else if (!isIncompleteStem && !isIndirectCommand && INTERROGATIVE_WORDS.test(content) && !/[\?？]/.test(content)) {
     push("review", "thieu_dau_hoi", "Câu chứa từ nghi vấn nhưng cuối câu thiếu dấu '?'.", "Thêm dấu hỏi chấm '?' vào cuối câu hỏi.", "rule", "cao");
-  } else if (!isIncompleteStem && !isChoice && !/[\?？]\s*$/.test(content) && !/(chọn|điền|tính|tìm|nào sau đây|đúng|sai)/i.test(content)) {
+  } else if (!isIncompleteStem && !isChoice && !/[\?？]/.test(content) && !ESSAY_ACTION_VERBS.test(content) && !(isEnglish && (EN_ACTION_VERBS.test(content) || hasEnglishVerbBracket))) {
     push("hint", "cau_chu", "Câu hỏi chưa có dấu hỏi hoặc động từ yêu cầu rõ ràng.", "Thêm yêu cầu: '... là gì? / Chọn đáp án đúng.'", "rule", "vừa");
   }
 
@@ -162,18 +235,21 @@ export function runRules(q, check = {}, siblings = []) {
   // Miễn trừ nếu câu CÓ phép tính ở bất kỳ đâu — "Tính 2+2?" là câu hợp lệ 9 ký tự,
   // trước đây chỉ được miễn trừ khi chuỗi BẮT ĐẦU bằng số-phép tính nên vẫn bị báo oàn.
   const hasCalc = /\d\s*[+\-*/]\s*\d/.test(trimmed);
-  if (trimmed.length > 0 && trimmed.length < 10 && !hasCalc) {
+  const minLen = isChoice && optCount === 4 && /\s/.test(trimmed) ? 4 : 10;
+  if (trimmed.length > 0 && trimmed.length < minLen && !hasCalc) {
     push("review", "cau_qua_ngan", `Câu hỏi quá ngắn (${trimmed.length} ký tự), nghi ngờ là văn bản nháp chưa hoàn thiện.`, "Bổ sung đầy đủ nội dung câu dẫn và câu hỏi.", "rule", "cao");
   }
 
   // 3. Kiểm tra từ khóa nháp / test placeholder
-  if (DUMMY_KEYWORDS.test(content)) {
+  if (DUMMY_KEYWORDS_STRICT.test(content) || (trimmed.length < 80 && ((!isEnglish && DUMMY_KEYWORDS_SHORT.test(content)) || DUMMY_KEYWORDS_CS.test(content)))) {
     push("review", "tu_khoa_test", "Nội dung câu hỏi chứa từ khóa nháp / thử nghiệm ('test', 'dummy', 'abcd'...).", "Thay thế bằng nội dung đề thi chính thức.", "rule", "cao");
   }
 
   // 4. Thuật toán Shannon Entropy (phát hiện chuỗi lặp / spam / vô nghĩa)
-  if (trimmed.length >= 12) {
-    const ent = shannonEntropy(trimmed);
+  // Bỏ chỗ trống điền từ ('_____', '.......') trước khi tính entropy để không báo oan đề điền khuyết
+  const entInput = trimmed.replace(/[._…\-–—\s]{3,}/g, " ").trim();
+  if (entInput.length >= 12) {
+    const ent = shannonEntropy(entInput);
     if (ent < 1.8) {
       push("review", "entropy_thap", `Độ hỗn loạn thông tin cực thấp (Shannon Entropy = ${ent.toFixed(2)}) — nghi ngờ gõ lặp ký tự hoặc văn bản vô nghĩa.`, "Viết lại nội dung câu hỏi có nghĩa.", "rule", "cao");
     }
@@ -182,10 +258,11 @@ export function runRules(q, check = {}, siblings = []) {
   // 5. Kiểm tra phương án dummy / quá ngắn
   const rawOpts = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => String(s || "").trim());
   const dummyOptsCount = rawOpts.filter((s) => DUMMY_OPTS_PATTERN.test(s)).length;
+  const EN_SHORT_FUNCTION_WORDS = /^(?:a|an|in|on|at|to|of|by|or|as|is|be|do|go|he|me|we|it|my|am|us|no|if|so|up|oh|Ø)$/i;
   if (dummyOptsCount >= 3) {
     push("review", "phuong_an_dummy", "Các phương án có dấu hiệu gõ thử / placeholder (ví dụ: HI, HA, HO, HU, test...).", "Nhập các phương án câu hỏi thực tế.", "rule", "cao");
   } else {
-    const nonNumShort = rawOpts.filter((s) => s.length > 0 && s.length <= 2 && /^[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]+$/.test(s) && !/^\d+$/.test(s));
+    const nonNumShort = rawOpts.filter((s) => s.length > 0 && s.length <= 2 && /^[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF]+$/.test(s) && !/^\d+$/.test(s) && !(isEnglish && EN_SHORT_FUNCTION_WORDS.test(s)));
     if (nonNumShort.length === 4) {
       push("hint", "phuong_an_qua_ngan", "Các phương án đều rất ngắn (1-2 chữ cái), nghi ngờ chưa hoàn thiện nội dung.", "Bổ sung nội dung chi tiết cho các phương án.", "rule", "vừa");
     }
@@ -212,16 +289,25 @@ for (const re of VAGUE_STRICT) {
     const m = content.match(re);
     if (m) { push("hint", "mo_ho_soft", `Câu dùng cụm "${m[0]}" — nên viết cụ thể hơn để tránh hiểu nhiều nghĩa.`, "Cân nhắc thay bằng cách diễn đạt dứt khoát.", "rule", "thấp"); break; }
   }
+  const hasInlineDataTable = /\n/.test(content) && (content.match(/\d+(?:[.,]\d+)?/g) || []).length >= 6;
   for (const re of MISSING_MEDIA) {
+    if (/bảng\s*số\s*liệu/i.test(re.source) && hasInlineDataTable) continue;
     if (re.test(content)) { push("review", "thieu_du_kien", "Câu nhắc tới hình/đồ thị/bảng nhưng đề dán thiếu dữ kiện kèm theo.", "Bổ sung hình hoặc mô tả dữ kiện đầy đủ."); break; }
   }
-  // dài câu bất thường
-  if (content.length > 400)
+  // dài câu bất thường: trắc nghiệm cần ngắn gọn (> 400), tự luận cho phép ngữ liệu dài hơn (> 1500)
+  const maxLen = isChoice ? 400 : 1500;
+  if (content.length > maxLen)
     push("hint", "cau_dai", `Câu hỏi dài ${content.length} ký tự — HS dễ nản, nguy cơ thừa dữ kiện.`, "Tách ý hoặc rút gọn đề.", "rule", "vừa");
   const lens = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => (s || "").length);
   if (Math.max(...lens) > 0 && Math.max(...lens) > 3 * (Math.min(...lens.filter(Boolean)) || 1))
     push("hint", "leech_do_dai", "Một phương án dài bất thường — HS dễ đoán mẹo.", "Cân bằng độ dài các phương án.", "rule", "vừa");
-  if (/đơn vị|tính .* (m|kg|s|mol|lít)/i.test(content) && !/(m|kg|s|mol|cm|km\/h)\b/i.test([q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ") + " " + content))
+  const allTxt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ") + " " + content;
+  const asksAboutUnit = /(?:đơn\s*vị(?:\s+(?:của|đo|nào))?.*(?:là\s*gì|sau\s*đây|trong\s*hệ)|\b(?:là|không\s*phải\s*là)\s+đơn\s*vị(?:\s*đo)?|hệ\s*SI\b|(?:theo|cùng|đổi\s*ra)\s+đơn\s*vị)/i.test(content);
+  const hasKnownUnit = /\b(?:m|km|dm|cm|mm|nm|kg|g|mg|tấn|s|giây|phút|giờ|mol|lít|ml|km\/h|m\/s|kJ|kW|MW|Wh|kWh|kV|mV|mA|kHz|MHz|Hz|Pa|kPa|atm|bar|mmHg|ohm|rad|bit|byte|KB|MB|GB|newton|kilogram|gram|joule|watt|pascal|volt|ampere|hertz|kelvin|dyne)\b/i.test(allTxt)
+    || /(?<!\p{L})(?:N|J|W|V|A|Ω|K|°C|°F|%)(?!\p{L})/u.test(allTxt);
+  const asksMissingUnit = /\bđơn\s*vị\b/i.test(content)
+    || /(?<![\p{L}])tính(?![\p{L}]|\s+(?:chất|tan|khử|oxi|axit|acid|bazơ|base|kiềm|dẫn|cứng|dẻo|vật|hóa|hoá|tuần|đối|chẵn|đơn|liên|toán|năng|hiệu|bền|ổn|pháp|nhân|chính|khách|cách))\s+[^\n.?!]{1,60}(?<![\p{L}])(?:m|kg|s|mol|lít)(?![\p{L}\d])/iu.test(content);
+  if (asksMissingUnit && !asksAboutUnit && !hasKnownUnit)
     push("review", "thieu_don_vi", "Câu tính toán nhưng chưa thấy đơn vị rõ ràng.", "Bổ sung đơn vị cho số liệu và đáp án.", "rule", "vừa");
   // Độ phủ chương trình: câu nhắc TƯỜNG MINH "Bài N" / "Chủ đề N" vượt quá chương trình.
   // Cố ý hẹp: chỉ bắt khi chắc chắn sai. Tự phân loại câu vào bài nào thì KHÔNG làm —
@@ -242,20 +328,29 @@ for (const re of VAGUE_STRICT) {
   }
 
   // trùng lặp trong cùng lần kiểm tra (cosine >= 0.88)
+  // Với câu đọc hiểu tiếng Anh lặp mẫu câu ("The word 'it' in paragraph 2...", "Which of the following is NOT true...") ở 2 bài đọc khác nhau,
+  // chỉ coi là trùng nếu phương án A/B/C/D cũng giống nhau đáng kể (>= 0.35).
+  const isReadingTemplate = /(?:according to the passage|in paragraph \d+|main idea|best title|word\s+[“"'`]?[a-z]+[”"'`]?\s+in\s+paragraph|closest in meaning|opposite in meaning|following statements? is (?:NOT )?true|what does the passage)/i.test(content);
+  const myOptsStr = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].filter(Boolean).join(" ");
   for (const s of siblings) {
     if (!s || s === q) continue;
     if (s.id && q.id && s.id === q.id) continue;
     const sim = cosineTokens(content, s.content || "");
-    if (sim >= 0.88) { push("review", "trung_lap", `Câu gần giống câu khác (độ giống ~${Math.round(sim * 100)}%) — nguy cơ trùng đề.`, "Giữ 1 câu, viết lại hoặc bỏ câu còn lại.", "rule", "vừa"); break; }
+    if (sim >= 0.88) {
+      const sibOptsStr = [s.opt_a, s.opt_b, s.opt_c, s.opt_d].filter(Boolean).join(" ");
+      if (isReadingTemplate && myOptsStr && sibOptsStr && cosineTokens(myOptsStr, sibOptsStr) < 0.35) continue;
+      push("review", "trung_lap", `Câu gần giống câu khác (độ giống ~${Math.round(sim * 100)}%) — nguy cơ trùng đề.`, "Giữ 1 câu, viết lại hoặc bỏ câu còn lại.", "rule", "vừa");
+      break;
+    }
   }
 
   const group = check.group_kind || "H";
   if (group === "N") {
-    // Anh/Tin cơ bản: mạo từ + hòa hợp số ít/nhiều/ip
+    // Anh/Tin cơ bản: mạo từ + hòa hợp số ít/nhiều/ip (dùng ranh giới Unicode để 'giữa A' không thành lặp 'a A')
     if (/tiếng anh|tieng anh|english/i.test(check.subject || "") || EN_TENSE.some((re) => re.test(content + " " + [q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ")))) {
-      if (/\b(a|an|the)\s+\1\b/i.test(content)) push("review", "en_article", "Lặp mạo từ a/an/the — kiểm tra lại ngữ pháp.", "Sửa mạo từ cho đúng.", "rule", "vừa");
+      if (/(?<!\p{L})(a|an|the)\s+\1(?!\p{L})/iu.test(content)) push("review", "en_article", "Lặp mạo từ a/an/the — kiểm tra lại ngữ pháp.", "Sửa mạo từ cho đúng.", "rule", "vừa");
     }
-    if (/(is|was|has)\s+\w*s\b/i.test(content + " " + q.content)) push("hint", "en_agreement", "Nghi ngờ hòa hợp chủ-vị số ít/nhiều.", "Kiểm tra lại thì và số.", "rule", "thấp");
+    if (/\b(?:is|was|has)\s+(?!always\b|sometimes\b|perhaps\b|already\b|its\b|his\b|this\b|thus\b|less\b|plus\b|yes\b|us\b|across\b|besides\b|true\b|false\b)[a-z']{2,}s\b/i.test(content)) push("hint", "en_agreement", "Nghi ngờ hòa hợp chủ-vị số ít/nhiều.", "Kiểm tra lại thì và số.", "rule", "thấp");
   }
   if (group === "H") {
     // chỉ báo thiếu ngữ cảnh ở mức gợi ý

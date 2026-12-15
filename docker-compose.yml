@@ -4,15 +4,19 @@ services:
     container_name: soide-app
     restart: unless-stopped
     env_file:
-      - ./backend/.env
+      - path: ./backend/.env
+        required: false
     environment:
       NODE_ENV: production
       PORT: "8010"
+      PYTHON_BIN: python3
       DATABASE_PATH: /data/soide.db
       SERVE_FRONTEND: "1"
       ALLOW_SERVER_OCR: "0"
       AI_CACHE_ENABLED: "1"
       AUTH_REQUIRED: "1"
+      # Leave empty to auto-detect HTTPS via X-Forwarded-Proto (set "0" for local HTTP-only testing)
+      COOKIE_SECURE: "${COOKIE_SECURE:-}"
     volumes:
       - ./backend/data:/data
       - ./backend/uploads:/app/backend/uploads

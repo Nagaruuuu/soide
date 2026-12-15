@@ -1,17 +1,46 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import zlib from "node:zlib";
 import { buildReportDocx } from "../src/lib/exportDocx.js";
 
-const require = createRequire(import.meta.url);
-const JSZip = require("../../backend/node_modules/jszip");
-
+// Parse OOXML ZIP via central directory using built-in node:zlib (no external deps needed in frontend CI)
 async function extractDocumentXml(blob) {
   const buf = Buffer.from(await blob.arrayBuffer());
-  const zip = await JSZip.loadAsync(buf);
-  const xmlFile = zip.file("word/document.xml");
-  assert.ok(xmlFile, "word/document.xml must exist in generated docx");
-  return xmlFile.async("string");
+  // Locate End of Central Directory (PK\x05\x06)
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  assert.ok(eocdOffset >= 0, "ZIP EOCD must exist");
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+
+  let pos = cdOffset;
+  for (let idx = 0; idx < totalEntries; idx++) {
+    assert.equal(buf.readUInt32LE(pos), 0x02014b50, "Valid central directory header");
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localOffset = buf.readUInt32LE(pos + 42);
+    const fileName = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (fileName === "word/document.xml") {
+      assert.equal(buf.readUInt32LE(localOffset), 0x04034b50, "Valid local file header");
+      const lNameLen = buf.readUInt16LE(localOffset + 26);
+      const lExtraLen = buf.readUInt16LE(localOffset + 28);
+      const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      const compressed = buf.subarray(dataStart, dataStart + compSize);
+      const raw = method === 0 ? compressed : zlib.inflateRawSync(compressed);
+      return raw.toString("utf8");
+    }
+  }
+  assert.fail("word/document.xml must exist in generated docx");
 }
 
 test("buildReportDocx renders Section I without [object Object], strips XML control chars, filters affirmative findings, maps cognitive_level, and uses question_stats KPIs", async () => {

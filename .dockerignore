@@ -7,5 +7,7 @@ backend/data/*.db-wal
 backend/data/*.db-shm
 backend/.cache
 backend/uploads
+backend/tests
+backend/vendor
 backend/.env
 frontend/dist

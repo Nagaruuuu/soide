@@ -11,6 +11,7 @@ import { createProvider, aiError } from "../modules/aiReview/provider.js";
 import { makeRefProvider } from "../modules/knowledge/attach.js";
 import { getOwnedCheck } from "./checks.js";
 import { reqUserId } from "../modules/auth/auth.js";
+import { checkQuota, consumeQuota, recordCost } from "../modules/quota/quota.js";
 
 const r = Router();
 
@@ -18,7 +19,8 @@ r.post("/checks/:id/ai-solve", async (req, res, next) => {
   try {
     const { id } = req.params;
     const b = req.body ?? {};
-    const check = getOwnedCheck(id, reqUserId(req));
+    const userId = reqUserId(req);
+    const check = getOwnedCheck(id, userId);
     const cfg = solveConfig();
     if (b.maxQuestions != null) cfg.maxQuestions = Math.max(1, Math.min(10, Number(b.maxQuestions) || cfg.maxQuestions));
     let provider;
@@ -52,6 +54,8 @@ r.post("/checks/:id/ai-solve", async (req, res, next) => {
       const risky = dbQs.filter((q) => flagged.has(q.id));
       targets = risky.length ? risky : dbQs;
     }
+    const toCharge = Math.min(targets.length, cfg.maxQuestions);
+    checkQuota(toCharge, userId);
     const scope = {
       subject: check.subject || b.scope?.subject,
       grade: check.grade || b.scope?.grade,
@@ -68,6 +72,10 @@ r.post("/checks/:id/ai-solve", async (req, res, next) => {
     const { solutions, usage, skipped, meta } = await solveQuestions({
       questions: targets, scope, reviewerConclusions: [], provider, cfg, refProvider,
     });
+    if (usage?.calls > 0) {
+      consumeQuota(toCharge, userId);
+      recordCost({ checkId: id, userId, model: meta?.model || cfg.model, inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, cachedTokens: usage.cachedInputTokens || 0, costUSD: usage.costUSD || 0 });
+    }
     const finsIns = db.prepare("INSERT INTO findings(id,question_id,severity,category,evidence,expected_answer,suggested_answer,fix_suggestion,confidence,verification_method,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
     const saved = [];
     const comparisons = [];

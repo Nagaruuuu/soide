@@ -11,6 +11,7 @@ import { makeRefProvider } from "../modules/knowledge/attach.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
 import { getOwnedCheck } from "./checks.js";
 import { reqUserId } from "../modules/auth/auth.js";
+import { checkQuota, consumeQuota, recordCost } from "../modules/quota/quota.js";
 
 const r = Router();
 
@@ -18,7 +19,8 @@ r.post("/checks/:id/ai-review", async (req, res, next) => {
   try {
     const { id } = req.params;
     const b = req.body ?? {};
-    const check = getOwnedCheck(id, reqUserId(req));
+    const userId = reqUserId(req);
+    const check = getOwnedCheck(id, userId);
     const cfg = aiConfig();
     if (b.maxQuestions != null) cfg.maxQuestions = Math.max(1, Math.min(20, Number(b.maxQuestions) || cfg.maxQuestions));
     let provider;
@@ -35,6 +37,8 @@ r.post("/checks/:id/ai-review", async (req, res, next) => {
       e.status = 400; e.code = "INPUT_EMPTY";
       throw e;
     }
+    const toCharge = Math.min(dbQs.length, cfg.maxQuestions);
+    checkQuota(toCharge, userId);
     const resolvedType = b.questionType
       || (check.question_format === "essay" ? "essay" : (check.question_format === "mixed" ? "mixed" : "single"));
     const resolvedHasAnswer = b.hasAnswerKey != null ? b.hasAnswerKey === true : Boolean(check.has_answer);
@@ -51,6 +55,10 @@ r.post("/checks/:id/ai-review", async (req, res, next) => {
     const { findings, usage, skipped, meta } = await reviewQuestions({
       questions: dbQs, validatorIssues: v.issues, provider, cfg, refProvider,
     });
+    if (usage?.calls > 0) {
+      consumeQuota(toCharge, userId);
+      recordCost({ checkId: id, userId, model: meta?.model || cfg.model, inputTokens: usage.inputTokens || 0, outputTokens: usage.outputTokens || 0, cachedTokens: usage.cachedInputTokens || 0, costUSD: usage.costUSD || 0 });
+    }
     // Map questionNumber -> question id; AI không bao giờ blocker (aggregator ép).
     const byNum = new Map(dbQs.map((q) => [q.ord, q]));
     const finsIns = db.prepare("INSERT INTO findings(id,question_id,severity,category,evidence,expected_answer,suggested_answer,fix_suggestion,confidence,verification_method,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)");

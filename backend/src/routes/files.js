@@ -3,6 +3,7 @@ import { Router } from "express";
 import { uploadSmall, EXTRACT_ROUTE_MAX_MB } from "../middleware/upload.js";
 import { extractFromBuffer } from "../modules/extract/extract.js";
 import { detectFileType } from "../modules/extract/fileTypes.js";
+import { allowServerOcr } from "../config.js";
 
 const r = Router();
 
@@ -33,7 +34,7 @@ r.post("/files/extract", (req, res, next) => {
         e.code = "UNSUPPORTED_TYPE"; e.status = 415;
         throw e;
       }
-      const out = await extractFromBuffer(req.file.buffer, { originalName, mimetype: req.file.mimetype });
+      const out = await extractFromBuffer(req.file.buffer, { originalName, mimetype: req.file.mimetype, allowOcr: allowServerOcr() });
       // P0-2: giải phóng buffer ngay sau trích xuất để GC thu hồi sớm
       const detected = detectFileType({ buffer: req.file.buffer, originalName, mimetype: req.file.mimetype });
       req.file.buffer = null;

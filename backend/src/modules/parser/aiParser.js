@@ -18,7 +18,7 @@ const SYSTEM_PARSE = [
   '- Trả về DUY NHẤT JSON hợp lệ: {"questions":[{"content":"...","opt_a":"","opt_b":"","opt_c":"","opt_d":"","expected_answer":"","explanation":""}]}',
 ].join("\n");
 
-export async function parseExamWithAI(examText, { subject = "", questionFormat = "auto", cfg = llmConfig() } = {}) {
+export async function parseExamWithAI(examText, { subject = "", questionFormat = "auto", cfg = llmConfig(), onUsage = null } = {}) {
   const text = String(examText || "").trim();
   if (!text || !cfg?.hasKey) return null;
 
@@ -38,6 +38,7 @@ export async function parseExamWithAI(examText, { subject = "", questionFormat =
       signal,
       cfg,
     });
+    onUsage?.(res.usage, cfg);
     const parsed = parseJsonLoose(res.text);
     const list = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : null);
     if (!list || list.length === 0) return null;

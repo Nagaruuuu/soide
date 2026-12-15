@@ -32,6 +32,12 @@ r.post("/textbooks", (req, res, next) => {
         if (multerErr.code === "LIMIT_FILE_SIZE") {
           return res.status(413).json({ error_code: "FILE_TOO_LARGE", message_vi: `File vượt giới hạn ${TEXTBOOK_ROUTE_MAX_MB}MB. Hãy nạp từng chương riêng.`, retryable: false });
         }
+        if (multerErr.code === "LIMIT_UNEXPECTED_FILE") {
+          return res.status(400).json({ error_code: "EMPTY_FILE", message_vi: "Chưa chọn file (field `file`).", retryable: false });
+        }
+        if (String(multerErr.code || "").startsWith("LIMIT_")) {
+          return res.status(413).json({ error_code: "FILE_TOO_LARGE", message_vi: "File gửi lên vượt giới hạn cho phép.", retryable: false });
+        }
         return next(multerErr);
       }
       if (!req.file?.buffer) {
@@ -61,8 +67,9 @@ r.post("/textbooks", (req, res, next) => {
       if (!wantShared) {
         const u = ensureUser(userId);
         const limits = byodLimits(u.plan);
-        const currentCount = db.prepare("SELECT COUNT(*) AS c FROM textbooks WHERE user_id=?").get(userId).c || 0;
-        if (currentCount >= limits.maxBooks) {
+        const currentBooks = db.prepare("SELECT COUNT(*) AS c FROM textbooks WHERE user_id=?").get(userId).c || 0;
+        const inFlightJobs = db.prepare("SELECT COUNT(*) AS c FROM ingest_jobs WHERE user_id=? AND status IN ('queued','processing')").get(userId).c || 0;
+        if (currentBooks + inFlightJobs >= limits.maxBooks) {
           return res.status(402).json({
             error_code: "BYOD_LIMIT_REACHED",
             message_vi: `Gói hiện tại chỉ cho phép đính kèm tối đa ${limits.maxBooks} tài liệu riêng. Hãy xóa tài liệu cũ hoặc nâng cấp Premium.`,

@@ -171,6 +171,9 @@ export async function ocrPdf(buffer, { maxPages, dpi, concurrency, timeoutMs, mi
   // Cache có PHIÊN BẢN: bản cũ thiếu `spans` (trang thật) thì vô dụng với nhu cầu
   // hiện tại — phải bỏ để tính lại, không được âm thầm trả bản thiếu thông tin.
   if (cached?.text && cached.v === CACHE_VERSION) {
+    if (cached.pageCount && cached.pageCount > maxP) {
+      throw extractError("TOO_MANY_PAGES", `PDF có ${cached.pageCount} trang, vượt giới hạn ${maxP} trang.`, 413);
+    }
     const quality = probeTextQuality(cached.text);
     return {
       text: cached.text,
@@ -195,7 +198,8 @@ export async function ocrPdf(buffer, { maxPages, dpi, concurrency, timeoutMs, mi
     // từng trang OCR (trang đó chỉ ~1-3s). Gộp chung timeout sẽ giết đúng lúc sắp xong.
     safeReport(onProgress, { stage: "Đang chuyển trang thành ảnh (bước này có thể mất vài phút)", progress: 25 });
     await run(pdftoppm, ["-png", "-r", String(res), pdfPath, join(dir, "pg")], renderTimeoutMs2);
-    const pages = (await readdir(dir)).filter((f) => /^pg-\d+\.png$/.test(f)).sort();
+    const pageNum = (name) => Number(name.replace(/^pg-/, "").replace(/\.png$/, ""));
+    const pages = (await readdir(dir)).filter((f) => /^pg-\d+\.png$/.test(f)).sort((a, b) => pageNum(a) - pageNum(b));
     if (pages.length === 0) {
       throw extractError("EXTRACT_FAILED", "Không render được trang nào từ PDF để nhận dạng chữ.", 422);
     }
@@ -250,7 +254,7 @@ let done = 0;
     const pageNos = pages.map((name) => Number(name.replace(/^pg-/, "").replace(/\.png$/, "")));
     const parts = out.map((t, i) => ({
       page: pageNos[i],
-      text: String(t ?? "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(),
+      text: String(t ?? "").normalize("NFC").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(),
     }));
     const spans = [];
     const pieces = [];

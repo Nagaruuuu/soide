@@ -33,7 +33,7 @@ function findClosingTag(xml, tagName, fromIdx) {
     const nextClose = xml.indexOf(closeStr, pos);
     if (nextClose === -1) return -1;
     if (nextOpen && nextOpen.index < nextClose) {
-      depth++;
+      if (!nextOpen[0].endsWith("/>")) depth++;
       pos = nextOpen.index + nextOpen[0].length;
     } else {
       depth--;
@@ -67,14 +67,13 @@ export function ommlToText(xml) {
     const nextTag = xml.indexOf("<m:", pos);
     if (nextTag === -1) break;
 
-    const tagMatch = xml.slice(nextTag).match(/^<(m:[a-zA-Z0-9]+)(\s[^>]*)?(\/?)>/);
+    const tagMatch = xml.slice(nextTag).match(/^<(m:[a-zA-Z0-9]+)(?:\s[^>]*?)?(\/?)>/);
     if (!tagMatch) {
       pos = nextTag + 3;
       continue;
     }
     const fullTag = tagMatch[1];
-    const attrs = tagMatch[2] || "";
-    const selfClosing = tagMatch[3] === "/";
+    const selfClosing = tagMatch[2] === "/";
     const afterOpen = nextTag + tagMatch[0].length;
 
     if (selfClosing) {
@@ -141,7 +140,6 @@ export function ommlToText(xml) {
     }
 
     // Tránh unused var warning
-    void attrs;
     pos = afterClose;
   }
   return out;
@@ -162,7 +160,7 @@ async function loadDocxRels(zip) {
     const idM = tag.match(/\bId="([^"]+)"/);
     const tgtM = tag.match(/\bTarget="([^"]+)"/);
     if (idM && tgtM) {
-      let target = tgtM[1].replace(/^\/+/, "");
+      let target = tgtM[1].replace(/^\/+/, "").replace(/^(\.\.\/)+/, "");
       if (!target.startsWith("word/")) target = `word/${target}`;
       map.set(idM[1], target);
     }
@@ -200,9 +198,11 @@ async function extractParagraphText(pXml, ctx) {
     const next = candidates[0];
 
     if (next.type === "wt") {
-      const m = pXml.slice(next.idx).match(/^<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/);
-      if (m) {
-        out += decodeXml(m[1]);
+      const m = pXml.slice(next.idx).match(/^<w:t(?:\s[^>]*)?(\/?)>(?:([\s\S]*?)<\/w:t>)?/);
+      if (m && m[1] === "/") {
+        pos = next.idx + m[0].length;
+      } else if (m && m[2] != null) {
+        out += decodeXml(m[2]);
         pos = next.idx + m[0].length;
       } else {
         pos = next.idx + 4;
@@ -240,6 +240,7 @@ async function extractParagraphText(pXml, ctx) {
       if (mathText) {
         if (out && !/[\s(\[{]$/.test(out)) out += " ";
         out += mathText + " ";
+        ctx.stats.ommlCount++;
       }
       pos = closeIdx + tag.length + 3;
     } else if (next.type === "object" || next.type === "pict") {
@@ -324,15 +325,31 @@ export async function extractDocxWithOmml(buffer, { visionFn = null } = {}) {
     zip,
     rels,
     visionFn,
-    stats: { mathtypeDecoded: 0, unresolvedObjects: 0, images: 0 },
+    stats: { ommlCount: 0, mathtypeDecoded: 0, unresolvedObjects: 0, images: 0 },
   };
 
+  // Loại bỏ <mc:Fallback> bên trong <mc:AlternateContent> để không đếm trùng ảnh/công thức với <mc:Choice>
+  const cleanXml = xml.replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/g, "");
   const lines = [];
-  const pRe = /<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g;
-  let m;
-  while ((m = pRe.exec(xml)) !== null) {
-    const line = await extractParagraphText(m[1], ctx);
+  let scanPos = 0;
+  const openPRe = /<w:p(?:\s[^>]*)?(\/?)>/g;
+  while (scanPos < cleanXml.length) {
+    openPRe.lastIndex = scanPos;
+    const pm = openPRe.exec(cleanXml);
+    if (!pm) break;
+    const afterOpen = pm.index + pm[0].length;
+    if (pm[1] === "/") {
+      scanPos = afterOpen;
+      continue;
+    }
+    const closeIdx = findClosingTag(cleanXml, "w:p", afterOpen);
+    if (closeIdx === -1) {
+      scanPos = afterOpen;
+      continue;
+    }
+    const line = await extractParagraphText(cleanXml.slice(afterOpen, closeIdx), ctx);
     if (line) lines.push(line);
+    scanPos = closeIdx + 6;
   }
   const text = lines.join("\n").trim();
   return { text, stats: ctx.stats };

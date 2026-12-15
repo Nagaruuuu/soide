@@ -44,7 +44,9 @@ export function extractOleStream(buf, streamName = "Equation Native") {
   }
   let difatSec = firstDifatSector;
   let difatGuard = 0;
-  while (difatSec !== ENDOFCHAIN && difatSec !== FREESECT && difatGuard++ < numDifatSectors + 2 && fatSectorIds.length < numFatSectors) {
+  const seenDifat = new Set();
+  while (difatSec !== ENDOFCHAIN && difatSec !== FREESECT && !seenDifat.has(difatSec) && difatGuard++ < numDifatSectors + 2 && fatSectorIds.length < numFatSectors) {
+    seenDifat.add(difatSec);
     const sec = readSector(difatSec);
     if (!sec) break;
     const perSec = sectorSize / 4 - 1;

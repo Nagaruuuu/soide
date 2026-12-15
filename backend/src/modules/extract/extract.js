@@ -67,7 +67,7 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
   }
   let out;
   if (detected.fileType === "txt") out = extractTxt(buffer);
-  else if (detected.fileType === "docx") out = await extractDocx(buffer);
+  else if (detected.fileType === "docx") out = await extractDocx(buffer, { limits, allowOcr });
   else out = await extractPdf(buffer, { maxPages, timeoutMs: limits.extractTimeoutMs });
 
   let text = String(out.text ?? "");
@@ -110,7 +110,7 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
     }
   }
 
-  text = String(text || "").normalize("NFC");
+  if (!ocrInfo) text = String(text || "").normalize("NFC");
   if (!text.trim()) {
     throw extractError("NO_TEXT_EXTRACTED", "Không trích xuất được chữ nào từ file. File có thể rỗng hoặc là bản scan.", 422);
   }

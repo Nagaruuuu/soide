@@ -7,10 +7,20 @@ import { extractError } from "./fileTypes.js";
 import { guardZipBomb } from "./zipGuard.js";
 import { fileLimits } from "./limits.js";
 import { extractDocxWithOmml } from "./docxOmml.js";
+import { allowServerOcr } from "../../config.js";
 
 const _visionCache = new Map();
+const MAX_VISION_CACHE = 200;
 
-function createVisionExtractor(maxImages = 8) {
+function setVisionCache(key, val) {
+  if (_visionCache.size >= MAX_VISION_CACHE) {
+    const oldest = _visionCache.keys().next().value;
+    if (oldest !== undefined) _visionCache.delete(oldest);
+  }
+  _visionCache.set(key, val);
+}
+
+function createVisionExtractor(maxImages = 8, deadlineMs = 0) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
   let calls = 0;
@@ -21,6 +31,7 @@ function createVisionExtractor(maxImages = 8) {
     const hash = crypto.createHash("sha256").update(imgBuf).digest("hex");
     if (_visionCache.has(hash)) return _visionCache.get(hash);
     if (calls >= maxImages) return "";
+    if (deadlineMs && Date.now() >= deadlineMs) return "";
     calls++;
 
     const ext = String(targetPath || "").toLowerCase();
@@ -30,13 +41,14 @@ function createVisionExtractor(maxImages = 8) {
       ? "image/webp"
       : "image/png";
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), 8000);
+    const rem = deadlineMs ? Math.max(500, Math.min(8000, deadlineMs - Date.now())) : 8000;
+    const t = setTimeout(() => ac.abort(), rem);
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         signal: ac.signal,
         body: JSON.stringify({
           contents: [{
@@ -51,7 +63,7 @@ function createVisionExtractor(maxImages = 8) {
       if (!res.ok) return "";
       const json = await res.json();
       const txt = String(json?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
-      if (txt) _visionCache.set(hash, txt);
+      if (txt) setVisionCache(hash, txt);
       return txt;
     } catch {
       return "";
@@ -215,16 +227,33 @@ export function docxHtmlToText(html = "") {
   // Kiểm tra nhóm 4 dòng A/B/C/D liên tiếp trong <p> có đúng 1 dòng được đánh dấu bold/underline (chỉ thêm nếu chưa có Đáp án:)
   const lines = plain.split("\n");
   const out = [];
+  let paraCursor = 0;
   for (let i = 0; i < lines.length; i++) {
     out.push(lines[i]);
-    if (/^D[\.\):]\s+/.test(lines[i]) && i >= 3) {
-      const prev3 = [lines[i - 3], lines[i - 2], lines[i - 1], lines[i]];
-      if (/^A[\.\):]\s+/.test(prev3[0]) && /^B[\.\):]\s+/.test(prev3[1]) && /^C[\.\):]\s+/.test(prev3[2])) {
-        const nextLine = (lines[i + 1] || "").trim();
+    if (/^D[\.\):]\s+/.test(lines[i])) {
+      const nonEmptyTail = [];
+      for (let j = i; j >= 0 && nonEmptyTail.length < 4; j--) {
+        if (lines[j].trim()) nonEmptyTail.unshift(lines[j]);
+      }
+      if (nonEmptyTail.length === 4 && /^A[\.\):]\s+/.test(nonEmptyTail[0]) && /^B[\.\):]\s+/.test(nonEmptyTail[1]) && /^C[\.\):]\s+/.test(nonEmptyTail[2])) {
+        let nextLine = "";
+        for (let j = i + 1; j < lines.length; j++) {
+          if (lines[j].trim()) { nextLine = lines[j].trim(); break; }
+        }
         const hasExplicitAns = /^(?:đáp\s*án|key|answer|[A-D]\s*$)/i.test(nextLine);
         if (!hasExplicitAns) {
-          const pIdx = paraBlocks.findIndex((b) => b.txt === prev3[0]);
-          if (pIdx >= 0 && pIdx + 3 < paraBlocks.length) {
+          let pIdx = -1;
+          for (let k = paraCursor; k + 3 < paraBlocks.length; k++) {
+            if (paraBlocks[k].txt === nonEmptyTail[0]
+              && paraBlocks[k + 1].txt === nonEmptyTail[1]
+              && paraBlocks[k + 2].txt === nonEmptyTail[2]
+              && paraBlocks[k + 3].txt === nonEmptyTail[3]) {
+              pIdx = k;
+              break;
+            }
+          }
+          if (pIdx >= 0) {
+            paraCursor = pIdx + 4;
             const grp = paraBlocks.slice(pIdx, pIdx + 4);
             if (grp.map((g) => g.opt).join("") === "ABCD") {
               const emphs = grp.filter((g) => g.emph);
@@ -240,20 +269,21 @@ export function docxHtmlToText(html = "") {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export async function extractDocx(buffer, { timeoutMs } = {}) {
+export async function extractDocx(buffer, { timeoutMs, limits: customLimits = null, allowOcr = true } = {}) {
   if (!buffer || buffer.length === 0) {
     throw extractError("EMPTY_FILE", "Tệp rỗng — không có nội dung để trích xuất.", 400);
   }
-  const limits = fileLimits();
+  const limits = customLimits || fileLimits();
   const ms = timeoutMs ?? limits.extractTimeoutMs;
   // P0-1: chặn zip-bomb theo central directory TRƯỚC khi mammoth inflate RAM
   guardZipBomb(buffer, limits);
+  const startedAt = Date.now();
   let timer;
   const run = Promise.all([
     mammoth.extractRawText({ buffer }),
     mammoth.convertToHtml(
       { buffer },
-      { convertImage: mammoth.images.imgElement(() => ({ src: "" })) }
+      { convertImage: mammoth.images.imgElement(() => ({ src: "" })), styleMap: ["u => u"] }
     ).catch(() => null),
   ]);
   // P0-4: promise nền phải có catch để không thành unhandledRejection khi timeout thắng
@@ -281,14 +311,23 @@ export async function extractDocx(buffer, { timeoutMs } = {}) {
   for (const m of rawRes?.messages ?? []) {
     if (m?.message) warnings.push(`DOCX: ${m.message}`);
   }
-  // Nếu DOCX có công thức Word Equation (<m:oMath>) hoặc MathType (<w:object>) hoặc ảnh, ưu tiên bộ trích xuất giữ nguyên công thức
+  // Chỉ dùng bộ OMML/MathType khi thật sự có công thức toán học (hoặc ảnh mà text mammoth chưa tách được A/B/C/D)
   try {
-    const visionFn = createVisionExtractor(8);
-    const out = await extractDocxWithOmml(buffer, { visionFn });
+    const remainingMs = Math.max(2000, ms - (Date.now() - startedAt));
+    const visionFn = (allowOcr && allowServerOcr()) ? createVisionExtractor(8, Date.now() + remainingMs) : null;
+    const ommlPromise = extractDocxWithOmml(buffer, { visionFn });
+    ommlPromise.catch(() => {});
+    let ommlTimer;
+    const out = await Promise.race([
+      ommlPromise,
+      new Promise((_, reject) => { ommlTimer = setTimeout(() => reject(new Error("OMML_TIMEOUT")), remainingMs); }),
+    ]).finally(() => clearTimeout(ommlTimer));
     if (out) {
       console.log("[extract-docx] stats:", JSON.stringify(out.stats));
     }
-    if (out && out.text && out.text.length > 0) {
+    const hasFormula = Boolean(out?.stats?.ommlCount > 0 || out?.stats?.mathtypeDecoded > 0);
+    const hasRichHtmlChoices = /(?:^|\n)[A-D]\.\s+\S/m.test(htmlText) || /(?:^|\n)Đáp án:\s*[A-D]/m.test(htmlText);
+    if (out && out.text && out.text.length > 0 && (hasFormula || !hasRichHtmlChoices)) {
       text = out.text;
       const notes = [];
       if (out.stats?.mathtypeDecoded > 0) notes.push(`${out.stats.mathtypeDecoded} công thức MathType`);

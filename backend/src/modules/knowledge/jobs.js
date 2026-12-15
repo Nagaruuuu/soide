@@ -57,7 +57,7 @@ export function createJob({ originalName, buffer, meta = {}, userId = null, allo
 export function getJob(id, userId = null) {
   const r = db.prepare("SELECT * FROM ingest_jobs WHERE id=?").get(id);
   if (!r) return null;
-  if (userId && r.user_id && r.user_id !== userId) return null;
+  if (userId && r.user_id !== userId) return null;
   return {
     id: r.id,
     original_name: r.original_name,

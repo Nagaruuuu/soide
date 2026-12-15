@@ -280,7 +280,9 @@ export function purgeOld(days = 30) {
   for (const id of ids) {
     db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
     db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(id);
+    db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
     db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
+    db.prepare("DELETE FROM check_jobs WHERE check_id=?").run(id);
     db.prepare("DELETE FROM questions WHERE check_id=?").run(id);
     db.prepare("DELETE FROM checks WHERE id=?").run(id);
   }

@@ -145,8 +145,22 @@ export async function createCheckWithAI(req, res, next) {
   } catch (e) { next(e); }
 }
 
+const activeCheckRuns = new Set();
+
 export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [], force = false, only_ord = null, onProgress = null } = {}) {
   void criteria;
+  if (activeCheckRuns.has(id)) {
+    throw err("CHECK_ALREADY_RUNNING", "Đề này đang được thẩm định, vui lòng đợi phiên chạy hiện tại hoàn tất.", 409, true);
+  }
+  activeCheckRuns.add(id);
+  try {
+  return await runCheckPipelineLocked({ id, userId, force, only_ord, onProgress });
+  } finally {
+    activeCheckRuns.delete(id);
+  }
+}
+
+async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false, only_ord = null, onProgress = null } = {}) {
   const check = getOwnedCheck(id, userId);
   onProgress?.({ stage: "Đang đọc đề & đối chiếu SGK", progress: 10 });
   let questions = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
@@ -532,7 +546,13 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
 // Route đồng bộ (giữ cho tương thích + test). FE dùng run-async để không bị timeout.
 export async function runCheck(req, res, next) {
   try {
-    const out = await runCheckPipeline({ id: req.params.id, userId: reqUserId(req), ...(req.body ?? {}) });
+    const b = req.body ?? {};
+    const out = await runCheckPipeline({
+      id: req.params.id,
+      userId: reqUserId(req),
+      force: Boolean(b.force),
+      only_ord: b.only_ord ?? null,
+    });
     res.json(out);
   } catch (e) { next(e); }
 }
@@ -598,7 +618,7 @@ export function createCheckJob(checkId, userId = CURRENT_USER) {
 export function getCheckJob(jobId, userId = null) {
   const row = getCheckJobRow(jobId);
   if (!row) return null;
-  if (userId && row.user_id && row.user_id !== userId) return null;
+  if (userId && row.user_id !== userId) return null;
   return publicCheckJob(row);
 }
 
@@ -727,6 +747,7 @@ export function review(req, res, next) {
     const { qid } = req.params;
     const userId = reqUserId(req);
     const { finding_id, action } = req.body ?? {};
+    if (typeof finding_id !== "string" || !finding_id.trim()) throw err("BAD_REQUEST", "Thiếu finding_id hợp lệ.", 400);
     if (!["confirmed", "rejected", "needs_expert"].includes(action)) throw err("BAD_ACTION", "Hành động không hợp lệ.", 400);
     const f = db.prepare("SELECT * FROM findings WHERE id=?").get(finding_id);
     if (!f) throw err("NOT_FOUND", "Không tìm thấy cảnh báo.", 404);
@@ -823,6 +844,7 @@ export function removeCheck(req, res, next) {
     db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(req.params.id);
     db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
     db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
+    db.prepare("DELETE FROM check_jobs WHERE check_id=?").run(req.params.id);
     db.prepare("DELETE FROM questions WHERE check_id=?").run(req.params.id);
     db.prepare("DELETE FROM checks WHERE id=?").run(req.params.id);
     res.json({ ok: true });
@@ -861,7 +883,7 @@ export function getMe(req, res, next) {
         unlimited: premium,
         byod_count: byodCount,
       },
-      ai_cost: totalCost(), // T18: tổng cost đã ghi — để T21 đo đơn giá thực/câu
+      ai_cost: totalCost(req?.user?.role === "admin" ? null : userId), // T18: chi phí AI của user (admin xem toàn hệ thống)
     });
   } catch (e) { next(e); }
 }

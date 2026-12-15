@@ -49,9 +49,16 @@ r.post("/admin/upgrade", (req, res, next) => {
     if (!u) {
       return res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy người dùng.", retryable: false });
     }
-    const nextQuota = monthly_quota != null
-      ? Math.max(0, Math.floor(Number(monthly_quota)))
-      : (targetPlan === "premium" ? 999999 : freeQuota());
+    let nextQuota;
+    if (monthly_quota != null) {
+      const parsedQuota = Number(monthly_quota);
+      if (!Number.isFinite(parsedQuota) || parsedQuota < 0) {
+        return res.status(400).json({ error_code: "BAD_QUOTA", message_vi: "Hạn mức tháng không hợp lệ.", retryable: false });
+      }
+      nextQuota = Math.floor(parsedQuota);
+    } else {
+      nextQuota = targetPlan === "premium" ? 999999 : freeQuota();
+    }
     db.prepare("UPDATE users SET plan=?, monthly_quota=? WHERE id=?").run(targetPlan, nextQuota, u.id);
     const updated = db.prepare("SELECT id, email, display_name, plan, monthly_quota, used_this_month FROM users WHERE id=?").get(u.id);
     res.json({ ok: true, user: updated });

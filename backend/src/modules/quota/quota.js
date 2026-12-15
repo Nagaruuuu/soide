@@ -80,7 +80,9 @@ export function recordCost({ checkId, userId = CURRENT_USER, model, inputTokens 
 }
 
 // Tổng chi phí AI tích luỹ (để báo cáo T21: đơn giá thực/câu).
-export function totalCost() {
-  const r = db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, COUNT(*) AS calls FROM ai_cost_log").get();
+export function totalCost(userId = null) {
+  const r = userId
+    ? db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, COUNT(*) AS calls FROM ai_cost_log WHERE user_id=?").get(userId)
+    : db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, COUNT(*) AS calls FROM ai_cost_log").get();
   return { costUSD: r?.cost || 0, inputTokens: r?.tin || 0, outputTokens: r?.tout || 0, cachedTokens: r?.tcached || 0, calls: r?.calls || 0 };
 }

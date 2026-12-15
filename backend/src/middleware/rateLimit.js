@@ -1,4 +1,4 @@
-export function rateLimit({ windowMs = 60_000, max = 30 } = {}) {
+export function rateLimit({ windowMs = 60_000, max = 30, skip = null } = {}) {
   const hits = new Map();
   setInterval(() => {
     const now = Date.now();
@@ -8,12 +8,16 @@ export function rateLimit({ windowMs = 60_000, max = 30 } = {}) {
     }
   }, windowMs).unref?.();
   return (req, res, next) => {
-    // Key lấy từ user do server xác định (req.user) — KHÔNG tin header client.
-    const key = req.user?.id || req.ip || "local";
+    if (typeof skip === "function" && skip(req)) return next();
+    // Key lấy từ user đã xác thực hoặc IP thực — tránh gom tất cả khách chưa đăng nhập vào chung 1 bucket.
+    const key = req.user?.authenticated ? `u:${req.user.id}` : `ip:${req.ip || "local"}`;
     const now = Date.now();
     const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
     arr.push(now); hits.set(key, arr);
-    if (arr.length > max) { const e = new Error("Quá nhiều yêu cầu, thử lại sau 1 phút."); e.status = 429; e.code = "RATE_LIMITED"; e.retryable = true; return next(e); }
+    if (arr.length > max) {
+      res.setHeader?.("Retry-After", String(Math.ceil(windowMs / 1000)));
+      const e = new Error("Quá nhiều yêu cầu, thử lại sau 1 phút."); e.status = 429; e.code = "RATE_LIMITED"; e.retryable = true; return next(e);
+    }
     next();
   };
 }

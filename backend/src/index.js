@@ -28,7 +28,12 @@ app.use(cors({ origin: corsOrigins(), credentials: true }));
 app.use(express.json({ limit: "200kb" }));
 app.use(resolveAuthMiddleware);
 app.use(inputLimit);
-app.use(rateLimit({ windowMs: 60_000, max: Number(process.env.RATE_LIMIT_MAX || 30) }));
+const rlWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000);
+const rlMax = Number(process.env.RATE_LIMIT_MAX || 30);
+const rlPollMax = Number(process.env.RATE_LIMIT_POLL_MAX || 180);
+const isPollRoute = (req) => req.method === "GET" && /^\/(?:check-jobs|textbooks\/jobs)\/[^/]+$/.test(req.path || "");
+app.use("/api", rateLimit({ windowMs: rlWindowMs, max: rlMax, skip: isPollRoute }));
+app.use("/api", rateLimit({ windowMs: rlWindowMs, max: rlPollMax, skip: (req) => !isPollRoute(req) }));
 
 app.get("/health", (_req, res) => {
   try {

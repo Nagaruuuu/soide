@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { db, initDb } from "../src/db/db.js";
-import { classifyCognitiveLevel, analyzeExamMatrix } from "../src/modules/matrix/cv7991.js";
+import { classifyCognitiveLevel, analyzeExamMatrix, matchQuestionChapter } from "../src/modules/matrix/cv7991.js";
 import { detectQuestionKind } from "../src/modules/parser/parser.js";
 import { syllabusFor } from "../src/modules/knowledge/syllabus.js";
 import { runCheckPipeline, getReport } from "../src/routes/checks.js";
@@ -93,4 +93,21 @@ test("CV 7991 E2E: runCheckPipeline ghi cognitive_level và getReport trả matr
   );
   assert.ok(repBody?.matrix_summary);
   assert.equal(repBody.matrix_summary.standard, "CV 7991/BGDĐT-GDTrH");
+});
+
+test("CV 7991 edge cases: 'tìm một/xem' không bị nhầm Vận dụng, Unit/Chương La Mã khớp chapter, unknown question_kind không ra NaN", () => {
+  assert.equal(classifyCognitiveLevel({ content: "Hãy tìm một ví dụ về thiết bị vào?" }), "biết");
+  assert.equal(classifyCognitiveLevel({ content: "Tìm xem đâu là tên miền đúng?" }), "biết");
+
+  const enSyll = syllabusFor("Tiếng Anh", "10", "Global Success");
+  const chEn = matchQuestionChapter({ content: "According to Unit 2, what is the human footprint?" }, enSyll);
+  assert.equal(chEn?.chapter_no, 2);
+
+  const toanSyll = syllabusFor("Toán", "10", "Kết nối tri thức");
+  const chRom = matchQuestionChapter({ content: "Nội dung Chương II nói về bất phương trình?" }, toanSyll);
+  assert.equal(chRom?.chapter_no, 2);
+
+  const mat = analyzeExamMatrix([{ content: "Câu hỏi?", question_kind: "choice", opt_a: "1", opt_b: "2" }], {}, toanSyll);
+  assert.equal(mat.question_kinds.mcq, 1);
+  assert.ok(!Object.values(mat.question_kinds).some(Number.isNaN));
 });

@@ -4,7 +4,7 @@
 // - Thống kê độ phủ chương/chủ đề theo syllabus/*.json và cảnh báo mất cân đối.
 import { detectQuestionKind } from "../parser/parser.js";
 
-const VAN_DUNG_RE = /(?:vận\s+dụng|chứng\s+minh|tối\s+ưu|thiết\s+kế|xây\s+dựng|đề\s+xuất|viết\s+(?:chương\s+trình|hàm|đoạn)|biện\s+luận|tìm\s+(?:giá\s+trị|x|y|m)|giải\s+(?:bài\s+toán|phương\s+trình|hệ)|tính\s+(?:giá\s+trị|tổng|tích|xác\s+suất|diện\s+tích|thể\s+tích|vận\s+tốc|công\s+suất)|bao\s+nhiêu\s+(?:cách|nghiệm|giá\s+trị|giây|mét|kg|bit|byte))/i;
+const VAN_DUNG_RE = /(?:vận\s+dụng|chứng\s+minh|tối\s+ưu|thiết\s+kế|xây\s+dựng|đề\s+xuất|viết\s+(?:chương\s+trình|hàm|đoạn)|biện\s+luận|tìm\s+(?:giá\s+trị|x|y|m)(?![\p{L}\d])|giải\s+(?:bài\s+toán|phương\s+trình|hệ)|tính\s+(?:giá\s+trị|tổng|tích|xác\s+suất|diện\s+tích|thể\s+tích|vận\s+tốc|công\s+suất)|bao\s+nhiêu\s+(?:cách|nghiệm|giá\s+trị|giây|mét|kg|bit|byte))/iu;
 const HIEU_RE = /(?:giải\s+thích|vì\s+sao|tại\s+sao|so\s+sánh|phân\s+biệt|ý\s+nghĩa|mối\s+liên\s+hệ|nhận\s+xét|suy\s+ra|chuyển\s+đổi|biểu\s+diễn|tóm\s+tắt|phân\s+tích|khẳng\s+định\s+nào\s+(?:đúng|sai)|phát\s+biểu\s+nào\s+(?:đúng|sai))/i;
 const BIET_RE = /(?:là\s+gì|nêu\s+|kể\s+tên|nhận\s+biết|định\s+nghĩa|khái\s+niệm|chỉ\s+ra|thuộc\s+loại|kí\s+hiệu|ký\s+hiệu|đơn\s+vị\s+(?:nào|là)|năm\s+nào|tác\s+giả|gồm\s+(?:mấy|những))/i;
 
@@ -42,6 +42,19 @@ export function classifyCognitiveLevel(q = {}) {
   return "biết";
 }
 
+function parseRomanNumeral(str = "") {
+  const s = String(str).toUpperCase().trim();
+  const map = { I: 1, V: 5, X: 10, L: 50 };
+  let total = 0;
+  for (let i = 0; i < s.length; i++) {
+    const cur = map[s[i]];
+    const next = map[s[i + 1]];
+    if (!cur) return NaN;
+    total += next && cur < next ? -cur : cur;
+  }
+  return total;
+}
+
 /**
  * Ánh xạ câu hỏi vào chương trong syllabus (nếu có dấu hiệu rõ ràng).
  */
@@ -50,12 +63,15 @@ export function matchQuestionChapter(q = {}, syllabus = null) {
   if (!rows.length) return null;
   const text = `${q.content || ""} ${q.opt_a || ""} ${q.opt_b || ""} ${q.opt_c || ""} ${q.opt_d || ""}`;
 
-  // 1. Khớp tường minh "Chương N" hoặc "Bài N"
-  const chMatch = text.match(/chương\s+(\d+)/i);
+  // 1. Khớp tường minh "Chương N / Chương II", "Unit N", hoặc "Bài N"
+  const chMatch = text.match(/(?:chương|unit)\s+([IVX]+|\d+)/i);
   if (chMatch) {
-    const cno = Number(chMatch[1]);
-    const found = rows.find((r) => r.chapter_no === cno);
-    if (found) return { chapter_no: found.chapter_no, chapter_title: found.chapter_title };
+    const raw = chMatch[1];
+    const cno = /^\d+$/.test(raw) ? Number(raw) : parseRomanNumeral(raw);
+    if (Number.isFinite(cno)) {
+      const found = rows.find((r) => r.chapter_no === cno);
+      if (found) return { chapter_no: found.chapter_no, chapter_title: found.chapter_title };
+    }
   }
   const lsMatch = text.match(/bài\s+(\d+)/i);
   if (lsMatch) {
@@ -105,7 +121,10 @@ export function analyzeExamMatrix(questions = [], _check = {}, syllabus = null) 
     const level = classifyCognitiveLevel(q);
     cogCounts[level] = (cogCounts[level] || 0) + 1;
 
-    const kind = q.question_kind || detectQuestionKind(q);
+    const rawKind = q.question_kind || detectQuestionKind(q);
+    const kind = rawKind in kindCounts
+      ? rawKind
+      : (rawKind === "choice" || rawKind === "single" || rawKind === "multi" ? "mcq" : "essay");
     kindCounts[kind] = (kindCounts[kind] || 0) + 1;
 
     const ch = q.chapter_no != null

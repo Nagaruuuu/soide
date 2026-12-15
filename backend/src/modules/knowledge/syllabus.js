@@ -193,10 +193,13 @@ export function syllabusFor(subject, grade, bookSeries = "") {
   const k = key(sStr, gStr, bStr);
   if (cache.has(k)) return cache.get(k);
 
-  // 1. Ưu tiên DB (nếu có bản ghi khớp môn/lớp)
-  const dbRows = db.prepare(
-    "SELECT chapter_no, chapter_title, lesson_no, lesson_title, book_series FROM syllabus WHERE subject=? AND grade=? ORDER BY chapter_no, lesson_no"
-  ).all(sStr, gStr);
+  // 1. Ưu tiên DB (nếu có bản ghi khớp môn/lớp theo normKey)
+  const allDbRows = db.prepare(
+    "SELECT subject, grade, chapter_no, chapter_title, lesson_no, lesson_title, book_series FROM syllabus ORDER BY chapter_no, lesson_no"
+  ).all();
+  const sKey = normKey(sStr);
+  const gKey = normKey(gStr);
+  const dbRows = allDbRows.filter((r) => normKey(r.subject) === sKey && normKey(r.grade) === gKey);
   if (dbRows.length) {
     const matched = bStr
       ? dbRows.filter((r) => !r.book_series || normKey(r.book_series) === normKey(bStr))
@@ -247,14 +250,15 @@ export function listAvailableSyllabi() {
     out.push({ subject: r.subject, grade: r.grade, book_series: r.book_series || null, chapters: r.chapters, lessons: r.lessons, source: "db" });
   }
   for (const [k, v] of loadJsonSyllabi().entries()) {
-    if (seen.has(k)) continue;
-    const info = buildInfo(v.rows);
+    const canonicalKey = key(v.subject, v.grade, v.book_series || "");
+    if (k !== canonicalKey || seen.has(canonicalKey)) continue;
+    seen.add(canonicalKey);
     out.push({
       subject: v.subject,
       grade: v.grade,
       book_series: v.book_series,
-      chapters: info?.maxChapter || 0,
-      lessons: info?.maxLesson || 0,
+      chapters: new Set(v.rows.map((r) => r.chapter_no)).size,
+      lessons: v.rows.filter((r) => r.lesson_no > 0).length,
       source: "json",
     });
   }

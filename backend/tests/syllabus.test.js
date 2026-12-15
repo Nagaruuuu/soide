@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import { initDb, db } from "../src/db/db.js";
-import { seedSyllabus, syllabusFor, clearSyllabusCache } from "../src/modules/knowledge/syllabus.js";
+import { seedSyllabus, syllabusFor, clearSyllabusCache, listAvailableSyllabi } from "../src/modules/knowledge/syllabus.js";
 import { runRules } from "../src/modules/rules/rules.js";
 
 initDb();
@@ -91,4 +91,13 @@ test("Độ phủ: rule có nhãn confidence cao + verification_method rule", ()
   assert.equal(f.confidence, "cao");
   assert.equal(f.verification_method, "rule");
   assert.match(f.evidence, /Chỉ có 6 chủ đề|34 bài/, f.evidence);
+});
+
+test("Syllabus: listAvailableSyllabi không nhân đôi JSON và syllabusFor hỗ trợ lowercase/không dấu", () => {
+  const list = listAvailableSyllabi();
+  const keys = list.map((s) => `${s.subject}|${s.grade}|${s.book_series || ""}`);
+  assert.equal(keys.length, new Set(keys).size, `Danh sách syllabus bị trùng: ${JSON.stringify(keys)}`);
+
+  const sLower = syllabusFor("tin học", "10");
+  assert.ok(sLower && sLower.maxLesson === 34, "syllabusFor('tin học', '10') phải tìm được DB Tin học 10");
 });

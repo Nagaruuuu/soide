@@ -69,3 +69,18 @@ test("rules: cosineTokens handles 'constructor'/'toString' without NaN and CATEG
   );
   assert.ok(!f.some((x) => x.category === "leech_do_dai"), "Old typo leech_do_dai still emitted");
 });
+
+test("validateExam: decimal numbering 1.1..1.10 with trailing answer table emits 0 ANS_REF_MISSING errors", () => {
+  const txt = [
+    "1.1 Thủ đô của Pháp là?",
+    "A. Paris", "B. Lyon", "C. Nice", "D. Marseille",
+    "1.10 Thủ đô của Nhật Bản là?",
+    "A. Osaka", "B. Tokyo", "C. Kyoto", "D. Kobe",
+    "Đáp án:",
+    "1.1: A",
+    "1.10: B",
+  ].join("\n");
+  const out = validateExam({ exam_text: txt, questionType: "single" });
+  const refMissing = out.issues.filter((i) => i.ruleId === "ANS_REF_MISSING");
+  assert.equal(refMissing.length, 0, JSON.stringify(refMissing));
+});

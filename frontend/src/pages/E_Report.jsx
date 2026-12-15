@@ -138,9 +138,12 @@ export default function ReportPage({ checkId, onToast, onBack }) {
     const s = data.summary || {};
     const qs = s.question_stats || {};
     const findingsList = (data.findings || []).filter((f) => !isAffirmativeFinding(f));
-    const okCount = qs.ok ?? s.ok_questions ?? 0;
+    const totalQuestions = qs.total ?? (s.total_questions ?? 0);
     const reviewCount = qs.warnings ?? s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0;
     const blockerCount = qs.errors ?? s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0;
+    const okCount = s.question_stats
+      ? Math.max(0, totalQuestions - blockerCount - reviewCount)
+      : (s.ok_questions ?? Math.max(0, totalQuestions - blockerCount - reviewCount));
 
     let md = `# BÁO CÁO KIỂM TRA ĐỀ — SOI ĐỀ AI\n\n`;
     md += `- **Đề thi:** ${c.title || "Đề kiểm tra Tin học 10"}\n`;

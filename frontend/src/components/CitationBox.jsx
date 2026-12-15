@@ -37,7 +37,7 @@ function CitationBox({ c }) {
 
 export function QuestionCitations({ citations, status, reason }) {
   if (!citations || !citations.length) {
-    if (!status || status === "found") return null;
+    if (!status || status === "found" || status === "off") return null;
     return (
       <div className="citation-empty">
         <IconInfo size={13} />

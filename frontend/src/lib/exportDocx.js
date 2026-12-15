@@ -94,9 +94,12 @@ export async function buildReportDocx(data) {
   const findings = (data?.findings || []).filter((f) => !isAffirmativeFinding(f));
   const citations = data?.citations || [];
   const totalQuestions = qs.total ?? s.total_questions ?? 0;
-  const okCount = qs.ok ?? s.ok_questions ?? 0;
   const reviewCount = qs.warnings ?? s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0;
   const blockerCount = qs.errors ?? s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0;
+  // Align with E_Report.jsx: hint-only questions count in "Chưa phát hiện lỗi" so KPI rows sum to totalQuestions
+  const okCount = s.question_stats
+    ? Math.max(0, totalQuestions - blockerCount - reviewCount)
+    : (s.ok_questions ?? Math.max(0, totalQuestions - blockerCount - reviewCount));
   const now = new Date();
   const bookTitles = [...new Set(citations.map((x) => x.title).filter(Boolean))].join(" / ") || "Chưa nạp tài liệu đối chiếu";
 

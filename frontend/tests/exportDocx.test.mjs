@@ -140,6 +140,26 @@ test("buildReportDocx renders Section I without [object Object], strips XML cont
   assert.match(xml, /w:w="35%"|w:w="1750"/);
 });
 
+test("buildReportDocx aligns okCount with E_Report.jsx when hint-only questions exist in question_stats", async () => {
+  const blob = await buildReportDocx({
+    check: { title: "Đề có hint", subject: "Tin học", grade: "10" },
+    summary: {
+      total_questions: 3,
+      ok_questions: 0,
+      question_stats: { total: 3, ok: 0, infos: 1, warnings: 1, errors: 1 },
+    },
+    findings: [
+      { ord: 1, cognitive_level: "biết", severity: "hint", code: "cau_dai", title: "Câu hơi dài", evidence: "Gợi ý nhẹ" },
+      { ord: 2, cognitive_level: "hiểu", severity: "review", code: "mo_ho", title: "Mơ hồ", evidence: "Xem lại" },
+      { ord: 3, cognitive_level: "vận dụng", severity: "blocker", code: "dap_an_sai", title: "Sai đáp án", evidence: "Sai" },
+    ],
+    citations: [],
+  });
+  const xml = await extractDocumentXml(blob);
+  // okCount = total(3) - blocker(1) - review(1) = 1 (not 0 from qs.ok)
+  assert.match(xml, /Câu không phát hiện vấn đề[\s\S]*?<w:t[^>]*>1<\/w:t>/);
+});
+
 test("buildReportDocx renders empty findings row with columnSpan=5 when only affirmative findings exist", async () => {
   const blob = await buildReportDocx({
     check: { title: "Đề chuẩn", subject: "Toán", grade: "10" },

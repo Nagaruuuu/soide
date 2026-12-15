@@ -30,6 +30,7 @@ export default function CheckResultsPanel({
       cau_qua_ngan: "Câu hỏi quá ngắn",
       cau_dai: "Câu hỏi dài bất thường",
       leech_do_dai: "Lệch độ dài phương án",
+      lech_do_dai: "Lệch độ dài phương án",
       mo_ho: "Phương án dễ đoán mẹo",
       mo_ho_soft: "Diễn đạt chưa cụ thể",
       thieu_du_kien: "Thiếu hình / dữ kiện đính kèm",
@@ -626,8 +627,8 @@ export default function CheckResultsPanel({
 
                 <QuestionCitations
                   citations={q.citations}
-                  status={q.citation_status}
-                  reason={q.citation_reason}
+                  status={q.rag_status}
+                  reason={q.rag_reason}
                 />
               </div>
             );

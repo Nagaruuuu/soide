@@ -137,10 +137,11 @@ export function checkNumbering(questions = [], examText = "", { questionType = "
 // answerKey: { [num]: "A" } — ví dụ parse từ đoạn "Đáp án: 1A 2B ..." truyền vào.
 export function checkAnswerRefs(answerKey = {}, existingNums = []) {
   const issues = [];
-  const set = new Set(existingNums);
+  const set = new Set(existingNums.map(String));
   for (const [numStr, ans] of Object.entries(answerKey)) {
-    const num = Number(numStr);
-    if (!set.has(num)) {
+    const key = String(numStr);
+    if (!set.has(key)) {
+      const num = key.includes(".") ? key : Number(key);
       issues.push(issue("ANS_REF_MISSING", "error", num,
         `Đáp án trỏ tới câu ${num} không tồn tại trong đề.`,
         `Bảng đáp án ghi câu ${num} = ${ans} nhưng đề không có câu này.`,

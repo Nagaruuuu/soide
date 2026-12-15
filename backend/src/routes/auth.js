@@ -54,13 +54,20 @@ r.post("/auth/register", (req, res, next) => {
     const unlimited = quotaUnlimited();
     const plan = unlimited ? "premium" : "free";
     const quota = unlimited ? 999999 : freeQuota();
-    db.prepare(
-      "INSERT INTO users(id, display_name, email, password_hash, role, plan, monthly_quota, used_this_month, quota_month, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
-    ).run(id, displayName, email, passwordHash, "teacher", plan, quota, 0, currentMonth(), now);
+    try {
+      db.prepare(
+        "INSERT INTO users(id, display_name, email, password_hash, role, plan, monthly_quota, used_this_month, quota_month, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+      ).run(id, displayName, email, passwordHash, "teacher", plan, quota, 0, currentMonth(), now);
+    } catch (insErr) {
+      if (/UNIQUE constraint/i.test(insErr?.message || "")) {
+        return res.status(409).json({ error_code: "EMAIL_EXISTS", message_vi: "Email này đã được đăng ký.", retryable: false });
+      }
+      throw insErr;
+    }
 
     const u = db.prepare("SELECT * FROM users WHERE id=?").get(id);
     const token = signToken({ sub: u.id, role: u.role, email: u.email });
-    setAuthCookie(res, token);
+    setAuthCookie(res, token, req);
     res.status(201).json({ user: publicUser(u), authenticated: true });
   } catch (e) { next(e); }
 });
@@ -77,13 +84,13 @@ r.post("/auth/login", (req, res, next) => {
       return res.status(401).json({ error_code: "INVALID_LOGIN", message_vi: "Email hoặc mật khẩu không đúng.", retryable: false });
     }
     const token = signToken({ sub: u.id, role: u.role || "teacher", email: u.email });
-    setAuthCookie(res, token);
+    setAuthCookie(res, token, req);
     res.json({ user: publicUser(u), authenticated: true });
   } catch (e) { next(e); }
 });
 
-r.post("/auth/logout", (_req, res) => {
-  clearAuthCookie(res);
+r.post("/auth/logout", (req, res) => {
+  clearAuthCookie(res, req);
   res.json({ ok: true });
 });
 

@@ -90,5 +90,8 @@ export function validateEnv() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     problems.push(`PORT="${process.env.PORT}" không hợp lệ (1-65535)`);
   }
+  if (authRequired() && (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 16)) {
+    problems.push("AUTH_SECRET phải có ít nhất 16 ký tự khi AUTH_REQUIRED=1 hoặc NODE_ENV=production");
+  }
   return problems;
 }

@@ -481,7 +481,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
           disagreements,
           adjudicated: x.adjudicated,
           budget: effectiveAiBudget,
-          total_questions: allQuestions.length,
+          total_questions: allQs.length,
           models: x.models,
           usage_by_model: {
             primary: x.usage.primary,

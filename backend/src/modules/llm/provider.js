@@ -16,12 +16,14 @@ const CONF = ["thấp", "vừa", "cao"];
 const VER = ["rule", "computed", "llm-suggest"];
 
 export function llmConfig() {
+  const provider = process.env.LLM_PROVIDER || "gemini";
+  const isDeepSeek = String(provider).toLowerCase() === "deepseek";
   return {
-    provider: process.env.LLM_PROVIDER || "gemini",
-    model: process.env.LLM_MODEL || "gemini-2.5-flash-lite",
+    provider,
+    model: process.env.LLM_MODEL || (isDeepSeek ? "deepseek-chat" : "gemini-2.5-flash-lite"),
     apiKey: process.env.LLM_API_KEY || "",
     hasKey: !!process.env.LLM_API_KEY,
-    baseUrl: process.env.LLM_BASE_URL || "https://generativelanguage.googleapis.com",
+    baseUrl: process.env.LLM_BASE_URL || (isDeepSeek ? "https://api.deepseek.com" : "https://generativelanguage.googleapis.com"),
     timeoutMs: Number(process.env.LLM_TIMEOUT_MS || 20000),
     maxTokensSolve: Number(process.env.LLM_SOLVE_MAX_OUTPUT_TOKENS || 800),
     maxTokensArgue: Number(process.env.LLM_MAX_OUTPUT_TOKENS || 800),
@@ -65,7 +67,7 @@ export const SYSTEM_ARGUE = [
   "- isQuestion: true nếu đề thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu thiếu câu hỏi hoặc yêu cầu làm bài.",
   "- KIỂM TRA ĐỘ BÁM SÁT SGK: Nếu có danh sách <references> từ SGK:",
   "  + Hãy đối chiếu từng câu chữ, định nghĩa trong khung Ghi nhớ / Khái niệm của SGK với phương án đúng của giáo viên.",
-  "  + Nếu phương án đúng dùng định nghĩa diễn giải tự do từ tài liệu bên ngoài (Wikipedia, giáo trình đại học, chuyên ngành CNTT...) thay vì dùng đúng định nghĩa chuẩn trong SGK (ví dụ: SGK định nghĩa 'Phần mềm độc hại là phần mềm viết ra với ý đồ xấu, gây ra các tác động không mong muốn', nhưng đề thi lại viết diễn giải khác): BẮT BUỘC trả về `severity: \"review\"`, `category: \"thuat_ngu_khong_chuan_sgk\"`, trích dẫn chính xác định nghĩa trong SGK và hướng dẫn sửa lại phương án theo đúng SGK.",
+  "  + Nếu phương án đúng dùng định nghĩa diễn giải tự do từ tài liệu bên ngoài hoặc đúng thực tế công nghệ nhưng thu hẹp/khác câu chữ chuẩn trong SGK: BẮT BUỘC trả về `severity: \"review\"`, `category: \"thuat_ngu_khong_chuan_sgk\"`, tách bạch 2 tầng nhận định (Tầng 1: Kiến thức công nghệ thực tế; Tầng 2: Chuẩn câu chữ SGK — nêu rõ 'Đúng về mặt công nghệ thực tế nhưng KHÔNG CHUẨN theo câu chữ SGK' nếu lệch), trích dẫn nguyên văn định nghĩa SGK và hướng dẫn sửa.",
   "  + CHỈ trả về `severity: \"ok\"`, `category: \"dap_an_dung\"` khi phương án đúng thực sự bám sát chuẩn xác câu chữ và nội dung trong SGK.",
   "- `evidence` phải nêu lý do cụ thể, dẫn đúng [Nguồn N] có trong danh sách <references>.",
   "- Không chắc thì để confidence \"thấp\" và severity \"review\". Tốt hơn là nói chưa chắc.",
@@ -138,27 +140,35 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
           response_format: { type: "json_object" },
           temperature: 0.2,
           max_tokens: maxTokens,
+          thinking: { type: "disabled" },
         }),
       });
+      if (res.status === 429) {
+        const ra = Number(res.headers?.get?.("retry-after") || 0);
+        const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
+        e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
+        throw e;
+      }
+      const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
+      if (!res.ok) {
+        const msg = data?.error?.message;
+        throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
+      }
+      const text = String(data?.choices?.[0]?.message?.content || "");
+      if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
+      const u = data?.usage || {};
+      return {
+        text,
+        inputTokens: u.prompt_tokens ?? estimateTokens(system + user),
+        outputTokens: u.completion_tokens ?? estimateTokens(text),
+        cachedInputTokens: u.prompt_cache_hit_tokens ?? 0,
+        latencyMs: Date.now() - started,
+      };
     } catch (e) {
+      if (e?.code) throw e;
       if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
       throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ DeepSeek.", 502, true);
     }
-    const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
-    if (res.status === 429) throw aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-    if (!res.ok) {
-      const msg = data?.error?.message;
-      throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
-    }
-    const text = String(data?.choices?.[0]?.message?.content || "");
-    if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-    const u = data?.usage || {};
-    return {
-      text,
-      inputTokens: u.prompt_tokens ?? estimateTokens(system + user),
-      outputTokens: u.completion_tokens ?? estimateTokens(text),
-      latencyMs: Date.now() - started,
-    };
   }
 
   // Key nằm ở HEADER, không nhét vào URL: tránh lọt vào access log/proxy history.
@@ -179,28 +189,30 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
         },
       }),
     });
+    if (res.status === 429) throw aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
+    const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
+    if (!res.ok) {
+      const msg = data?.error?.message;
+      // 4xx = lỗi cấu hình/prompt -> không retry. 5xx = lỗi phía hãng -> retry.
+      throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
+    }
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const text = parts.map((p) => p.text || "").join("");
+    if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
+    const u = data?.usageMetadata || {};
+    return {
+      text,
+      inputTokens: u.promptTokenCount ?? estimateTokens(system + user),
+      outputTokens: u.candidatesTokenCount ?? estimateTokens(text),
+      cachedInputTokens: u.cachedContentTokenCount ?? 0,
+      latencyMs: Date.now() - started,
+    };
   } catch (e) {
+    if (e?.code) throw e;
     // KHÔNG log nội dung câu hỏi (chỉ mã lỗi) — đề thi có thể chứa dữ liệu GV.
     if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
     throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
   }
-  const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
-  if (res.status === 429) throw aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-  if (!res.ok) {
-    const msg = data?.error?.message;
-    // 4xx = lỗi cấu hình/prompt -> không retry. 5xx = lỗi phía hãng -> retry.
-    throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
-  }
-  const parts = data?.candidates?.[0]?.content?.parts || [];
-  const text = parts.map((p) => p.text || "").join("");
-  if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-  const u = data?.usageMetadata || {};
-  return {
-    text,
-    inputTokens: u.promptTokenCount ?? estimateTokens(system + user),
-    outputTokens: u.candidatesTokenCount ?? estimateTokens(text),
-    latencyMs: Date.now() - started,
-  };
 }
 
 // Retry THEO CHÍNH SÁCH: chỉ lỗi đánh dấu retryable (TIMEOUT/RATE_LIMITED/5xx/BAD_JSON).
@@ -213,6 +225,10 @@ async function withRetry(fn, tries = 2) {
     } catch (e) {
       last = e;
       if (!e?.retryable || i >= tries) throw e;
+      if (e.code === "RATE_LIMITED") {
+        const waitMs = Math.min(5000, e.retryAfterMs || (400 * (i + 1)));
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
     }
   }
   throw last;

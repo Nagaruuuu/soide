@@ -4,17 +4,20 @@
 // - Key chỉ ở server, không log nội dung đề. Retry tối đa 1 lần do caller quyết.
 
 export function aiConfig() {
+  const provider = process.env.LLM_PROVIDER || "gemini";
+  const isDeepSeek = String(provider).toLowerCase() === "deepseek";
   return {
-    provider: process.env.LLM_PROVIDER || "gemini",
-    model: process.env.LLM_MODEL || "gemini-2.5-flash-lite",
+    provider,
+    model: process.env.LLM_MODEL || (isDeepSeek ? "deepseek-chat" : "gemini-2.5-flash-lite"),
     apiKey: process.env.LLM_API_KEY || "",
-    baseUrl: process.env.LLM_BASE_URL || "https://generativelanguage.googleapis.com",
+    baseUrl: process.env.LLM_BASE_URL || (isDeepSeek ? "https://api.deepseek.com" : "https://generativelanguage.googleapis.com"),
     timeoutMs: Number(process.env.LLM_TIMEOUT_MS || 20000),
     maxInputTokens: Number(process.env.LLM_MAX_INPUT_TOKENS || 2000),
     maxOutputTokens: Number(process.env.LLM_MAX_OUTPUT_TOKENS || 800),
     maxQuestions: Number(process.env.LLM_MAX_QUESTIONS || 10),
     priceIn: Number(process.env.LLM_PRICE_IN || 0), // USD / 1M input tokens
     priceOut: Number(process.env.LLM_PRICE_OUT || 0), // USD / 1M output tokens
+    cacheHitPriceIn: Number(process.env.LLM_CACHE_HIT_PRICE_IN || 0),
   };
 }
 
@@ -124,26 +127,31 @@ export function createGeminiProvider(cfg = aiConfig()) {
             generationConfig: { response_mime_type: "application/json", maxOutputTokens: maxTokens, temperature: 0.2 },
           }),
         });
+        const data = await res.json().catch((err) => {
+          if (err?.name === "AbortError") throw err;
+          return {};
+        });
+        if (res.status === 429) throw aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
+        if (!res.ok) {
+          const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
+          throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
+        }
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const text = parts.map((p) => p.text || "").join("");
+        if (!String(text).trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
+        const usage = data?.usageMetadata || {};
+        return {
+          text,
+          inputTokens: usage.promptTokenCount ?? estimateTokens(system + user),
+          outputTokens: usage.candidatesTokenCount ?? estimateTokens(text),
+          cachedInputTokens: usage.cachedContentTokenCount ?? 0,
+          latencyMs: Date.now() - started,
+        };
       } catch (e) {
+        if (e?.code) throw e;
         if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
         throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
       }
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 429) throw aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
-      if (!res.ok) {
-        const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
-        throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
-      }
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const text = parts.map((p) => p.text || "").join("");
-      const usage = data?.usageMetadata || {};
-      return {
-        text,
-        inputTokens: usage.promptTokenCount ?? estimateTokens(system + user),
-        outputTokens: usage.candidatesTokenCount ?? estimateTokens(text),
-        cachedInputTokens: usage.cachedContentTokenCount ?? 0,
-        latencyMs: Date.now() - started,
-      };
     },
   };
 }
@@ -187,31 +195,35 @@ export function createDeepSeekProvider(cfg = deepseekConfig()) {
             stream: false,
           }),
         });
+        const data = await res.json().catch((err) => {
+          if (err?.name === "AbortError") throw err;
+          return {};
+        });
+        if (res.status === 429) {
+          const retryAfter = Number(res.headers?.get?.("retry-after") || 0);
+          const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
+          e.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 0;
+          throw e;
+        }
+        if (!res.ok) {
+          const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
+          throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
+        }
+        const text = data?.choices?.[0]?.message?.content || "";
+        if (!String(text).trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
+        const usage = data?.usage || {};
+        return {
+          text,
+          inputTokens: usage.prompt_tokens ?? estimateTokens(system + user),
+          outputTokens: usage.completion_tokens ?? estimateTokens(text),
+          cachedInputTokens: usage.prompt_cache_hit_tokens ?? 0,
+          latencyMs: Date.now() - started,
+        };
       } catch (e) {
+        if (e?.code) throw e;
         if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
         throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
       }
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 429) {
-        const retryAfter = Number(res.headers?.get?.("retry-after") || 0);
-        const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
-        e.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 0;
-        throw e;
-      }
-      if (!res.ok) {
-        const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
-        throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
-      }
-      const text = data?.choices?.[0]?.message?.content || "";
-      if (!String(text).trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-      const usage = data?.usage || {};
-      return {
-        text,
-        inputTokens: usage.prompt_tokens ?? estimateTokens(system + user),
-        outputTokens: usage.completion_tokens ?? estimateTokens(text),
-        cachedInputTokens: usage.prompt_cache_hit_tokens ?? 0,
-        latencyMs: Date.now() - started,
-      };
     },
   };
 }

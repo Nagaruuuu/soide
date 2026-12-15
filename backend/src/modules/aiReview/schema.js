@@ -42,14 +42,14 @@ export function validateAiFinding(o) {
 export function parseAiResponse(text) {
   let obj;
   try {
-    const cleaned = String(text ?? "").replace(/^```(?:json)?/i, "").replace(/```$/i, "").trim();
+    const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
     obj = JSON.parse(cleaned);
   } catch {
     const e = new Error("AI trả JSON sai định dạng.");
     e.code = "LLM_BAD_JSON"; e.retryable = true;
     throw e;
   }
-  const arr = Array.isArray(obj) ? obj : obj.findings;
+  const arr = Array.isArray(obj) ? obj : (obj && typeof obj === "object" ? obj.findings : null);
   if (!Array.isArray(arr)) {
     const e = new Error("AI trả JSON thiếu mảng findings.");
     e.code = "LLM_BAD_JSON"; e.retryable = true;

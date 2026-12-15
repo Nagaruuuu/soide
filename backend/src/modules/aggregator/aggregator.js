@@ -2,22 +2,35 @@
 // Lỗi hình thức (thiếu A-D, thiếu đáp án, trùng câu...) không dán — nguồn SGK
 // không liên quan và sẽ làm GV mất niềm tin vào trích dẫn.
 const KNOWLEDGE_CATEGORIES = new Set([
-  "dap_an_sai",          // solver tính lại lệch đáp án GV
-  "goi_y_dap_an",        // solver gợi ý đáp án cho đề không kèm đáp án
-  "solver_khong_khop",   // kết quả tính không khớp phương án nào
+  "dap_an_sai",               // solver tính lại lệch đáp án GV
+  "goi_y_dap_an",             // solver gợi ý đáp án cho đề không kèm đáp án
+  "solver_khong_khop",        // kết quả tính không khớp phương án nào
+  "thuat_ngu_khong_chuan_sgk",// thuật ngữ/định nghĩa lệch câu chữ SGK
+  "dap_an_khong_chuan_sgk",   // đáp án không khớp định nghĩa SGK
+  "ngoai_pham_vi_sgk",        // vượt phạm vi bài/chủ đề SGK
 ]);
 
 // Gộp findings rules + solver sandbox + LLM, xếp severity, gắn nhãn trung thực.
 const ORDER = { blocker: 0, error: 0, review: 1, warning: 1, hint: 2, info: 2, ok: 3 };
+const ANSWER_SUGGEST_CATS = new Set(["dap_an_sai", "dap_an_khong_chuan_sgk", "goi_y_dap_an", "thieu_dap_an", "khong_kem_dap_an", "ai_solution_mismatch"]);
+
+function normAnsLetter(v) {
+  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
+  return m ? m[1].toUpperCase() : null;
+}
 
 // T17: rút 1 dòng trích dẫn SGK từ citations để dán vào finding.
-// Ghi rõ trang là "thật" hay "ước lượng" để không hứa sai với GV (xem plan §16.2).
-export function citationLabel(citations = []) {
-  const c = citations?.[0];
+// Ghi rõ trang là "thật" hay "ước lượng" và cảnh báo nếu nguồn là OCR.
+export function citationLabel(citations = [], evidence = "") {
+  if (!Array.isArray(citations) || !citations.length) return "";
+  const refM = String(evidence || "").match(/\[Nguồn\s+(\d+)\b/i);
+  const idx = refM ? Number(refM[1]) - 1 : 0;
+  const c = citations[idx >= 0 && idx < citations.length ? idx : 0];
   if (!c) return "";
   const parts = [c.title || "SGK"];
   if (c.chapter) parts.push(c.chapter);
   if (c.page != null) parts.push(`tr.${c.page}${c.page_source === "real" ? "" : " (ước lượng)"}`);
+  if (c.text_source === "ocr") parts.push("Nguồn OCR (cần đối chiếu bản gốc)");
   return parts.join(" — ");
 }
 
@@ -69,7 +82,8 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
   // Nhóm T: đáp án số không khớp solver -> blocker computed kèm phép tính
   if (group === "T" && extra.solver && typeof extra.solver.value === "number" && !extra.solver.unavailable) {
     const m = extra.solver.matchLetter;
-    if (m && q.expected_answer && m !== q.expected_answer) {
+    const expNorm = normAnsLetter(q.expected_answer);
+    if (m && q.expected_answer && expNorm && m !== expNorm) {
       out.push({
         severity: "blocker", category: "dap_an_sai",
         evidence: `Máy tính lại: ${extra.solver.steps} → ${m}, khác đáp án GV (${q.expected_answer}).`,
@@ -119,7 +133,7 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
       extra.llm.severity === "ok" ||
       extra.llm.category === "dap_an_dung";
     if (!isAffirmative && extra.llm.severity && extra.llm.severity !== "ok") {
-      const sev = group === "H" && extra.llm.severity === "blocker" ? "review" : extra.llm.severity;
+      const sev = (group === "H" || group === "N") && extra.llm.severity === "blocker" ? "review" : extra.llm.severity;
       out.push({
         severity: sev, category: extra.llm.category, evidence: extra.llm.evidence,
         fix_suggestion: extra.llm.fix_suggestion || "chưa thể kết luận — cần GV quyết",
@@ -127,43 +141,57 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
         expected_answer: q.expected_answer, suggested_answer: extra.llm.suggested_answer || "",
       });
     }
-    if (extra.llm.suggested_answer) {
+    if (!isAffirmative && extra.llm.suggested_answer) {
       for (const f of out) {
-        if (!f.suggested_answer) f.suggested_answer = extra.llm.suggested_answer;
+        if (!f.suggested_answer && ANSWER_SUGGEST_CATS.has(f.category)) {
+          f.suggested_answer = extra.llm.suggested_answer;
+        }
       }
     }
+  } else if (extra.llm && !extra.llm.status && extra.llm.answer && !q.expected_answer) {
+    // solveBlind trên đề không kèm đáp án -> lưu làm gợi ý đáp án
+    out.push({
+      severity: "hint",
+      category: "goi_y_dap_an",
+      evidence: `AI giải độc lập đề xuất ${extra.llm.answer}${extra.llm.steps ? `: ${String(extra.llm.steps).slice(0, 300)}` : ""}`,
+      fix_suggestion: "Đề xuất từ giải mù — GV kiểm tra lại rồi chốt đáp án.",
+      verification_method: "llm-suggest",
+      confidence: extra.llm.confidence || "thấp",
+      expected_answer: "",
+      suggested_answer: extra.llm.answer,
+    });
   }
   if (extra.llm?.status === "fallback" || extra.llm?.status === "no-key") {
     // không thêm finding giả; rules đã đủ. UI hiển thị banner "chưa cấu hình key" riêng.
   }
 
-  // Nhóm H: cấm blocker đáp án (trung thực)
+  // Nhóm H / N: cấm blocker đáp án (trung thực)
   const fixed = out.map((f) => {
-    if (group === "H" && f.severity === "blocker" && f.category !== "thieu_thanh_phan")
+    if ((group === "H" || group === "N") && f.severity === "blocker" && f.category !== "thieu_thanh_phan")
       return { ...f, severity: "review", verification_method: f.verification_method || "rule", confidence: f.confidence || "vừa" };
     return f;
   });
 
-  // Gộp các cảnh báo trùng nguyên nhân (dedup theo category, mỗi category chỉ giữ 1 finding có severity cao nhất)
+  // Gộp các cảnh báo trùng nguyên nhân (giữ riêng các ai_* khác evidence để không mất góp ý đa chiều)
   const byCategory = new Map();
   for (const f of fixed) {
-    const existing = byCategory.get(f.category);
+    const key = String(f.category || "").startsWith("ai_")
+      ? `${f.category}:${String(f.evidence || "").slice(0, 40)}`
+      : f.category;
+    const existing = byCategory.get(key);
     if (!existing) {
-      byCategory.set(f.category, f);
-    } else {
-      if ((ORDER[f.severity] ?? 9) < (ORDER[existing.severity] ?? 9)) {
-        byCategory.set(f.category, f);
-      }
+      byCategory.set(key, f);
+    } else if ((ORDER[f.severity] ?? 9) < (ORDER[existing.severity] ?? 9)) {
+      byCategory.set(key, f);
     }
   }
   // T17: dán nguồn SGK lên các cảnh báo có căn cứ kiến thức (không phải lỗi hình thức).
   // Không bịa: chỉ ghi khi RAG thật sự trả về trích dẫn cho câu này.
-  const ref = citationLabel(extra.citations);
   const merged = [...byCategory.values()].map((f) => {
-    // Nguồn SGK hợp lý cho lỗi kiến thức/đáp án VÀ cho cảnh báo AI (tiền tố ai_),
-    // vì AI cũng có thể bám vào kiến thức SGK.
     const canRef = KNOWLEDGE_CATEGORIES.has(f.category) || String(f.category || "").startsWith("ai_");
-    if (!ref || !canRef) return f;
+    if (!canRef) return f;
+    const ref = citationLabel(extra.citations, f.evidence);
+    if (!ref) return f;
     return { ...f, source_reference: ref, verification_method: f.verification_method || "rule" };
   });
   return merged.sort((a, b) => (ORDER[a.severity] ?? 9) - (ORDER[b.severity] ?? 9));

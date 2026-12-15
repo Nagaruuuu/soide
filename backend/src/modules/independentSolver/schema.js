@@ -33,7 +33,7 @@ export function validateSolution(o) {
     e.code = "LLM_BAD_JSON"; e.retryable = true;
     throw e;
   }
-  if (o.status !== "solved" && o.status !== "failed" && o.answer !== null) {
+  if (o.status !== "solved" && o.answer !== null) {
     const e = new Error("Chưa kết luận được nhưng vẫn đưa answer (đoán mò).");
     e.code = "LLM_BAD_JSON"; e.retryable = true;
     throw e;
@@ -56,7 +56,7 @@ export function validateSolution(o) {
 export function parseSolutionResponse(text) {
   let obj;
   try {
-    const cleaned = String(text ?? "").replace(/^```(?:json)?/i, "").replace(/```$/i, "").trim();
+    const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
     obj = JSON.parse(cleaned);
   } catch {
     const e = new Error("AI giải trả JSON sai định dạng.");

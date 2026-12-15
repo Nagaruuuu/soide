@@ -12,7 +12,12 @@ function flagsFor(num, validatorIssues = []) {
 }
 
 export function costOf(usage, cfg = aiConfig()) {
-  const costUSD = (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
+  const cached = Math.min(usage.cachedInputTokens || 0, usage.inputTokens || 0);
+  const miss = Math.max(0, (usage.inputTokens || 0) - cached);
+  const cachePrice = cfg.cacheHitPriceIn || cfg.priceIn || 0;
+  const costUSD = (miss / 1e6) * (cfg.priceIn || 0)
+    + (cached / 1e6) * cachePrice
+    + ((usage.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
   return { ...usage, costUSD };
 }
 
@@ -20,7 +25,7 @@ export async function reviewQuestions({ questions = [], validatorIssues = [], pr
   if (!provider) throw aiError("NO_KEY", "Chưa có AIProvider (thiếu LLM_API_KEY hoặc cấu hình).", 400, false);
   const findings = [];
   const skipped = [];
-  const usage = { inputTokens: 0, outputTokens: 0, latencyMs: 0, calls: 0 };
+  const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
   const list = questions.slice(0, cfg.maxQuestions);
   if (questions.length > cfg.maxQuestions) {
     skipped.push({ reason: `Chỉ review ${cfg.maxQuestions}/${questions.length} câu đầu (LLM_MAX_QUESTIONS).` });
@@ -36,7 +41,7 @@ export async function reviewQuestions({ questions = [], validatorIssues = [], pr
       items.forEach((it, idx) => { it.refsBlock = referencesBlock(all[idx]); });
     }
     const user = buildBatchUser(items);
-    if ((systemTokens(user) + 1200) > cfg.maxInputTokens) {
+    if (systemTokens(user) > cfg.maxInputTokens) {
       for (const q of batch) skipped.push({ questionNumber: q._num ?? q.ord, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." });
       continue;
     }
@@ -45,6 +50,7 @@ export async function reviewQuestions({ questions = [], validatorIssues = [], pr
       const res = await provider.completeJSON({ system: REVIEW_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
       usage.inputTokens += res.inputTokens || 0;
       usage.outputTokens += res.outputTokens || 0;
+      usage.cachedInputTokens += res.cachedInputTokens || 0;
       usage.latencyMs += res.latencyMs || 0;
       usage.calls += 1;
       let parsed;
@@ -56,6 +62,8 @@ export async function reviewQuestions({ questions = [], validatorIssues = [], pr
           const retry = await provider.completeJSON({ system: REVIEW_SYSTEM, user: user + '\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.', maxTokens: cfg.maxOutputTokens, signal });
           usage.inputTokens += retry.inputTokens || 0;
           usage.outputTokens += retry.outputTokens || 0;
+          usage.cachedInputTokens += retry.cachedInputTokens || 0;
+          usage.latencyMs += retry.latencyMs || 0;
           usage.calls += 1;
           parsed = parseAiResponse(retry.text);
         } else throw e;

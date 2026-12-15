@@ -33,7 +33,7 @@ export function crossCheckConfig() {
 }
 
 function normLetter(v) {
-  const m = String(v ?? "").trim().match(/^([A-F])(?:\b|[).:\-–])/i);
+  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -109,6 +109,20 @@ export function crossCheckSolution({
 
   // ---------- Có đáp án GV ----------
   if (expRaw) {
+    if (isEssay) {
+      const bothSolved = pa != null && sa != null;
+      return result({
+        verdict: bothSolved ? "match" : "partial",
+        severity: null,
+        category: "ai_cross_essay_ok",
+        evidence: buildEvidence({
+          ...evidenceBase,
+          conclusion: bothSolved
+            ? "Câu tự luận: cả 2 model độc lập đã giải để đối chiếu tham khảo."
+            : "Câu tự luận: mới có 1 model giải được để tham khảo.",
+        }),
+      });
+    }
     const pMatches = exp ? pLetter === exp : pa != null && normText(pa) === normText(expRaw);
     const sMatches = exp ? sLetter === exp : sa != null && normText(sa) === normText(expRaw);
 
@@ -212,7 +226,8 @@ export function crossCheckSolution({
         }),
       });
     }
-    if (codeAnswer && codeAnswer === solvedOne) {
+    const solvedOneLetter = normLetter(solvedOne);
+    if (codeAnswer && (codeAnswer === solvedOneLetter || codeAnswer === solvedOne)) {
       return result({
         verdict: "partial",
         severity: "review",
@@ -221,7 +236,7 @@ export function crossCheckSolution({
           ...evidenceBase,
           conclusion: `Một model chọn ${solvedOne} (khác GV) và solver code cũng ra ${codeAnswer}. Cần GV kiểm tra.`,
         }),
-        suggested_answer: solvedOne,
+        suggested_answer: solvedOneLetter || solvedOne,
         fix_suggestion: "GV kiểm tra lại đáp án dự kiến; solver code và một model cùng nghiêng về đáp án khác.",
         confidence: "vừa",
       });
@@ -262,7 +277,7 @@ export function crossCheckSolution({
         }),
       });
     }
-    const same = exp ? pLetter === sLetter : normText(pa) === normText(sa);
+    const same = (pLetter && sLetter) ? pLetter === sLetter : normText(pa) === normText(sa);
     if (same) {
       const alt = pLetter || pa;
       return result({

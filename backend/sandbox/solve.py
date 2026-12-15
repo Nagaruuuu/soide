@@ -23,6 +23,7 @@ BODY = r"([0-9][0-9\s.+\-*/x×÷^%()]{1,40})"
 EXPR_AFTER_CUE = re.compile(CUE + GAP + BODY, re.I)
 # (2) biểu thức đứng ĐẦU câu: "8+4=?" — dạng rất phổ biến trong đề trắc nghiệm.
 EXPR_AT_START = re.compile(r"^\s*" + BODY)
+YEAR_RANGE_RE = re.compile(r"^\s*(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}\b")
 HAS_OP = re.compile(r"[+\-*/]")
 
 
@@ -34,23 +35,40 @@ def parse_number(s):
 
 
 def safe_eval(expr):
-    expr = expr.strip().replace("^", "**").replace("x", "*").replace("×", "*").replace("÷", "/")
+    raw = expr.strip()
+    # Tránh hiểu nhầm biến đại số "3x - 5" thành "3* - 5" = -15: chỉ đổi 'x' thành '*' khi nằm giữa 2 số/ngoặc (vd 2 x 3 hoặc 2x3)
+    if re.search(r"\d\s*x\s*(?:[+\-*/=]|$)", raw, re.I):
+        return None
+    expr = raw.replace("^", "**")
+    expr = re.sub(r"(?<=[\d\)])\s*[x×]\s*(?=[\d\(])", "*", expr)
+    expr = expr.replace("×", "*").replace("÷", "/")
     if any(b in expr for b in BLOCKED): return None
     if not re.fullmatch(r"[\d\s\.\+\-\*\/\%\(\)]+", expr): return None
+    # Chặn lũy thừa dây chuyền (9**9**9) hoặc số mũ quá lớn (>100) gây DoS CPU/RAM
+    if expr.count("**") > 1 or re.search(r"\*\*\s*\(?\s*[-+]?\d{3,}", expr):
+        return None
+    if "**" in expr and any(len(n) > 4 for n in re.findall(r"\d+", expr.split("**", 1)[0])):
+        return None
     try:
-        return float(eval(expr, {"__builtins__": {}}, {"math": math}))
+        v = float(eval(expr, {"__builtins__": {}}, {"math": math}))
+        return v if math.isfinite(v) else None
     except Exception:
         return None
 
 
 def main():
     try:
-        q = json.loads(sys.argv[1] if len(sys.argv) > 1 else "{}")
+        raw_in = sys.stdin.read() if (len(sys.argv) <= 1 or sys.argv[1] == "-") else sys.argv[1]
+        q = json.loads(raw_in or "{}")
     except Exception:
         print(json.dumps({"value": None, "steps": "input JSON lỗi", "method": "computed"})); return
     content = str(q.get("content", ""))
 
-    m = EXPR_AFTER_CUE.search(content) or EXPR_AT_START.search(content)
+    m = EXPR_AFTER_CUE.search(content)
+    if not m:
+        if YEAR_RANGE_RE.match(content):
+            print(json.dumps({"value": None, "steps": "không phải phép tính", "method": "computed"})); return
+        m = EXPR_AT_START.search(content)
     if not m:
         print(json.dumps({"value": None, "steps": "không tìm thấy biểu thức tính", "method": "computed"})); return
 

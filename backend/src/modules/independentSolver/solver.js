@@ -19,7 +19,13 @@ export function solveConfig() {
 
 function optNumber(v) {
   if (v == null) return null;
-  const m = String(v).replace(",", ".").match(/[-+]?\d+(?:\.\d+)?/);
+  const s = String(v).replace(",", ".").trim();
+  const frac = s.match(/^([-+]?\d+(?:\.\d+)?)\s*\/\s*([-+]?\d+(?:\.\d+)?)$/);
+  if (frac) {
+    const den = Number(frac[2]);
+    return den !== 0 ? Number(frac[1]) / den : null;
+  }
+  const m = s.match(/[-+]?\d+(?:\.\d+)?/);
   return m ? Number(m[0]) : null;
 }
 
@@ -38,7 +44,8 @@ export async function codeVerify(solution, cleanQuestion, precomputed = undefine
     return { solution: { ...solution, verificationMethod: "computed" }, codeChecked: true };
   }
   warnings.push(`Máy tính lại ra ${code.value} (${code.steps || "không rõ bước"}), khác đáp án model chọn — model có thể tính nhẩm sai.`);
-  return { solution: { ...solution, warnings }, codeChecked: true };
+  const nextMethod = solution.verificationMethod === "computed" ? "model-reasoning" : solution.verificationMethod;
+  return { solution: { ...solution, verificationMethod: nextMethod, warnings }, codeChecked: true };
 }
 
 // Giải MỘT câu bằng một provider. Tách khỏi vòng lặp để cross-check gọi song song
@@ -50,9 +57,16 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
   const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
   const sanitized = sanitizeForSolving(question, scope);
   let user = buildSolverUser(sanitized);
-  // rào chắn mù: serialize đúng payload sắp gửi, quét đáp án/lời giải/key cấm
+  // rào chắn mù: serialize đúng payload sắp gửi, chỉ báo rò rỉ nếu secret KHÔNG vốn có sẵn trong nội dung câu/phương án
   const payload = JSON.stringify({ q: sanitized.question, scope: sanitized.scope });
-  const leaks = assertBlind(payload + "\n" + user, [question.expected_answer, question.explanation]);
+  const qVisibleText = [
+    sanitized.question.content,
+    sanitized.question.opt_a, sanitized.question.opt_b, sanitized.question.opt_c,
+    sanitized.question.opt_d, sanitized.question.opt_e, sanitized.question.opt_f,
+  ].filter(Boolean).join("\n");
+  const secretsToGuard = [question.expected_answer, question.explanation]
+    .filter((s) => s && !qVisibleText.includes(String(s).trim()));
+  const leaks = assertBlind(payload + "\n" + user, secretsToGuard);
   if (leaks.length) {
     return { error: aiError("BLIND_LEAK", "Chặn giải để chống lộ đáp án.", 400, false), usage, skipped: { questionNumber: num, reason: `Chặn giải để chống lộ đáp án (${leaks.length} dấu vết).` } };
   }
@@ -79,10 +93,10 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
         parsed = parseSolutionResponse(retry.text);
       } else throw e;
     }
-    if (parsed.questionNumber == null) parsed.questionNumber = num;
+    if (num != null) parsed.questionNumber = num;
     const { solution, codeChecked } = await codeVerify(parsed, sanitized.question, codeResult);
     return {
-      solution: { ...solution, questionNumber: solution.questionNumber ?? num, codeChecked },
+      solution: { ...solution, questionNumber: num ?? solution.questionNumber, codeChecked },
       usage,
     };
   } catch (e) {
@@ -145,7 +159,9 @@ export async function solveQuestions({ questions = [], scope = {}, reviewerConcl
     usage.cachedInputTokens += u.cachedInputTokens || 0;
     usage.latencyMs += u.latencyMs || 0;
     usage.calls += u.calls || 0;
-    if (r?.solution) solutions.push(r.solution);
+    if (r?._error) {
+      skipped.push({ questionNumber: num, reason: r._error?.code === "TIMEOUT" ? "AI timeout." : `Lỗi giải (${r._error?.code || "LLM_API_ERROR"}).` });
+    } else if (r?.solution) solutions.push(r.solution);
     else if (r?.skipped) skipped.push(r.skipped);
     else if (r?.error) {
       skipped.push({ questionNumber: num, reason: r.error.code === "TIMEOUT" ? "AI timeout." : `Lỗi giải (${r.error.code || "LLM_API_ERROR"}).` });

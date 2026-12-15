@@ -14,6 +14,8 @@ export function sanitizeForSolving(q = {}, scope = {}) {
     opt_b: String(q.opt_b ?? ""),
     opt_c: String(q.opt_c ?? ""),
     opt_d: String(q.opt_d ?? ""),
+    ...(q.opt_e ? { opt_e: String(q.opt_e) } : {}),
+    ...(q.opt_f ? { opt_f: String(q.opt_f) } : {}),
   };
   if (q._num != null) clean._num = q._num;
   if (q.ord != null) clean.ord = q.ord;
@@ -48,14 +50,14 @@ NGUYÊN TẮC BẮT BUỘC:
 - Thiếu dữ kiện / mơ hồ / ngoài khả năng: trả đúng status (insufficient_information / ambiguous / unsupported), answer=null. TUYỆT ĐỐI không đoán mò.
 - reasoningSummary ngắn gọn, đủ để giáo viên hiểu cách giải (tối đa ~5 dòng).
 - alternativeAnswers: chỉ ghi đáp án khác KHI có căn cứ cụ thể (kèm điều kiện trong assumptions).
-- verificationMethod: "computed" nếu tự nhẩm số học chắc chắn; "reference" chỉ khi đề đã cho nguồn; còn lại "model-reasoning".
+- verificationMethod: "computed" nếu tự nhẩm số học chắc chắn; "reference" khi đối chiếu nguồn trong đề hoặc trích dẫn SGK <references>; còn lại "model-reasoning".
 - isQuestion: true nếu nội dung thực sự là câu hỏi hoặc bài tập có yêu cầu rõ ràng (kể cả khi thiếu dấu '?'); false nếu KHÔNG PHẢI câu hỏi đề thi (vd: danh sách cán bộ, bảng phân công, số điện thoại, tiêu đề, thông báo, văn bản hành chính). Khi isQuestion=false, đặt status="unsupported", answer=null và ghi rõ đây là văn bản gì trong reasoningSummary.
 - KHÔNG trả trường confidence dưới mọi hình thức.
 CHỈ trả JSON: {"questionNumber": <số câu>, "isQuestion": true, "status": "solved|ambiguous|insufficient_information|unsupported|failed", "answer": "<A/B/C/D hoặc kết quả tự luận, null nếu không kết luận>", "reasoningSummary": "<cách giải>", "assumptions": [], "alternativeAnswers": [], "verificationMethod": "computed|reference|model-reasoning", "warnings": []}`;
 
 export function buildSolverUser(sanitized) {
   const { question, scope } = sanitized;
-  const hasOpts = [question.opt_a, question.opt_b, question.opt_c, question.opt_d].some((o) => String(o || "").trim() !== "");
+  const hasOpts = [question.opt_a, question.opt_b, question.opt_c, question.opt_d, question.opt_e, question.opt_f].some((o) => String(o || "").trim() !== "");
   const lines = [
     `Câu ${question._num ?? question.ord ?? "?"}: ${question.content || ""}`,
   ];
@@ -66,6 +68,8 @@ export function buildSolverUser(sanitized) {
       `C. ${question.opt_c || ""}`,
       `D. ${question.opt_d || ""}`
     );
+    if (question.opt_e) lines.push(`E. ${question.opt_e}`);
+    if (question.opt_f) lines.push(`F. ${question.opt_f}`);
   } else {
     lines.push("(Dạng tự luận / trả lời ngắn — không có phương án A/B/C/D; hãy giải đầy đủ và ghi kết quả cuối cùng ngắn gọn vào trường answer)");
   }

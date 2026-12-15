@@ -104,10 +104,16 @@ export async function runCrossCheck({
         citations,
         provider: adjudicatorProvider,
         cfg: adjudicatorCfg,
+        isEssay,
       });
+      if (adjudication.error_code === "RATE_LIMITED") {
+        stopped = true;
+        stopReason = "Model trọng tài bị giới hạn tốc độ — dừng đối chiếu chéo.";
+      }
       addUsage(usage.adjudicator, adjudication.usage || {});
-      usage.adjudicator.costUSD += costOf(adjudication.usage || {}, adjudicatorCfg);
-      spentUSD += usage.adjudicator.costUSD;
+      const adjCost = costOf(adjudication.usage || {}, adjudicatorCfg);
+      usage.adjudicator.costUSD += adjCost;
+      spentUSD += adjCost;
       if (adjudication.verdict === "alternative_correct" && adjudication.suggested_answer) {
         cross = {
           ...cross,
@@ -133,6 +139,8 @@ export async function runCrossCheck({
     const sIsQ = s.solution?.isQuestion;
     let aiQuestionValid;
     if (pIsQ === false && sIsQ === false) aiQuestionValid = false;
+    else if (pIsQ === false && !s.solution && !p.error && s.error) aiQuestionValid = undefined;
+    else if (sIsQ === false && !p.solution && !s.error && p.error) aiQuestionValid = undefined;
     else if ((pIsQ === false || sIsQ === false) && p.solution?.status !== "solved" && s.solution?.status !== "solved") aiQuestionValid = false;
     else if (pIsQ === true || sIsQ === true) aiQuestionValid = true;
     else if (p.solution?.status === "solved" || s.solution?.status === "solved") aiQuestionValid = true;
@@ -163,8 +171,14 @@ export async function runCrossCheck({
     };
   });
 
-  for (const r of results) {
+  for (let idx = 0; idx < results.length; idx++) {
+    const r = results[idx];
     if (!r) continue;
+    if (r._error) {
+      const q = questions[idx];
+      skipped.push({ questionNumber: q?._num ?? q?.ord ?? null, reason: `Lỗi đối chiếu (${r._error?.code || "INTERNAL"}).` });
+      continue;
+    }
     if (r.primary?.usage) addUsage(usage.primary, r.primary.usage);
     if (r.secondary?.usage) addUsage(usage.secondary, r.secondary.usage);
     usage.primary.costUSD += r.pCost || 0;

@@ -13,6 +13,7 @@ export function contentBlocks(examText = "") {
 }
 
 export function blockNumber(block, fallback = null) {
-  const m = String(block).match(/^\s*(Câu|Bài)?\s*(\d+)\s*(?:[.)](?!\d)|[\s:])/i);
-  return m ? Number(m[2]) : fallback;
+  const m = String(block).match(/^\s*(?:Câu|Bài|Question)?\s*(\d+)(?:\.(\d+))?\s*(?:[.)](?!\d)|[\s:])/i);
+  if (!m) return fallback;
+  return m[2] ? `${m[1]}.${m[2]}` : Number(m[1]);
 }

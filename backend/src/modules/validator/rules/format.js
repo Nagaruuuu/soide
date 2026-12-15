@@ -80,19 +80,39 @@ export function checkNumbering(questions = [], examText = "", { questionType = "
     }
   }
   for (const secCounts of bySec.values()) {
-    const ords = [...secCounts.keys()].sort((a, b) => a - b);
-    let reportedGap = false;
+    const rawKeys = [...secCounts.keys()];
+    const hasDecimal = rawKeys.some((k) => typeof k === "string" && k.includes("."));
+    if (hasDecimal) {
+      const parsed = rawKeys
+        .map((k) => {
+          const m = String(k).match(/^(\d+)\.(\d+)$/);
+          return m ? { raw: k, major: Number(m[1]), minor: Number(m[2]) } : { raw: k, major: Number(k), minor: 0 };
+        })
+        .filter((x) => Number.isFinite(x.major))
+        .sort((a, b) => a.major - b.major || a.minor - b.minor);
+      for (let i = 1; i < parsed.length; i++) {
+        const prev = parsed[i - 1];
+        const cur = parsed[i];
+        if (cur.major === prev.major && cur.minor !== prev.minor + 1) {
+          issues.push(issue("NUM_GAP", "warning", cur.raw,
+            `Nhảy số từ câu ${prev.raw} sang câu ${cur.raw}.`,
+            `Thiếu các số ${prev.major}.${prev.minor + 1}–${cur.major}.${cur.minor - 1} trong dãy đánh số.`,
+            "Nếu bỏ câu chủ ý thì bỏ qua; nếu thiếu câu thật thì bổ sung."));
+          break;
+        }
+      }
+      continue;
+    }
+    const ords = rawKeys.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
     for (let i = 1; i < ords.length; i++) {
       if (ords[i] !== ords[i - 1] + 1) {
         issues.push(issue("NUM_GAP", "warning", ords[i],
           `Nhảy số từ câu ${ords[i - 1]} sang câu ${ords[i]}.`,
           `Thiếu các số ${ords[i - 1] + 1}–${ords[i] - 1} trong dãy đánh số.`,
           "Nếu bỏ câu chủ ý thì bỏ qua; nếu thiếu câu thật thì bổ sung."));
-        reportedGap = true;
         break; // chỉ báo 1 lần mỗi phần để khỏi spam
       }
     }
-    if (reportedGap) break;
   }
   // Câu rỗng: block đánh số có dấu phân cách nhưng không còn nội dung
   // (vd "Câu 5:" trơ trụi). Mảnh vụn split ("Câu 2" không dấu phân cách) thì bỏ qua.
@@ -143,21 +163,22 @@ export function parseAnswerTable(text = "") {
     if (/^(đáp án|dap an|answer\s*key|bảng đáp án|bang dap an)\b/i.test(lines[i].trim())) { start = i; break; }
   }
   if (start < 0) return out;
+  const headerRest = lines[start].trim().replace(/^(đáp án|dap an|answer\s*key|bảng đáp án|bang dap an)\s*[:\-]?\s*/i, "");
+  const scanLines = [headerRest, ...lines.slice(start + 1, start + 150)];
   let found = 0;
-  for (const line of lines.slice(start + 1, start + 61)) {
+  for (const line of scanLines) {
     const t = line.trim();
     if (!t) continue; // bảng đáp án hay cách dòng
-    if (found >= 60) break;
-    // Dạng 1: cả dòng là 1 đáp án — "Câu 1: A" / "2-B". Chữ cái phải chiếm hết
-    // phần còn lại nên "2. Dung..." không bao giờ lọt.
-    let m = t.match(/^(?:câu\s*)?(\d{1,3})\s*[:\-.)]\s*([A-Fa-f])\s*$/i);
-    if (m) { out[Number(m[1])] = m[2].toUpperCase(); found++; continue; }
-    // Dạng 2: dãy compact "1A 2B 3C" / "1-A, 2-B" — cả dòng chỉ gồm token đáp án.
-    const toks = t.split(/[\s,;]+/).filter(Boolean);
-    if (toks.length && toks.every((tok) => /^(\d{1,3})[:\-.)]?([A-Fa-f])$/i.test(tok))) {
+    if (found >= 120) break;
+    // Dạng 1: cả dòng là 1 đáp án — "Câu 1: A" / "1.1: A" / "2-B".
+    let m = t.match(/^(?:câu\s*)?(\d{1,3}(?:\.\d{1,2})?)\s*[:\-.)]\s*([A-Fa-f])\s*$/i);
+    if (m) { out[m[1].includes(".") ? m[1] : Number(m[1])] = m[2].toUpperCase(); found++; continue; }
+    // Dạng 2: dãy compact "1A 2B 3C" / "1.1 A 1.2 B" / "1-A, 2-B" — cả dòng chỉ gồm token đáp án.
+    const toks = t.replace(/(\d{1,3}(?:\.\d{1,2})?)\s+([A-Fa-f])(?=\s|$|[,;])/gi, "$1$2").split(/[\s,;]+/).filter(Boolean);
+    if (toks.length && toks.every((tok) => /^(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?([A-Fa-f])$/i.test(tok))) {
       for (const tok of toks) {
-        const mm = tok.match(/^(\d{1,3})[:\-.)]?([A-Fa-f])$/i);
-        out[Number(mm[1])] = mm[2].toUpperCase();
+        const mm = tok.match(/^(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?([A-Fa-f])$/i);
+        out[mm[1].includes(".") ? mm[1] : Number(mm[1])] = mm[2].toUpperCase();
         found++;
       }
     }

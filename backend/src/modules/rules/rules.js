@@ -32,7 +32,7 @@ function norm(s = "") {
 function cosineTokens(a, b) {
   const ta = norm(a).split(" ").filter(Boolean), tb = norm(b).split(" ").filter(Boolean);
   if (!ta.length || !tb.length) return 0;
-  const fa = {}, fb = {};
+  const fa = Object.create(null), fb = Object.create(null);
   for (const w of ta) fa[w] = (fa[w] || 0) + 1;
   for (const w of tb) fb[w] = (fb[w] || 0) + 1;
   let dot = 0;
@@ -107,8 +107,10 @@ export const CATEGORY_TITLES = {
   phuong_an_qua_ngan: "Phương án quá ngắn / chưa hoàn thiện",
   phu_dinh_kep: "Nghi vấn phủ định kép gây khó hiểu",
   mo_ho: "Từ ngữ có thể gây mơ hồ",
+  mo_ho_soft: "Diễn đạt chưa dứt khoát (nên cân nhắc)",
   thieu_du_kien: "Thiếu hình ảnh hoặc dữ kiện kèm theo",
   cau_dai: "Câu hỏi dài bất thường",
+  lech_do_dai: "Độ dài các phương án chênh lệch bất thường",
   thieu_don_vi: "Thiếu đơn vị đo lường trong bài toán",
   trung_lap: "Nghi ngờ trùng lặp nội dung đề",
   en_article: "Lặp mạo từ tiếng Anh",
@@ -321,7 +323,7 @@ for (const re of VAGUE_STRICT) {
     push("hint", "cau_dai", `Câu hỏi dài ${content.length} ký tự — HS dễ nản, nguy cơ thừa dữ kiện.`, "Tách ý hoặc rút gọn đề.", "rule", "vừa");
   const lens = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => (s || "").length);
   if (Math.max(...lens) > 0 && Math.max(...lens) > 3 * (Math.min(...lens.filter(Boolean)) || 1))
-    push("hint", "leech_do_dai", "Một phương án dài bất thường — HS dễ đoán mẹo.", "Cân bằng độ dài các phương án.", "rule", "vừa");
+    push("hint", "lech_do_dai", "Một phương án dài bất thường — HS dễ đoán mẹo.", "Cân bằng độ dài các phương án.", "rule", "vừa");
   const allTxt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ") + " " + content;
   const asksAboutUnit = /(?:đơn\s*vị(?:\s+(?:của|đo|nào))?.*(?:là\s*gì|sau\s*đây|trong\s*hệ)|\b(?:là|không\s*phải\s*là)\s+đơn\s*vị(?:\s*đo)?|hệ\s*SI\b|(?:theo|cùng|đổi\s*ra)\s+đơn\s*vị)/i.test(content);
   const hasKnownUnit = /\b(?:m|km|dm|cm|mm|nm|kg|g|mg|tấn|s|giây|phút|giờ|mol|lít|ml|km\/h|m\/s|kJ|kW|MW|Wh|kWh|kV|mV|mA|kHz|MHz|Hz|Pa|kPa|atm|bar|mmHg|ohm|rad|bit|byte|KB|MB|GB|newton|kilogram|gram|joule|watt|pascal|volt|ampere|hertz|kelvin|dyne)\b/i.test(allTxt)

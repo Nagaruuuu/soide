@@ -14,7 +14,16 @@ function presentLabels(q) {
 }
 
 function lettersOf(ans) {
-  return String(ans ?? "").toUpperCase().replace(/[^A-Z]/g, "").split("");
+  const s = String(ans ?? "").trim();
+  if (!s) return [];
+  // Dạng gộp như "AB" hoặc "A,B,C" -> tách từng chữ cái A-F; tránh cắt chữ cái từ chữ tiếng Việt ("A và B", "Đúng", "Sai")
+  const compact = s.replace(/[\s,;\/&+\-]+/g, "");
+  if (/^[A-F]{1,6}$/i.test(compact)) return compact.toUpperCase().split("");
+  const out = [];
+  for (const m of s.matchAll(/(?<![\p{L}\d])([A-Za-z])(?![\p{L}\d])/gu)) {
+    out.push(m[1].toUpperCase());
+  }
+  return out;
 }
 
 // ANS_MISSING: thiếu đáp án khi đề được cho biết là có đáp án.
@@ -26,7 +35,7 @@ export function checkMissingAnswers(questions = [], { hasAnswerKey = false, ques
     return { issues, skipped };
   }
   questions.forEach((q, i) => {
-    if (questionType === "mixed" && !presentLabels(q).length) return; // tự luận / trả lời ngắn không có bảng đáp án A-F
+    if (questionType === "mixed" && (!presentLabels(q).length || q.question_kind === "true_false")) return; // tự luận / trả lời ngắn / đúng-sai 4 ý không có bảng đáp án A-F đơn lẻ
     const num = q._num ?? i + 1;
     if (!String(q.expected_answer ?? "").trim()) {
       issues.push(issue("ANS_MISSING", "error", num,
@@ -106,9 +115,19 @@ export function checkRawAnswers(examText = "", { questionType = "single", hasAns
       const lm = t.match(/^[(（]?([A-Za-z])[)）.\-:)\]]\s*(.*)$/);
       if (lm && /^[A-Fa-f]$/.test(lm[1]) && (lm[2] || "").trim()) labels.add(lm[1].toUpperCase());
     }
-    const am = block.match(/^(đáp án|dap an|answer)\s*[:\-]?\s*(.+)$/im);
+    const am = block.match(/^(đáp án|dap an|answer)[ \t]*[:\-]?[ \t]*([^\n]+)$/im);
     if (!am) return; // không ghi đáp án trong block: do ANS_MISSING xử lý
-    const letters = String(am[2]).toUpperCase().replace(/[^A-Z]/g, "").split("");
+    const rawAns = String(am[2]).trim();
+    if (questionType === "true_false" || (questionType === "mixed" && /^(?:đ|s|đúng|sai|t|f|true|false)(?:[\s,;\/\-]+(?:đ|s|đúng|sai|t|f|true|false))*$/i.test(rawAns))) {
+      if (questionType === "true_false" && /^[A-F]$/i.test(rawAns) && labels.size && !labels.has(rawAns.toUpperCase())) {
+        issues.push(issue("ANS_INVALID", "error", num,
+          `Đáp án ${rawAns.toUpperCase()} không thuộc các lựa chọn của câu (${[...labels].join("/")}).`,
+          `Đáp án ghi: "${rawAns.slice(0, 60)}".`,
+          "Sửa đáp án cho khớp nhãn lựa chọn."));
+      }
+      return;
+    }
+    const letters = lettersOf(rawAns);
     if (!letters.length) {
       if (hasAnswerKey) {
         issues.push(issue("ANS_INVALID", "needs_review", num,

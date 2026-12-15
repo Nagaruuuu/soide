@@ -8,16 +8,23 @@ function issue(ruleId, severity, questionNumber, message, evidence, suggestion) 
 
 function optNumber(v) {
   if (v == null) return null;
-  const m = String(v).replace(",", ".").match(/[-+]?\d+(?:\.\d+)?/);
+  const s = String(v).replace(",", ".").trim();
+  const frac = s.match(/^([-+]?\d+(?:\.\d+)?)\s*\/\s*([-+]?\d+(?:\.\d+)?)$/);
+  if (frac) {
+    const den = Number(frac[2]);
+    return den !== 0 ? Number(frac[1]) / den : null;
+  }
+  const m = s.match(/[-+]?\d+(?:\.\d+)?/);
   return m ? Number(m[0]) : null;
 }
 
-// Chỉ đánh giá chuỗi thuần số + +-*/()%^. Có chữ/căn/biến -> null (không đủ chắc).
+// Chỉ đánh giá chuỗi thuần số + +-*/()^. Có chữ/căn/biến/% phần trăm -> null (không đủ chắc).
 export function safeArithEval(expr = "") {
+  if (/\d\s*%/.test(String(expr ?? ""))) return null;
   const s = String(expr ?? "").trim().replace(/×/g, "*").replace(/÷/g, "/").replace(/\^/g, "**").replace(/(?<![A-Za-z])x(?![A-Za-z])/g, "*");
   if (!s || /[A-Za-zÀ-ỹ=<>√∫∑]/.test(s)) return null;
-  if (!/^[\d\s.+*\/%()\-]+$/.test(s)) return null;
-  if (!/\d/.test(s) || !/[+*\/%()\-]/.test(s)) return null;
+  if (!/^[\d\s.+*\/()\-]+$/.test(s)) return null;
+  if (!/\d/.test(s) || !/[+*\/()\-]/.test(s)) return null;
   try {
     // eslint-disable-next-line no-new-func
     const v = Function(`"use strict"; return (${s});`)();

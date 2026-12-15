@@ -40,8 +40,10 @@ export function validateExam(input = {}) {
   } = input ?? {};
   const issues = [];
   const skippedChecks = [];
-  const type = VALID_TYPES.has(questionType) ? questionType : "single";
-  const skippedType = VALID_TYPES.has(questionType) ? null : `questionType "${questionType}" không hợp lệ, dùng "single".`;
+  const rawType = String(questionType || "single");
+  const normalizedType = rawType === "choice" || rawType === "mcq" ? "single" : rawType === "short_answer" ? "essay" : rawType;
+  const type = VALID_TYPES.has(normalizedType) ? normalizedType : "single";
+  const skippedType = VALID_TYPES.has(normalizedType) ? null : `questionType "${questionType}" không hợp lệ, dùng "single".`;
 
   let questions = given && given.length ? given : [];
   let text = exam_text || "";
@@ -71,7 +73,7 @@ export function validateExam(input = {}) {
   if (mergedKey && Object.keys(mergedKey).length) {
     withNum = withNum.map((q) => {
       const hasOpts = [q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.opt_e, q.opt_f].some((v) => v != null && String(v).trim() !== "");
-      if (type === "mixed" && !hasOpts) return q;
+      if (type === "mixed" && (!hasOpts || q.question_kind === "true_false")) return q;
       return String(q.expected_answer ?? "").trim() === "" && mergedKey[q._num] != null
         ? { ...q, expected_answer: mergedKey[q._num], _answerFromKey: true }
         : q;

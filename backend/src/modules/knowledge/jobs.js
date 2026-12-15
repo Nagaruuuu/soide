@@ -36,21 +36,26 @@ export function createJob({ originalName, buffer, meta = {}, userId = null, allo
   const filePath = path.join(UPLOAD_DIR, id + ext);
   fs.writeFileSync(filePath, buffer);
   const fullMeta = { ...meta, _allowOcr: allowOcr, _limits: limits || null };
-  db.prepare(
-    "INSERT INTO ingest_jobs(id,original_name,file_path,meta,user_id,status,stage,progress,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
-  ).run(
-    id,
-    String(originalName).slice(0, 200),
-    filePath,
-    JSON.stringify(fullMeta),
-    userId || null,
-    "queued",
-    "Đang chờ xử lý",
-    0,
-    "",
-    now(),
-    now(),
-  );
+  try {
+    db.prepare(
+      "INSERT INTO ingest_jobs(id,original_name,file_path,meta,user_id,status,stage,progress,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(
+      id,
+      String(originalName).slice(0, 200),
+      filePath,
+      JSON.stringify(fullMeta),
+      userId || null,
+      "queued",
+      "Đang chờ xử lý",
+      0,
+      "",
+      now(),
+      now(),
+    );
+  } catch (e) {
+    try { fs.unlinkSync(filePath); } catch {}
+    throw e;
+  }
   return getJob(id);
 }
 

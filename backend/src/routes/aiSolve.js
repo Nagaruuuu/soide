@@ -59,7 +59,7 @@ r.post("/checks/:id/ai-solve", async (req, res, next) => {
     const scope = {
       subject: check.subject || b.scope?.subject,
       grade: check.grade || b.scope?.grade,
-      bookSeries: b.scope?.bookSeries,
+      bookSeries: check.book_series || b.scope?.bookSeries,
       scope: b.scope?.scope,
       questionType: b.questionType || "single",
     };
@@ -67,7 +67,7 @@ r.post("/checks/:id/ai-solve", async (req, res, next) => {
     // RAG opt-in (mặc định tắt), gắn sau rào chắn mù trong solver.
     const referencesUsed = {};
     const refProvider = b.useReferences === true
-      ? makeRefProvider({ subject: scope.subject, grade: scope.grade, bookSeries: scope.bookSeries }, referencesUsed)
+      ? makeRefProvider({ subject: scope.subject, grade: scope.grade, bookSeries: scope.bookSeries, userId: check.user_id }, referencesUsed)
       : null;
     const { solutions, usage, skipped, meta } = await solveQuestions({
       questions: targets, scope, reviewerConclusions: [], provider, cfg, refProvider,

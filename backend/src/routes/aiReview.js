@@ -50,7 +50,7 @@ r.post("/checks/:id/ai-review", async (req, res, next) => {
     // RAG opt-in (mặc định tắt): trích dẫn sách khớp môn/lớp vào prompt
     const referencesUsed = {};
     const refProvider = b.useReferences === true
-      ? makeRefProvider({ subject: check.subject, grade: check.grade }, referencesUsed)
+      ? makeRefProvider({ subject: check.subject, grade: check.grade, bookSeries: check.book_series, userId: check.user_id }, referencesUsed)
       : null;
     const { findings, usage, skipped, meta } = await reviewQuestions({
       questions: dbQs, validatorIssues: v.issues, provider, cfg, refProvider,

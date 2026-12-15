@@ -286,10 +286,11 @@ export function estimatePage(charOffset, totalChars, pageCount) {
 }
 
 export function bookMeta({ subject, grade, bookSeries, title } = {}) {
+  const series = bookSeries === undefined ? "Kết nối tri thức" : String(bookSeries ?? "").trim();
   return {
     subject: (subject || "Tin học").trim(),
     grade: (grade || "10").trim(),
-    book_series: (bookSeries || "Kết nối tri thức").trim(),
+    book_series: series,
     title: (title || "").trim().slice(0, 200),
   };
 }

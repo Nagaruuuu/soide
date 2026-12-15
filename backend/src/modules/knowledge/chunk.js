@@ -22,7 +22,7 @@ function splitLong(para) {
   for (const s of sentences) {
     if ((cur + " " + s).trim().length > MAX && cur) { out.push(cur.trim()); cur = s; }
     else cur = (cur + " " + s).trim();
-    if (cur.length > MAX) { out.push(cur.slice(0, MAX).trim()); cur = cur.slice(MAX).trim(); }
+    while (cur.length > MAX) { out.push(cur.slice(0, MAX).trim()); cur = cur.slice(MAX).trim(); }
   }
   if (cur) out.push(cur.trim());
   return out.filter(Boolean);

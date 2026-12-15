@@ -66,10 +66,11 @@ function normalizeVector(values) {
 
 // Gọi 1 chuỗi (đường tuần tự, luôn hoạt động).
 async function embedOne(text, cfg) {
+  const doFetch = cfg.fetch || globalThis.fetch;
   const { signal, done } = withTimeout(cfg.timeoutMs, cfg.signal);
   try {
     const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:embedContent`;
-    const res = await fetch(url, {
+    const res = await doFetch(url, {
       method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey }, signal,
       body: JSON.stringify({ content: { parts: [{ text: String(text).slice(0, 8000) }] } }),
     });
@@ -89,6 +90,7 @@ async function embedOne(text, cfg) {
 // Rẻ hơn và nhanh hơn gọi tuần tự, nhưng endpoint này có thể không bật cho mọi
 // model/tài khoản -> khi lỗi (404/400) caller tự rơi về đường song song.
 async function embedBatch(texts, cfg) {
+  const doFetch = cfg.fetch || globalThis.fetch;
   const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:batchEmbedContents`;
   const requests = texts.map((t) => ({
     model: `models/${cfg.model}`,
@@ -96,7 +98,7 @@ async function embedBatch(texts, cfg) {
   }));
   const { signal, done } = withTimeout(cfg.timeoutMs, cfg.signal);
   try {
-    const res = await fetch(url, {
+    const res = await doFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
       signal,
@@ -106,7 +108,10 @@ async function embedBatch(texts, cfg) {
     if (res.status === 429) throw aiError("RATE_LIMITED", "Embedding giới hạn tốc độ.", 429, true);
     if (!res.ok) {
       const e = new Error(`batchEmbedContents lỗi HTTP ${res.status}.`);
-      e.code = "LLM_API_ERROR"; e.status = 502; e.retryable = res.status >= 500;
+      e.code = res.status === 404 ? "NOT_FOUND" : "LLM_API_ERROR";
+      e.status = res.status;
+      e.httpStatus = res.status;
+      e.retryable = res.status >= 500;
       throw e;
     }
     const list = data?.embeddings;
@@ -127,19 +132,20 @@ async function geminiEmbed(texts, cfg) {
   if (!texts.length) return { vectors: [], chars: 0 };
   const chars = texts.reduce((s, t) => s + String(t).length, 0);
 
-  // 1) Nhiều chuỗi -> thử 1 request batch.
+  // 1) Nhiều chuỗi -> chia tối đa 100 phần tử/lượt cho :batchEmbedContents.
   if (texts.length > 1 && cfg.batchRequests !== false) {
     try {
-      return { vectors: await embedBatch(texts, cfg), chars };
+      const vectors = [];
+      for (let i = 0; i < texts.length; i += 100) {
+        const part = await embedBatch(texts.slice(i, i + 100), cfg);
+        vectors.push(...part);
+      }
+      return { vectors, chars };
     } catch (e) {
-      // 404/400 = endpoint không dùng được với model này -> im lặng rơi về (2).
+      // Chỉ fallback sang embedOne khi endpoint batch không được hỗ trợ (400/404)
       if (e?.status === 400 || e?.status === 404 || e?.code === "NOT_FOUND") {
         // rơi xuống đường song song
-      } else if (e?.name === "AbortError") {
-        throw aiError("TIMEOUT", "Embedding quá thời gian.", 504, true);
-      } else if (e?.code === "RATE_LIMITED") {
-        throw e;
-      } else if (!cfg.batchRequests) {
+      } else {
         throw e;
       }
     }

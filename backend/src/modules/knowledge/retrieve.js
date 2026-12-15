@@ -38,14 +38,18 @@ export function ragConfig() {
 function buildFilter({ subject, grade, bookSeries, userId }) {
   const metaClauses = [];
   const params = [];
-  const push = (col, val) => {
+  const push = (col, val, { allowGeneric = false } = {}) => {
     if (val == null || val === "") return;
-    metaClauses.push(`COALESCE(${col}, '') = ?`);
+    if (allowGeneric) {
+      metaClauses.push(`(COALESCE(${col}, '') = ? OR COALESCE(${col}, '') IN ('', 'chung'))`);
+    } else {
+      metaClauses.push(`COALESCE(${col}, '') = ?`);
+    }
     params.push(normKey(val));
   };
   push("t.subject_key", subject);
   push("t.grade_key", grade);
-  push("t.book_series_key", bookSeries);
+  push("t.book_series_key", bookSeries, { allowGeneric: true });
 
   const clauses = [];
   if (metaClauses.length) {
@@ -190,7 +194,7 @@ function scanVectors({ subject, grade, bookSeries, userId = null, maxScan }) {
        ${base}
        AND c.vec IS NULL LIMIT ?`
     ).all(...params, maxScan);
-    return { rows: rows.concat(legacy), truncated: rows.length >= maxScan };
+    return { rows: rows.concat(legacy), truncated: rows.length >= maxScan || legacy.length >= maxScan };
   }
   return { rows, truncated: rows.length >= maxScan };
 }
@@ -235,12 +239,10 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
 
   // Chuẩn hóa vector chunk về mảng Float32Array 1 lần, tái dùng cho mọi câu.
   const docs = [];
-  let scratch = null;
   for (const r of rows) {
     let ev = null;
     if (r.vec) {
-      ev = viewVec(r.vec, scratch);
-      if (ev) scratch = ev.length === r.vec.byteLength / 4 ? scratch : new Float32Array(r.vec.byteLength / 4);
+      ev = viewVec(r.vec);
     } else if (r.embedding) {
       try {
         const p = JSON.parse(r.embedding);
@@ -321,14 +323,15 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
   return out;
 }
 
-// viewVec: xem Float32Array trực tiếp trên BLOB khi byteOffset chia hết 4 (không copy).
-function viewVec(blob, scratch) {
+// viewVec: xem Float32Array trực tiếp trên BLOB khi byteOffset chia hết 4 (không copy);
+// khi lệch alignment, cấp phát Float32Array riêng để không bị ghi đè khi giữ nhiều vector trong docs[].
+function viewVec(blob) {
   if (!blob || blob.byteLength < 4 || blob.byteLength % 4 !== 0) return null;
   if (blob.buffer && blob.byteOffset % 4 === 0) {
     return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4);
   }
   const n = blob.byteLength / 4;
-  const v = scratch && scratch.length === n ? scratch : new Float32Array(n);
+  const v = new Float32Array(n);
   new Uint8Array(v.buffer).set(new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength));
   return v;
 }

@@ -91,12 +91,51 @@ export function setCachedAiResult(cacheKey, { model, mode, result }) {
 }
 
 // Singleflight in-memory: gộp các request AI giống hệt nhau đang bay song song thành 1 cuộc gọi mạng.
-// Follower dùng lại kết quả (clone nông + usage=0 để không đếm đúp chi phí); key luôn bị xóa trong finally.
+// Follower dùng lại kết quả (deep-clone + usage=0 để không đếm đúp chi phí); key luôn bị xóa trong finally.
 const inflightRequests = new Map();
+const instanceIds = new WeakMap();
+let nextInstanceSeq = 0;
+
+function objectInstanceId(obj) {
+  if (!obj || (typeof obj !== "object" && typeof obj !== "function")) return "";
+  let id = instanceIds.get(obj);
+  if (!id) {
+    id = ++nextInstanceSeq;
+    instanceIds.set(obj, id);
+  }
+  return String(id);
+}
+
+// Tạo khóa singleflight cách ly mock provider riêng biệt, custom fetch và endpoint baseUrl khác nhau.
+export function inflightKeyFor(baseKey, { provider = null, fetchFn = null, baseUrl = "" } = {}) {
+  if (!baseKey) return "";
+  const parts = [];
+  if (provider && String(provider.name || "").toLowerCase() === "mock") {
+    parts.push(`mock#${objectInstanceId(provider)}`);
+  }
+  if (typeof fetchFn === "function" && fetchFn !== globalThis.fetch) {
+    parts.push(`fetch#${objectInstanceId(fetchFn)}`);
+  }
+  if (baseUrl) {
+    parts.push(`url:${String(baseUrl).replace(/\/$/, "").toLowerCase()}`);
+  }
+  return parts.length ? `${parts.join("|")}:${baseKey}` : baseKey;
+}
+
+function deepClonePlain(val) {
+  if (!val || typeof val !== "object" || val instanceof Error) return val;
+  if (Array.isArray(val)) return val.map(deepClonePlain);
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    out[k] = deepClonePlain(v);
+  }
+  return out;
+}
 
 function cloneResult(val, isFollower = false) {
   if (!val || typeof val !== "object" || Array.isArray(val)) return val;
-  const copy = { ...val };
+  const copy = deepClonePlain(val);
+  const isFailure = Boolean(copy.error || copy.error_code || copy.status === "fallback" || copy.status === "no-key");
   if (isFollower && copy.usage && typeof copy.usage === "object") {
     copy.usage = {
       inputTokens: 0,
@@ -104,7 +143,10 @@ function cloneResult(val, isFollower = false) {
       cachedInputTokens: 0,
       latencyMs: 0,
       calls: 0,
-      cacheHit: true,
+      batchCalls: 0,
+      retries: 0,
+      rateLimited: 0,
+      cacheHit: !isFailure,
       coalesced: true,
     };
   }
@@ -129,13 +171,15 @@ export async function withInflightDedup(key, fn) {
   }
 }
 
-export function buildEmbedCacheKey({ provider = "gemini", model = "", dim = 512, text = "" } = {}) {
+export function buildEmbedCacheKey({ provider = "gemini", model = "", dim = 512, baseUrl = "", taskType = "", text = "" } = {}) {
   const payload = JSON.stringify({
-    v: 1,
+    v: 2,
     mode: "embed",
     provider: String(provider || "").toLowerCase(),
     model: String(model || ""),
     dim: Number(dim || 512),
+    baseUrl: String(baseUrl || "").replace(/\/$/, "").toLowerCase(),
+    taskType: String(taskType || ""),
     text: norm(text).slice(0, 8000),
   });
   return crypto.createHash("sha256").update(payload, "utf8").digest("hex");

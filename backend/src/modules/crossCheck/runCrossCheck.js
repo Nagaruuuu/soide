@@ -76,7 +76,7 @@ export async function runCrossCheck({
   let spentUSD = 0;
 
   const validKinds = new Set(["mcq", "true_false", "short_answer", "essay"]);
-  const prepareItem = (q) => {
+  const prepareItem = (q, idx = 0) => {
     const num = q._num ?? q.ord ?? null;
     const citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
     const codeResult = codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id];
@@ -89,7 +89,7 @@ export async function runCrossCheck({
     }
     const isEssay = qKind === "essay";
     const qScope = { ...scope, questionType: qKind === "mcq" ? "choice" : qKind };
-    return { question: q, id: String(q.id ?? num ?? ""), num, citations, codeResult, qKind, isEssay, scope: qScope };
+    return { question: q, id: String(q.id ?? num ?? `q_${idx}`), num, citations, codeResult, qKind, isEssay, scope: qScope };
   };
 
   const evaluateSolvedPair = async (item, p, s) => {
@@ -259,7 +259,7 @@ export async function runCrossCheck({
   let results;
   if (useBatching) {
     results = [];
-    const prepared = questions.map(prepareItem);
+    const prepared = questions.map((q, idx) => prepareItem(q, idx));
     const waveSize = Math.max(effBatchSize, effBatchSize * Math.min(2, Math.max(1, concurrency)));
     for (let offset = 0; offset < prepared.length; offset += waveSize) {
       const wave = prepared.slice(offset, offset + waveSize);
@@ -283,8 +283,8 @@ export async function runCrossCheck({
       results.push(...waveRes);
     }
   } else {
-    results = await mapLimit(questions, concurrency, async (q) => {
-      const item = prepareItem(q);
+    results = await mapLimit(questions, concurrency, async (q, idx) => {
+      const item = prepareItem(q, idx);
       if (stopped) return { skipped: { questionNumber: item.num, reason: stopReason } };
       if (maxCostUSD > 0 && spentUSD >= maxCostUSD) {
         stopped = true;

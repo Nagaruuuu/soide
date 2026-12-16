@@ -209,7 +209,14 @@ export async function embedTexts(texts = [], cfg = embedConfig()) {
       let cacheHits = 0;
       for (let i = 0; i < texts.length; i++) {
         const t = String(texts[i] ?? "");
-        const ck = buildEmbedCacheKey({ provider: "gemini", model: cfg.model, dim: EMBED_DIM, text: t });
+        const ck = buildEmbedCacheKey({
+          provider: "gemini",
+          model: cfg.model,
+          dim: EMBED_DIM,
+          baseUrl: cfg.baseUrl,
+          taskType: cfg.taskType || "",
+          text: t,
+        });
         const hit = getCachedEmbedding(ck);
         if (hit) {
           vectors[i] = hit;

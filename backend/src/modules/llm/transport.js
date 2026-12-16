@@ -134,8 +134,23 @@ export function resetPacers() {
   unsupportedThinkingModels.clear();
 }
 
+function parseRetryAfterMs(raw) {
+  if (raw == null) return 0;
+  const s = String(raw).trim();
+  if (!s) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return Math.max(0, Math.round(Number(s) * 1000));
+  }
+  const ts = Date.parse(s);
+  if (Number.isFinite(ts)) {
+    return Math.max(0, ts - Date.now());
+  }
+  return 0;
+}
+
 function isThinkingConfigReject(status, msg = "") {
-  return status === 400 && /thinkingConfig|thinkingBudget|thinkingLevel|thinking_config/i.test(String(msg || ""));
+  return status === 400
+    && /thinkingConfig|thinkingBudget|thinkingLevel|thinking_config|thinking_budget|thinking_level|thinking cannot be disabled|budget\s*0\s*is\s*invalid|budget\s+is\s+invalid/i.test(String(msg || ""));
 }
 
 function buildGeminiThinkingConfig({ thinkingBudget, thinkingLevel }) {
@@ -199,9 +214,9 @@ async function singleFetch({
           })
         : Promise.resolve({}));
       if (res.status === 429) {
-        const ra = Number(res.headers?.get?.("retry-after") || 0);
+        const raMs = parseRetryAfterMs(res.headers?.get?.("retry-after"));
         const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
-        e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
+        e.retryAfterMs = raMs;
         e.httpStatus = 429;
         throw e;
       }
@@ -251,9 +266,9 @@ async function singleFetch({
         })
       : Promise.resolve({}));
     if (res.status === 429) {
-      const ra = Number(res.headers?.get?.("retry-after") || 0);
+      const raMs = parseRetryAfterMs(res.headers?.get?.("retry-after"));
       const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-      e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
+      e.retryAfterMs = raMs;
       e.httpStatus = 429;
       throw e;
     }
@@ -327,6 +342,7 @@ export async function requestProviderJSON({
   let retries = 0;
   let rateLimited = 0;
   let calls = 0;
+  let thinkingRetried = false;
   const startedAll = Date.now();
 
   for (let attempt = 0; ; attempt++) {
@@ -357,10 +373,12 @@ export async function requestProviderJSON({
         rateLimited,
       };
     } catch (e) {
-      // Nếu Gemini model không hỗ trợ thinkingConfig -> bỏ trường này, ghi nhớ và thử lại ngay 1 lần không tính retry lỗi
-      if (!isDeepSeek && thinkingCfg && isThinkingConfigReject(e?.httpStatus, e?.rawMessage || e?.message)) {
+      // Nếu Gemini model không hỗ trợ thinkingConfig -> bỏ trường này, ghi nhớ và thử lại ngay 1 lần KHÔNG trừ vào ngân sách retry
+      if (!isDeepSeek && thinkingCfg && !thinkingRetried && isThinkingConfigReject(e?.httpStatus, e?.rawMessage || e?.message)) {
         unsupportedThinkingModels.add(modelCapKey);
         thinkingCfg = null;
+        thinkingRetried = true;
+        attempt--;
         continue;
       }
 
@@ -375,6 +393,7 @@ export async function requestProviderJSON({
           await sleepAbortable(waitMs, signal);
           continue;
         }
+        e.calls = calls;
         e.rateLimited = rateLimited;
         e.retries = retries;
         throw e;
@@ -386,6 +405,7 @@ export async function requestProviderJSON({
         await sleepAbortable(waitMs, signal);
         continue;
       }
+      e.calls = calls;
       e.rateLimited = rateLimited;
       e.retries = retries;
       throw e;

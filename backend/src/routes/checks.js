@@ -290,7 +290,18 @@ export async function createCheckWithAI(req, res, next) {
           onUsage: (uUse) => {
             if (!uUse) return;
             const costUSD = calcLlmCost(uUse, cfg);
-            recordCost({ checkId: null, userId, model: `${cfg.provider}/${cfg.model}`, inputTokens: uUse.inputTokens || 0, outputTokens: uUse.outputTokens || 0, cachedTokens: uUse.cachedInputTokens || 0, costUSD });
+            recordCost({
+              checkId: null,
+              userId,
+              model: `${cfg.provider}/${cfg.model}`,
+              inputTokens: uUse.inputTokens || 0,
+              outputTokens: uUse.outputTokens || 0,
+              cachedTokens: uUse.cachedInputTokens || 0,
+              costUSD,
+              cacheHits: uUse.cacheHits || 0,
+              retries: uUse.retries || 0,
+              rateLimited: uUse.rateLimited || 0,
+            });
           },
         });
         if (aiQuestions && aiQuestions.length > 0) {
@@ -697,6 +708,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
             checkId: id, userId: check.user_id, model: `${cfg.provider}/${cfg.model}`,
             inputTokens: sgkVerifyUsage.inputTokens, outputTokens: sgkVerifyUsage.outputTokens,
             cachedTokens: sgkVerifyUsage.cachedInputTokens, costUSD: sgkVerifyCostUSD,
+            cacheHits: sgkVerifyUsage.cacheHits || 0, retries: sgkVerifyUsage.retries || 0, rateLimited: sgkVerifyUsage.rateLimited || 0,
           });
         }
         recordCost({

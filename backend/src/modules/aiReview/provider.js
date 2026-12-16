@@ -116,7 +116,8 @@ export function createGeminiProvider(cfg = aiConfig()) {
   }
   return {
     name: `gemini/${cfg.model}`,
-    async completeJSON({ system = "", user = "", maxTokens = 800, signal, responseSchema = null, thinkingBudget = undefined, thinkingLevel = undefined, maxRetries = undefined } = {}) {
+    managesPerAttemptTimeout: true,
+    async completeJSON({ system = "", user = "", maxTokens = 800, timeoutMs = undefined, signal, responseSchema = null, thinkingBudget = undefined, thinkingLevel = undefined, maxRetries = undefined } = {}) {
       return requestProviderJSON({
         provider: "gemini",
         model: cfg.model,
@@ -126,7 +127,7 @@ export function createGeminiProvider(cfg = aiConfig()) {
         user,
         maxTokens,
         temperature: 0.2,
-        timeoutMs: cfg.timeoutMs,
+        timeoutMs: timeoutMs ?? cfg.timeoutMs,
         signal,
         fetch: cfg.fetch,
         responseSchema,
@@ -148,7 +149,8 @@ export function createDeepSeekProvider(cfg = deepseekConfig()) {
   }
   return {
     name: `deepseek/${cfg.model}`,
-    async completeJSON({ system = "", user = "", maxTokens = 800, signal, maxRetries = undefined } = {}) {
+    managesPerAttemptTimeout: true,
+    async completeJSON({ system = "", user = "", maxTokens = 800, timeoutMs = undefined, signal, maxRetries = undefined } = {}) {
       return requestProviderJSON({
         provider: "deepseek",
         model: cfg.model,
@@ -158,7 +160,7 @@ export function createDeepSeekProvider(cfg = deepseekConfig()) {
         user,
         maxTokens,
         temperature: 0.2,
-        timeoutMs: cfg.timeoutMs,
+        timeoutMs: timeoutMs ?? cfg.timeoutMs,
         signal,
         fetch: cfg.fetch,
         deepseekThinking: cfg.thinking,

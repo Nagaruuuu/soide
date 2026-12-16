@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { initDb } from "../src/db/db.js";
-import { withInflightDedup } from "../src/modules/llm/cache.js";
+import { withInflightDedup, buildEmbedCacheKey } from "../src/modules/llm/cache.js";
 import { embedTexts } from "../src/modules/knowledge/embed.js";
 import { retrieve } from "../src/modules/knowledge/retrieve.js";
+import { solveOne } from "../src/modules/independentSolver/solver.js";
+import { adjudicate } from "../src/modules/crossCheck/adjudicate.js";
 
 test("withInflightDedup coalesces concurrent identical calls and clears entry on error", async () => {
   let runs = 0;
@@ -101,4 +103,83 @@ test("retrieve checks scanVectors BEFORE calling embedTexts when no textbook mat
   });
   assert.equal(res.status, "no_reference_found");
   assert.equal(embedCalled, false);
+});
+
+test("singleflight deep-clones nested solution, preserves distinct questionNumber, and never marks coalesced errors as cacheHit", async () => {
+  const uniq = randomUUID();
+  let calls = 0;
+  const provider = {
+    name: "mock",
+    async completeJSON() {
+      calls++;
+      await new Promise((r) => setTimeout(r, 25));
+      return {
+        text: JSON.stringify({
+          questionNumber: 1,
+          isQuestion: true,
+          status: "solved",
+          answer: "B",
+          reasoningSummary: "ok",
+          assumptions: ["a1"],
+          alternativeAnswers: [],
+          verificationMethod: "model-reasoning",
+          warnings: ["w1"],
+        }),
+        inputTokens: 50,
+        outputTokens: 20,
+        latencyMs: 25,
+      };
+    },
+  };
+  const q1 = { id: `q1-${uniq}`, ord: 1, content: `Câu trùng ${uniq}?`, opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" };
+  const q2 = { id: `q2-${uniq}`, ord: 2, content: `Câu trùng ${uniq}?`, opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" };
+  const cfg = { provider: "mock", model: "m", maxInputTokens: 6000, maxOutputTokens: 800, timeoutMs: 5000 };
+  const [r1, r2] = await Promise.all([
+    solveOne({ question: q1, scope: { questionType: "choice" }, provider, cfg }),
+    solveOne({ question: q2, scope: { questionType: "choice" }, provider, cfg }),
+  ]);
+  assert.equal(calls, 1, "Identical concurrent solveOne calls should coalesce");
+  assert.equal(r1.solution.questionNumber, 1);
+  assert.equal(r2.solution.questionNumber, 2, "Follower must keep its own ord=2, not leader's ord=1");
+  r1.solution.warnings.push("mutated");
+  assert.deepEqual(r2.solution.warnings, ["w1"], "Deep clone must isolate nested arrays");
+
+  // Coalesced error/fallback must NEVER set usage.cacheHit = true
+  const errKey = `sf-fallback-${randomUUID()}`;
+  const [e1, e2] = await Promise.all([
+    withInflightDedup(errKey, async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return { status: "fallback", error_code: "TIMEOUT", usage: { inputTokens: 0, outputTokens: 0, calls: 1 } };
+    }),
+    withInflightDedup(errKey, async () => ({ status: "ok", usage: { calls: 1 } })),
+  ]);
+  assert.equal(e1.status, "fallback");
+  assert.equal(e2.status, "fallback");
+  assert.equal(Boolean(e2.usage?.cacheHit), false, "Coalesced fallback must NOT increment cacheHit");
+});
+
+test("buildEmbedCacheKey isolates baseUrl/taskType and adjudicate isolates distinct mock providers", async () => {
+  const k1 = buildEmbedCacheKey({ provider: "gemini", model: "m", dim: 512, baseUrl: "https://a.example", taskType: "RETRIEVAL_QUERY", text: "abc" });
+  const k2 = buildEmbedCacheKey({ provider: "gemini", model: "m", dim: 512, baseUrl: "https://b.example", taskType: "RETRIEVAL_QUERY", text: "abc" });
+  const k3 = buildEmbedCacheKey({ provider: "gemini", model: "m", dim: 512, baseUrl: "https://a.example", taskType: "RETRIEVAL_DOCUMENT", text: "abc" });
+  assert.notEqual(k1, k2, "Different baseUrl must produce different embed cache key");
+  assert.notEqual(k1, k3, "Different taskType must produce different embed cache key");
+
+  const uniq = randomUUID();
+  const makeSlowMock = (obj) => ({
+    name: "mock",
+    async completeJSON() {
+      await new Promise((r) => setTimeout(r, 20));
+      return { text: JSON.stringify(obj), inputTokens: 10, outputTokens: 5, latencyMs: 20 };
+    },
+  });
+  const p1 = makeSlowMock({ verdict: "teacher_correct", suggested_answer: "", evidence_vi: "p1", citation: "" });
+  const p2 = makeSlowMock({ verdict: "alternative_correct", suggested_answer: "C", evidence_vi: "p2", citation: "" });
+  const q = { id: `adj-${uniq}`, content: `Adj ${uniq}?`, opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" };
+  const [a1, a2] = await Promise.all([
+    adjudicate({ question: q, primary: { status: "solved", answer: "B" }, secondary: { status: "solved", answer: "C" }, expectedAnswer: "A", provider: p1, cfg: { provider: "mock", model: "m" } }),
+    adjudicate({ question: q, primary: { status: "solved", answer: "B" }, secondary: { status: "solved", answer: "C" }, expectedAnswer: "A", provider: p2, cfg: { provider: "mock", model: "m" } }),
+  ]);
+  assert.equal(a1.verdict, "teacher_correct");
+  assert.equal(a2.verdict, "alternative_correct", "Distinct mock providers in adjudicate must not coalesce onto each other");
 });

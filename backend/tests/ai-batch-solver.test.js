@@ -166,3 +166,162 @@ test("solveBatch blocks BLIND_LEAK question individually without aborting siblin
   assert.equal(res.get("ok3").solution.answer, "B");
   assert.equal(res.get("ok2").error?.code, "BLIND_LEAK");
 });
+
+test("parseBatchItems salvages complete valid items when JSON is truncated mid-object", () => {
+  const truncated = '{"items":[{"id":"q1","answer":"A","steps":"ok1","confidence":"cao"},{"id":"q2","answer":"B","steps":"có ngoặc } trong chuỗi","confidence":"cao"},{"id":"q3","answer":"C","steps":"bị cắt giữa chừng...';
+  const m = parseBatchItems(truncated, ["q1", "q2", "q3", "q4"]);
+  assert.equal(m.size, 2, "Must recover the 2 complete items before truncation");
+  assert.equal(m.get("q1").answer, "A");
+  assert.equal(m.get("q2").answer, "B");
+  assert.equal(m.has("q3"), false);
+  assert.throws(() => parseBatchItems('{"items":[{"id":"q1","steps":"broken', ["q1"]), (e) => e.code === "LLM_BAD_JSON");
+});
+
+test("solveBlindBatch stops on RATE_LIMITED without 429 fan-out and preserves failed-batch tokens on non-429 fallback", async () => {
+  let rlCalls = 0;
+  const rlFetch = async () => {
+    rlCalls++;
+    return {
+      status: 429,
+      ok: false,
+      headers: { get: (k) => (k.toLowerCase() === "retry-after" ? "0" : null) },
+      json: async () => ({ error: { message: "rate limited" } }),
+    };
+  };
+  const baseCfg = {
+    provider: "gemini",
+    model: "gemini-3.5-flash-lite",
+    apiKey: "k",
+    hasKey: true,
+    baseUrl: "https://generativelanguage.googleapis.com",
+    timeoutMs: 5000,
+    maxTokensSolve: 800,
+    fetch: rlFetch,
+    batchSize: 6,
+  };
+  const items = ["q1", "q2", "q3", "q4", "q5", "q6"].map((id, i) => ({
+    q: { id, ord: i + 1, content: `Câu ${i + 1}?`, opt_a: "a", opt_b: "b", opt_c: "c", opt_d: "d" },
+    questionKind: "mcq",
+    citations: null,
+  }));
+  const rlMap = await solveBlindBatch(items, baseCfg);
+  assert.ok(rlCalls <= 2, `Must NOT fan out 6 single fallbacks on 429 (saw ${rlCalls} calls)`);
+  assert.equal(rlMap.size, 6);
+  for (const id of ["q1", "q2", "q3", "q4", "q5", "q6"]) {
+    assert.equal(rlMap.get(id).status, "fallback");
+    assert.equal(rlMap.get(id).error_code, "RATE_LIMITED");
+  }
+  const totalRl = [...rlMap.values()].reduce((s, r) => s + (r.usage?.rateLimited || 0), 0);
+  assert.equal(totalRl, rlCalls, "Total rateLimited telemetry across map must match actual 429 hits");
+
+  // Non-429 failure (invalid batch JSON) must keep failed-batch input/output tokens in total usage
+  let callNum = 0;
+  const badBatchFetch = async (_url, init) => {
+    callNum++;
+    const b = JSON.parse(init.body);
+    const u = b.contents?.[0]?.parts?.[0]?.text || "";
+    if (u.includes("DANH SÁCH CÂU HỎI")) {
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: () => null },
+        json: async () => ({
+          candidates: [{ content: { parts: [{ text: "not json at all" }] } }],
+          usageMetadata: { promptTokenCount: 250, candidatesTokenCount: 40 },
+        }),
+      };
+    }
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: () => null },
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: '{"answer":"A","steps":"ok","confidence":"cao","isQuestion":true}' }] } }],
+        usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10 },
+      }),
+    };
+  };
+  const fbMap = await solveBlindBatch(items.slice(0, 2), { ...baseCfg, fetch: badBatchFetch });
+  const totalIn = [...fbMap.values()].reduce((s, r) => s + (r.usage?.inputTokens || 0), 0);
+  assert.ok(totalIn >= 500 + 100, `Failed batch tokens must be preserved (got ${totalIn})`);
+});
+
+test("solveBlindBatch enforces assertBlind per question, scales maxTokens for true_false/essay, and solveBatch handles missing IDs", async () => {
+  const sentPayloads = [];
+  const mockFetch = async (_url, init) => {
+    const b = JSON.parse(init.body);
+    sentPayloads.push(b);
+    const u = b.contents?.[0]?.parts?.[0]?.text || "";
+    const ids = [...u.matchAll(/=== \[id: ([^\]]+)\] ===/g)].map((m) => m[1]);
+    return {
+      status: 200,
+      ok: true,
+      headers: { get: () => null },
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                items: ids.map((id) => ({ id, answer: "Đ, S, Đ, S", steps: "ok", confidence: "cao", isQuestion: true })),
+              }),
+            }],
+          },
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50 },
+      }),
+    };
+  };
+  const cfg = {
+    provider: "gemini",
+    model: "gemini-3.5-flash-lite",
+    apiKey: "k",
+    hasKey: true,
+    baseUrl: "https://generativelanguage.googleapis.com",
+    timeoutMs: 5000,
+    maxTokensSolve: 800,
+    fetch: mockFetch,
+    batchSize: 6,
+  };
+  const resMap = await solveBlindBatch([
+    { q: { id: "tf1", content: "Câu Đ/S 1?", opt_a: "a", opt_b: "b", opt_c: "c", opt_d: "d", expected_answer: "Đ, S, Đ, S" }, questionKind: "true_false" },
+    { q: { id: "tf2", content: "Câu Đ/S 2?", opt_a: "a", opt_b: "b", opt_c: "c", opt_d: "d", expected_answer: "Đ, S, Đ, S" }, questionKind: "true_false" },
+    { q: { id: "tf3", content: "Câu Đ/S 3?", opt_a: "a", opt_b: "b", opt_c: "c", opt_d: "d", expected_answer: "Đ, S, Đ, S" }, questionKind: "true_false" },
+    { q: { id: "tf4", content: "Câu Đ/S 4?", opt_a: "a", opt_b: "b", opt_c: "c", opt_d: "d", expected_answer: "Đ, S, Đ, S" }, questionKind: "true_false" },
+    {
+      q: { id: "leak1", content: "Câu bị rò?", opt_a: "a", opt_b: "b", opt_c: "c", opt_d: "d", expected_answer: "LEAK_SECRET_TOKEN" },
+      questionKind: "true_false",
+      refsBlock: () => "LEAK_SECRET_TOKEN",
+    },
+  ], cfg);
+  assert.equal(resMap.get("leak1").error_code, "BLIND_LEAK", "Leaking question must be blocked individually in solveBlindBatch");
+  assert.equal(resMap.get("tf1").answer, "Đ, S, Đ, S");
+  const tfPayload = sentPayloads.find((p) => (p.contents?.[0]?.parts?.[0]?.text || "").includes("tf1"));
+  assert.ok(tfPayload.generationConfig.maxOutputTokens >= 1920, `true_false 4-item batch needs >= 1920 maxOutputTokens (got ${tfPayload.generationConfig.maxOutputTokens})`);
+
+  // solveBatch with questions lacking id/_num/ord must assign deterministic fallback IDs instead of colliding on ""
+  const p = createMockProvider(({ user }) => {
+    const ids = [...user.matchAll(/=== \[id: ([^\]]+)\] ===/g)].map((m) => m[1]);
+    return {
+      items: ids.map((id, idx) => ({
+        id,
+        status: "solved",
+        answer: idx === 0 ? "A" : "B",
+        reasoningSummary: `r-${id}`,
+        verificationMethod: "model-reasoning",
+        isQuestion: true,
+        warnings: [],
+      })),
+    };
+  });
+  const noIdRes = await solveBatch({
+    items: [
+      { question: { content: "Q no id 1?", opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" }, scope: { questionType: "choice" } },
+      { question: { content: "Q no id 2?", opt_a: "1", opt_b: "2", opt_c: "3", opt_d: "4" }, scope: { questionType: "choice" } },
+    ],
+    provider: p,
+    cfg: { provider: "mock", model: "m", maxInputTokens: 6000, maxOutputTokens: 1200, timeoutMs: 5000, batchSize: 6 },
+  });
+  assert.equal(noIdRes.size, 2, "Questions without id/_num/ord must not collide onto empty string key");
+  assert.equal(noIdRes.get("q_0").solution.answer, "A");
+  assert.equal(noIdRes.get("q_1").solution.answer, "B");
+});

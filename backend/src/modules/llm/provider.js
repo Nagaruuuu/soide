@@ -9,9 +9,10 @@
 //    kèm mã lỗi để GV biết là "chưa thể kết luận" chứ không phải "đã kiểm".
 import { aiError, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup } from "./cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup, inflightKeyFor } from "./cache.js";
 import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
 import { requestProviderJSON, fullJitterBackoff, getProviderPacer } from "./transport.js";
+import { assertBlind } from "../independentSolver/prompt.js";
 import {
   SCHEMA_SOLVER_MCQ,
   SCHEMA_SOLVER_TRUE_FALSE,
@@ -21,7 +22,7 @@ import {
   SCHEMA_BATCH_SOLVER_TRUE_FALSE,
   SCHEMA_BATCH_SOLVER_ESSAY,
 } from "./schemas.js";
-import { getAiBatchSize, partitionIntoBatches, parseBatchItems, splitUsageProportionally } from "./batchSolver.js";
+import { getAiBatchSize, partitionIntoBatches, parseBatchItems, splitUsageProportionally, computeBatchMaxTokens } from "./batchSolver.js";
 import { mapLimit } from "../util/mapLimit.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
@@ -201,6 +202,21 @@ function addUsage(acc, r = {}) {
   acc.rateLimited = (acc.rateLimited || 0) + (r.rateLimited || 0);
 }
 
+function mergeUsage(base = {}, extra = null) {
+  if (!extra) return base;
+  return {
+    inputTokens: (base.inputTokens || 0) + (extra.inputTokens || 0),
+    outputTokens: (base.outputTokens || 0) + (extra.outputTokens || 0),
+    cachedInputTokens: (base.cachedInputTokens || 0) + (extra.cachedInputTokens || 0),
+    latencyMs: (base.latencyMs || 0) + (extra.latencyMs || 0),
+    calls: (base.calls || 0) + (extra.calls || 0),
+    batchCalls: (base.batchCalls || 0) + (extra.batchCalls || 0),
+    retries: (base.retries || 0) + (extra.retries || 0),
+    rateLimited: (base.rateLimited || 0) + (extra.rateLimited || 0),
+    ...(base.cacheHit && !(extra.calls > 0) ? { cacheHit: true } : {}),
+  };
+}
+
 // Retry THEO CHÍNH SÁCH: chỉ lỗi đánh dấu retryable (TIMEOUT/RATE_LIMITED/5xx/BAD_JSON).
 // Lỗi cấu hình (NO_KEY) hoặc 4xx fail ngay — retry 3 lần chỉ tốn thêm thời gian chờ.
 // Cộng dồn usage xuyên suốt các lần retry để không bị mất dấu chi phí đã tiêu.
@@ -211,13 +227,21 @@ async function withRetry(fn, tries = 2, usageAcc = emptyUsage(), provider = "gem
       return await fn(usageAcc);
     } catch (e) {
       last = e;
+      if (e?.calls) usageAcc.calls += e.calls;
+      if (e?.retries) usageAcc.retries = (usageAcc.retries || 0) + e.retries;
+      if (e?.rateLimited) {
+        usageAcc.rateLimited = (usageAcc.rateLimited || 0) + e.rateLimited;
+      } else if (e?.code === "RATE_LIMITED") {
+        usageAcc.rateLimited = (usageAcc.rateLimited || 0) + 1;
+      }
       if (!e?.retryable || i >= tries) {
-        if (usageAcc.calls > 0) e._spentUsage = { ...usageAcc };
+        if (usageAcc.calls > 0 || usageAcc.retries > 0 || usageAcc.rateLimited > 0) {
+          e._spentUsage = { ...usageAcc };
+        }
         throw e;
       }
       usageAcc.retries = (usageAcc.retries || 0) + 1;
       if (e.code === "RATE_LIMITED") {
-        usageAcc.rateLimited = (usageAcc.rateLimited || 0) + 1;
         const waitMs = Math.min(8000, e.retryAfterMs || fullJitterBackoff(i, 400, 5000));
         getProviderPacer(provider).cooldown(waitMs);
         await new Promise((r) => setTimeout(r, waitMs));
@@ -226,7 +250,9 @@ async function withRetry(fn, tries = 2, usageAcc = emptyUsage(), provider = "gem
       }
     }
   }
-  if (last && usageAcc.calls > 0) last._spentUsage = { ...usageAcc };
+  if (last && (usageAcc.calls > 0 || usageAcc.retries > 0 || usageAcc.rateLimited > 0)) {
+    last._spentUsage = { ...usageAcc };
+  }
   throw last;
 }
 
@@ -247,7 +273,7 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  return withInflightDedup(cacheKey, async () => {
+  return withInflightDedup(inflightKeyFor(cacheKey, { fetchFn: cfg.fetch, baseUrl: cfg.baseUrl }), async () => {
     const cachedAgain = getCachedAiResult(cacheKey);
     if (cachedAgain) return cachedAgain;
     const usageAcc = emptyUsage();
@@ -293,28 +319,60 @@ function buildBatchSolverSystem(kind) {
 }
 
 // Giải mù theo batch (5-8 câu cùng loại / 1 HTTP call):
+// - Chạy rào chắn mù `assertBlind` riêng từng câu + toàn payload batch (chặn riêng câu rò, không hỏng batch).
 // - Tra cứu ai_question_cache từng câu trước (dùng chung cache key với solveBlind lẻ).
-// - Câu nào bị thiếu/lỗi schema trong batch tự động fallback sang solveBlind lẻ.
+// - Câu nào bị thiếu/lỗi schema trong batch tự động fallback sang solveBlind lẻ; dừng fan-out khi 429 RATE_LIMITED.
 export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurrency = Number(process.env.LLM_CONCURRENCY || 4) } = {}) {
   const outMap = new Map();
   if (!items.length) return outMap;
   if (!cfg.hasKey) {
-    for (const it of items) {
-      const id = String(it?.q?.id ?? "");
-      if (id) outMap.set(id, { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." });
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      const id = String(it?.q?.id ?? it?.q?._num ?? it?.q?.ord ?? `q_${idx}`);
+      outMap.set(id, { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." });
     }
     return outMap;
   }
 
   const misses = [];
-  for (const it of items) {
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
     const q = it.q;
-    const id = String(q?.id ?? "");
+    const id = String(q?.id ?? q?._num ?? q?.ord ?? `q_${idx}`);
     const kind = it.questionKind || (q?.question_kind || "mcq");
     const isTrueFalse = kind === "true_false";
     const isFreeForm = kind === "essay" || kind === "short_answer";
     const promptHash = isTrueFalse ? SOLVER_TF_HASH : (isFreeForm ? SOLVER_ESSAY_HASH : SOLVER_HASH);
     const cacheMode = isTrueFalse ? "solve-tf" : (isFreeForm ? (kind === "short_answer" ? "solve-short" : "solve-essay") : "solve");
+
+    // Rào chắn mù từng câu trước khi gom batch: loại riêng câu rò rỉ đáp án/lời giải mà không làm hỏng câu anh em.
+    const itemPrompt = solverPrompt(q, it.citations || null, it.refsBlock || null, { isEssay: isFreeForm, questionKind: kind });
+    const qVisibleText = [
+      q?.content, q?.opt_a, q?.opt_b, q?.opt_c, q?.opt_d, q?.opt_e, q?.opt_f,
+      ...(Array.isArray(it.citations) ? it.citations.map((c) => c?.content) : []),
+    ].filter(Boolean).join("\n");
+    const secretsToGuard = [q?.expected_answer, q?.explanation]
+      .filter((s) => s && !qVisibleText.includes(String(s).trim()));
+    const cleanPayload = JSON.stringify({
+      content: String(q?.content ?? ""),
+      opt_a: String(q?.opt_a ?? ""),
+      opt_b: String(q?.opt_b ?? ""),
+      opt_c: String(q?.opt_c ?? ""),
+      opt_d: String(q?.opt_d ?? ""),
+    });
+    const leaks = assertBlind(cleanPayload, secretsToGuard, itemPrompt.user);
+    if (leaks.length) {
+      outMap.set(id, {
+        status: "fallback",
+        confidence: "thấp",
+        note: "Chặn giải để chống lộ đáp án.",
+        error_code: "BLIND_LEAK",
+        retryable: false,
+        usage: emptyUsage(),
+      });
+      continue;
+    }
+
     const cacheKey = buildQuestionCacheKey({
       mode: cacheMode,
       provider: cfg.provider,
@@ -327,7 +385,18 @@ export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurren
     if (cached) {
       outMap.set(id, cached);
     } else {
-      misses.push({ ...it, id, questionKind: kind, isTrueFalse, isFreeForm, cacheMode, cacheKey });
+      misses.push({
+        ...it,
+        id,
+        questionKind: kind,
+        isTrueFalse,
+        isFreeForm,
+        cacheMode,
+        cacheKey,
+        promptUser: itemPrompt.user,
+        visibleText: qVisibleText,
+        secretsToGuard,
+      });
     }
   }
   if (!misses.length) return outMap;
@@ -362,17 +431,30 @@ export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurren
     const isTrueFalse = kind === "true_false";
     const isFreeForm = kind === "essay" || kind === "short_answer";
     const system = buildBatchSolverSystem(kind);
-    const userBlocks = batch.map((it) => {
-      const p = solverPrompt(it.q, it.citations || null, it.refsBlock || null, { isEssay: it.isFreeForm, questionKind: it.questionKind });
-      return `=== [id: ${it.id}] ===\n${p.user}`;
-    });
+    const userBlocks = batch.map((it) => `=== [id: ${it.id}] ===\n${it.promptUser}`);
     const user = `DANH SÁCH CÂU HỎI (${batch.length} câu, trả đủ từng id):\n\n${userBlocks.join("\n\n")}`;
+
+    // Rào chắn mù mức batch: kiểm tra payload tổng hợp trước khi gửi mạng.
+    const combinedVisible = batch.map((it) => it.visibleText).join("\n");
+    const batchSecrets = batch
+      .flatMap((it) => it.secretsToGuard || [])
+      .filter((s) => s && !combinedVisible.includes(String(s).trim()));
+    if (batchSecrets.length && assertBlind("", batchSecrets, user).length > 0) {
+      for (const it of batch) fallbackList.push(it);
+      return;
+    }
+
     const responseSchema = isTrueFalse
       ? SCHEMA_BATCH_SOLVER_TRUE_FALSE
       : (isFreeForm ? SCHEMA_BATCH_SOLVER_ESSAY : SCHEMA_BATCH_SOLVER_MCQ);
-    const maxTokens = Math.min(4096, Math.max(cfg.maxTokensSolve || 800, batch.length * 280));
     const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
     const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+    const maxTokens = computeBatchMaxTokens({
+      baseMaxTokens: cfg.maxTokensSolve || 800,
+      count: batch.length,
+      kind,
+      thinkingBudget,
+    });
 
     const usageAcc = emptyUsage();
     try {
@@ -392,10 +474,11 @@ export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurren
       }, 1, usageAcc, cfg.provider);
 
       const resolved = [];
+      const batchMissed = [];
       for (const it of batch) {
         const raw = rawMap.get(it.id);
         if (!raw) {
-          fallbackList.push(it);
+          batchMissed.push(it);
           continue;
         }
         try {
@@ -404,7 +487,7 @@ export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurren
             : (it.isFreeForm ? validateEssaySolverJSON(raw) : validateSolverJSON(raw));
           resolved.push({ it, validated });
         } catch {
-          fallbackList.push(it);
+          batchMissed.push(it);
         }
       }
       if (resolved.length > 0) {
@@ -414,9 +497,26 @@ export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurren
           setCachedAiResult(it.cacheKey, { model: cfg.model, mode: it.cacheMode, result: full });
           outMap.set(it.id, full);
         });
+        for (const it of batchMissed) fallbackList.push(it);
+      } else if (batchMissed.length > 0) {
+        // Không bỏ rơi token/calls đã tiêu của batch khi mọi item đều lệch schema
+        batchMissed.forEach((it, idx) => {
+          fallbackList.push(idx === 0 ? { ...it, priorUsage: { ...usageAcc } } : it);
+        });
       }
-    } catch {
-      for (const it of batch) fallbackList.push(it);
+    } catch (e) {
+      const spent = e?._spentUsage ? { ...e._spentUsage } : { ...usageAcc };
+      if (e?.code === "RATE_LIMITED") {
+        // Dừng ngay khi 429: tuyệt đối không fan-out ra N lệnh solveBlind lẻ gây bão 429
+        const shares = splitUsageProportionally(spent, batch.length);
+        batch.forEach((it, idx) => {
+          outMap.set(it.id, fallbackResult(e, "chưa thể kết luận — cần GV quyết", shares[idx]));
+        });
+      } else {
+        batch.forEach((it, idx) => {
+          fallbackList.push(idx === 0 ? { ...it, priorUsage: spent } : it);
+        });
+      }
     }
   });
 
@@ -426,7 +526,11 @@ export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurren
         isEssay: it.isFreeForm,
         questionKind: it.questionKind,
       });
-      outMap.set(it.id, r);
+      if (it.priorUsage && (it.priorUsage.calls > 0 || it.priorUsage.inputTokens > 0 || it.priorUsage.retries > 0 || it.priorUsage.rateLimited > 0)) {
+        outMap.set(it.id, { ...r, usage: mergeUsage(r?.usage || emptyUsage(), it.priorUsage) });
+      } else {
+        outMap.set(it.id, r);
+      }
     });
   }
 
@@ -446,7 +550,7 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  return withInflightDedup(cacheKey, async () => {
+  return withInflightDedup(inflightKeyFor(cacheKey, { fetchFn: cfg.fetch, baseUrl: cfg.baseUrl }), async () => {
     const cachedAgain = getCachedAiResult(cacheKey);
     if (cachedAgain) return cachedAgain;
     const usageAcc = emptyUsage();
@@ -490,14 +594,15 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
   });
 }
 
-function fallbackResult(e, note) {
+function fallbackResult(e, note, usageOverride = null) {
+  const usage = usageOverride ?? e?._spentUsage ?? null;
   return {
     status: "fallback",
     confidence: "thấp",
     note,
     error_code: e?.code || "LLM_BAD_JSON",
     retryable: !!e?.retryable,
-    ...(e?._spentUsage ? { usage: e._spentUsage } : {}),
+    ...(usage ? { usage } : {}),
   };
 }
 

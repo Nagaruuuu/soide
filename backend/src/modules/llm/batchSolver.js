@@ -19,6 +19,16 @@ function estimateItemChars(item) {
   return baseLen + citLen + 120;
 }
 
+export function computeBatchMaxTokens({ baseMaxTokens = 800, count = 1, kind = "mcq", thinkingBudget = 0 } = {}) {
+  const k = String(kind || "mcq").toLowerCase();
+  const perItem = k === "essay" ? 520 : (k === "true_false" ? 480 : (k === "short_answer" ? 300 : 320));
+  const rawThink = thinkingBudget != null && thinkingBudget !== "" && thinkingBudget !== "auto"
+    ? Number(thinkingBudget)
+    : 0;
+  const thinkAdd = Number.isFinite(rawThink) && rawThink > 0 ? Math.floor(rawThink) : 0;
+  return Math.min(8192, Math.max(Number(baseMaxTokens) || 800, Math.max(1, count) * perItem) + thinkAdd);
+}
+
 export function partitionIntoBatches(items = [], { batchSize = 6, maxPromptChars = 10000 } = {}) {
   const list = Array.from(items || []);
   if (!list.length) return [];
@@ -34,12 +44,14 @@ export function partitionIntoBatches(items = [], { batchSize = 6, maxPromptChars
   }
 
   const batches = [];
-  for (const groupItems of groups.values()) {
+  for (const [kind, groupItems] of groups.entries()) {
+    // Câu Đúng/Sai 4 ý và tự luận có lời giải dài hơn -> giới hạn tối đa 4 câu/batch để tránh cắt JSON
+    const kindCap = (kind === "essay" || kind === "true_false") ? Math.min(cap, 4) : cap;
     let cur = [];
     let curChars = 0;
     for (const it of groupItems) {
       const sz = estimateItemChars(it);
-      if (cur.length > 0 && (cur.length >= cap || curChars + sz > maxPromptChars)) {
+      if (cur.length > 0 && (cur.length >= kindCap || curChars + sz > maxPromptChars)) {
         batches.push(cur);
         cur = [];
         curChars = 0;
@@ -52,18 +64,87 @@ export function partitionIntoBatches(items = [], { batchSize = 6, maxPromptChars
   return batches;
 }
 
+// Khôi phục các phần tử JSON `{...}` hoàn chỉnh đứng trước điểm bị cắt cụt do maxOutputTokens.
+function salvageTruncatedBatchItems(text) {
+  let s = String(text ?? "").trim();
+  s = s.replace(/^```(?:json)?\s*/i, "");
+  const itemsIdx = s.search(/"items"\s*:\s*\[/);
+  let startIdx = -1;
+  if (itemsIdx >= 0) {
+    startIdx = s.indexOf("[", itemsIdx);
+  } else {
+    startIdx = s.indexOf("[");
+  }
+  if (startIdx < 0) return [];
+
+  const recovered = [];
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let objStart = -1;
+  for (let i = startIdx + 1; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && objStart >= 0) {
+          const slice = s.slice(objStart, i + 1);
+          objStart = -1;
+          try {
+            const obj = JSON.parse(slice);
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+              recovered.push(obj);
+            }
+          } catch {
+            // Bỏ qua object lỗi cú pháp
+          }
+        }
+      }
+    } else if (ch === "]" && depth === 0) {
+      break;
+    }
+  }
+  return recovered;
+}
+
 // Parse JSON batch -> Map<id, rawItem>, CHỈ nhận các id nằm trong expectedIds và bỏ qua trùng lặp.
+// Nếu JSON bị cắt cụt giữa chừng (maxOutputTokens), tự động giữ lại các câu đã hoàn chỉnh trước điểm cắt.
 export function parseBatchItems(text, expectedIds = []) {
   const allowed = new Set(expectedIds.map((id) => String(id)));
-  const parsed = parseJsonLoose(text);
-  const arr = Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed) ? parsed : []);
+  let arr = null;
+  let parseErr = null;
+  try {
+    const parsed = parseJsonLoose(text);
+    arr = Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed) ? parsed : []);
+  } catch (e) {
+    parseErr = e;
+    arr = salvageTruncatedBatchItems(text);
+  }
   const out = new Map();
-  for (const item of arr) {
+  for (const item of arr || []) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const id = item.id != null ? String(item.id).trim() : "";
     if (!id || !allowed.has(id) || out.has(id)) continue;
     out.set(id, item);
   }
+  if (parseErr && out.size === 0) throw parseErr;
   return out;
 }
 

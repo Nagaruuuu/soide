@@ -42,6 +42,24 @@ test("needsAiStructureParse skips AI parser for clean structured MCQ text and tr
 
   const brokenLines = "Câu 1: Thiết b\nị nào là thiế\nt bị vào?\nA. Chuộ\nt\nB. Loa\nC. Màn hình\nD. Máy in";
   assert.equal(needsAiStructureParse(brokenLines, parseExamText(brokenLines), { mode: "auto" }).needed, true);
+
+  // CRLF broken PDF wraps must still trigger
+  const crlfBroken = "Câu 1: Thiết b\r\nị nào là thiế\r\nt bị vào?\r\nA. Chuộ\r\nt\r\nB. Loa\r\nC. Màn hình\r\nD. Máy in";
+  assert.equal(needsAiStructureParse(crlfBroken, parseExamText(crlfBroken), { mode: "auto" }).needed, true);
+
+  // Parser warnings (jumped/duplicate numbering) must trigger AI parser
+  const jumped = [
+    "Câu 1: Thiết bị vào là gì?",
+    "A. Chuột   B. Màn hình   C. Máy in   D. Loa",
+    "",
+    "Câu 3: 1 GB bằng bao nhiêu MB?",
+    "A. 1000   B. 1024   C. 512   D. 2048",
+  ].join("\n");
+  assert.equal(needsAiStructureParse(jumped, parseExamText(jumped), { mode: "auto" }).needed, true);
+
+  // Collapsed A/B/C/D options stuck inside content with optCount===0 must trigger
+  const embedded = [{ content: "Câu 1: Chọn đúng A. Một B. Hai C. Ba D. Bốn", opt_a: "", opt_b: "", opt_c: "", opt_d: "" }];
+  assert.equal(needsAiStructureParse("Câu 1: Chọn đúng A. Một B. Hai C. Ba D. Bốn", embedded, { mode: "auto" }).needed, true);
 });
 
 test("createCheckWithAI skips blocking parseExamWithAI call on clean structured exam when AI_PARSER_MODE=auto", async (t) => {

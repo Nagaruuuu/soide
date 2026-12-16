@@ -9,11 +9,16 @@
 //    kèm mã lỗi để GV biết là "chưa thể kết luận" chứ không phải "đã kiểm".
 import { aiError, estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult } from "./cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "./cache.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
 const VER = ["rule", "computed", "llm-suggest"];
+
+function normLetter(v) {
+  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
+  return m ? m[1].toUpperCase() : null;
+}
 
 export function llmConfig() {
   const provider = process.env.LLM_PROVIDER || "gemini";
@@ -30,6 +35,9 @@ export function llmConfig() {
     // Chỉ điền giá thật thì costUSD mới khác 0 (xem .env.example + plan §15.2).
     priceIn: Number(process.env.LLM_PRICE_IN || 0), // USD / 1M input tokens
     priceOut: Number(process.env.LLM_PRICE_OUT || 0), // USD / 1M output tokens
+    cacheHitPriceIn: process.env.LLM_CACHE_HIT_PRICE_IN != null && String(process.env.LLM_CACHE_HIT_PRICE_IN).trim() !== ""
+      ? Number(process.env.LLM_CACHE_HIT_PRICE_IN)
+      : null,
     // Inject để test offline không cần mạng (mặc định fetch của Node).
     fetch: globalThis.fetch,
   };
@@ -44,7 +52,7 @@ export const SYSTEM_SOLVER = [
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"A|B|C|D","steps":"lời giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
   "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là đoạn văn thiếu câu hỏi.",
-  "- Nếu đề thiếu dữ kiện để giải: answer trùng nội dung câu hỏi, confidence \"thấp\",",
+  '- Nếu đề thiếu dữ kiện để giải: đặt answer là "" (chuỗi rỗng), confidence "thấp",',
   '  steps ghi rõ "thiếu dữ kiện" — KHÔNG được bịa đáp án.',
 ].join("\n");
 
@@ -65,13 +73,20 @@ export const SYSTEM_ARGUE = [
   '   "fix_suggestion":"...","severity":"blocker|review|hint|ok",',
   '   "confidence":"thấp|vừa|cao","isQuestion":true}',
   "- isQuestion: true nếu đề thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu thiếu câu hỏi hoặc yêu cầu làm bài.",
-  "- KIỂM TRA ĐỘ BÁM SÁT SGK: Nếu có danh sách <references> từ SGK:",
-  "  + Hãy đối chiếu từng câu chữ, định nghĩa trong khung Ghi nhớ / Khái niệm của SGK với phương án đúng của giáo viên.",
-  "  + Nếu phương án đúng dùng định nghĩa diễn giải tự do từ tài liệu bên ngoài hoặc đúng thực tế công nghệ nhưng thu hẹp/khác câu chữ chuẩn trong SGK: BẮT BUỘC trả về `severity: \"review\"`, `category: \"thuat_ngu_khong_chuan_sgk\"`, tách bạch 2 tầng nhận định (Tầng 1: Kiến thức công nghệ thực tế; Tầng 2: Chuẩn câu chữ SGK — nêu rõ 'Đúng về mặt công nghệ thực tế nhưng KHÔNG CHUẨN theo câu chữ SGK' nếu lệch), trích dẫn nguyên văn định nghĩa SGK và hướng dẫn sửa.",
-  "  + CHỈ trả về `severity: \"ok\"`, `category: \"dap_an_dung\"` khi phương án đúng thực sự bám sát chuẩn xác câu chữ và nội dung trong SGK.",
+  "- QUY TRÌNH 3 BƯỚC BẮT BUỘC KHI CÓ <references> TỪ SGK:",
+  "  1. Ground Truth First (Trích nguyên văn trước, phân tích sau): Trích nguyên văn định nghĩa/nội dung trong <references> (kèm Tên tài liệu/bài, Số trang và [Nguồn N]). Tuyệt đối không phán đoán theo trí nhớ đại thể.",
+  "  2. Soi vi mô từng từ khóa (Granular Keyword Diff — đủ 3 điểm): Đặt câu hỏi/đáp án cạnh nguyên văn SGK để đối chiếu: (a) từ hạn định ('qua mạng' vs 'qua Internet', 'tất cả' vs 'một số', 'tự động' vs 'thủ công'), (b) vế điều kiện then chốt có bị cắt xén không (vd 'không nhất thiết có sự tương tác trực tiếp của con người'), (c) bẫy kiến thức / câu hỏi thảo luận hay lưu ý đặc biệt trong SGK.",
+  "  3. Tách bạch 2 tầng nhận định (Dual-Layer Verdict): Trong `evidence` bắt buộc tách rõ Tầng 1 (Kiến thức công nghệ / thực tế quốc tế) và Tầng 2 (Chuẩn thi cử & câu chữ SGK hiện hành).",
+  "  + Nếu đúng thực tế công nghệ nhưng thu hẹp, cắt xén hoặc lệch câu chữ SGK: BẮT BUỘC trả `severity: \"review\"`, `category: \"thuat_ngu_khong_chuan_sgk\"`, nêu rõ 'Đúng về mặt công nghệ thực tế nhưng KHÔNG CHUẨN theo câu chữ SGK', trích nguyên văn SGK và hướng dẫn sửa.",
+  "  + Nếu đáp án sai kiến thức so với SGK: trả `severity: \"review\"`, `category: \"sai_kien_thuc\"` (hoặc `dap_an_khong_chuan_sgk`).",
+  "  + CHỈ trả `severity: \"ok\"`, `category: \"dap_an_dung\"` khi phương án đúng khớp chính xác cả từ khóa lẫn ngữ cảnh sư phạm SGK.",
   "- `evidence` phải nêu lý do cụ thể, dẫn đúng [Nguồn N] có trong danh sách <references>.",
   "- Không chắc thì để confidence \"thấp\" và severity \"review\". Tốt hơn là nói chưa chắc.",
 ].join("\n");
+
+const SOLVER_HASH = hashPromptTemplate(SYSTEM_SOLVER);
+const SOLVER_ESSAY_HASH = hashPromptTemplate(SYSTEM_SOLVER_ESSAY);
+const ARGUE_HASH = hashPromptTemplate(SYSTEM_ARGUE);
 
 // T17: citations = trích dẫn SGK thật do RAG lấy. `refsBlock` cho phép bên gọi
 // tự truyền hàm (để test) thay vì dùng referencesBlock mặc định.
@@ -86,7 +101,7 @@ export function solverPrompt(q, citations = null, refsBlock = null, { isEssay = 
   const refs = refsOf(citations, refsBlock);
   const opts = isEssay
     ? ""
-    : `\nA. ${q.opt_a}\nB. ${q.opt_b}\nC. ${q.opt_c}\nD. ${q.opt_d}`;
+    : `\nA. ${q.opt_a}\nB. ${q.opt_b}\nC. ${q.opt_c}\nD. ${q.opt_d}${q.opt_e ? `\nE. ${q.opt_e}` : ""}${q.opt_f ? `\nF. ${q.opt_f}` : ""}`;
   return {
     system: isEssay ? SYSTEM_SOLVER_ESSAY : SYSTEM_SOLVER,
     user: `Đề: ${q.content}${opts}${refs ? `\n${refs}` : ""}`,
@@ -100,6 +115,8 @@ export function arguePrompt(q, solverAns, citations = null, refsBlock = null) {
     q.opt_b ? `B. ${q.opt_b}` : "",
     q.opt_c ? `C. ${q.opt_c}` : "",
     q.opt_d ? `D. ${q.opt_d}` : "",
+    q.opt_e ? `E. ${q.opt_e}` : "",
+    q.opt_f ? `F. ${q.opt_f}` : "",
   ].filter(Boolean).join("\n");
   const optionsText = opts ? `\n${opts}` : "";
   const teacherAns = q.expected_answer ? `Đáp án GV: ${q.expected_answer}` : "Đáp án GV: Chưa có";
@@ -149,7 +166,12 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
         e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
         throw e;
       }
-      const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
+      const data = await (typeof res.json === "function"
+        ? res.json().catch((err) => {
+            if (err?.name === "AbortError") throw err;
+            return {};
+          })
+        : Promise.resolve({}));
       if (!res.ok) {
         const msg = data?.error?.message;
         throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
@@ -165,8 +187,8 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
         latencyMs: Date.now() - started,
       };
     } catch (e) {
-      if (e?.code) throw e;
       if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
+      if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
       throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ DeepSeek.", 502, true);
     }
   }
@@ -189,8 +211,18 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
         },
       }),
     });
-    if (res.status === 429) throw aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-    const data = await (typeof res.json === "function" ? res.json().catch(() => ({})) : Promise.resolve({}));
+    if (res.status === 429) {
+      const ra = Number(res.headers?.get?.("retry-after") || 0);
+      const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
+      e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
+      throw e;
+    }
+    const data = await (typeof res.json === "function"
+      ? res.json().catch((err) => {
+          if (err?.name === "AbortError") throw err;
+          return {};
+        })
+      : Promise.resolve({}));
     if (!res.ok) {
       const msg = data?.error?.message;
       // 4xx = lỗi cấu hình/prompt -> không retry. 5xx = lỗi phía hãng -> retry.
@@ -208,52 +240,79 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
       latencyMs: Date.now() - started,
     };
   } catch (e) {
-    if (e?.code) throw e;
     // KHÔNG log nội dung câu hỏi (chỉ mã lỗi) — đề thi có thể chứa dữ liệu GV.
     if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
+    if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
     throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
   }
 }
 
+function emptyUsage() {
+  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+}
+
+function addUsage(acc, r = {}) {
+  acc.inputTokens += r.inputTokens || 0;
+  acc.outputTokens += r.outputTokens || 0;
+  acc.cachedInputTokens += r.cachedInputTokens || 0;
+  acc.latencyMs += r.latencyMs || 0;
+  acc.calls += 1;
+}
+
 // Retry THEO CHÍNH SÁCH: chỉ lỗi đánh dấu retryable (TIMEOUT/RATE_LIMITED/5xx/BAD_JSON).
 // Lỗi cấu hình (NO_KEY) hoặc 4xx fail ngay — retry 3 lần chỉ tốn thêm thời gian chờ.
-async function withRetry(fn, tries = 2) {
+// Cộng dồn usage xuyên suốt các lần retry để không bị mất dấu chi phí đã tiêu.
+async function withRetry(fn, tries = 2, usageAcc = emptyUsage()) {
   let last;
   for (let i = 0; i <= tries; i++) {
     try {
-      return await fn();
+      return await fn(usageAcc);
     } catch (e) {
       last = e;
-      if (!e?.retryable || i >= tries) throw e;
+      if (!e?.retryable || i >= tries) {
+        if (usageAcc.calls > 0) e._spentUsage = { ...usageAcc };
+        throw e;
+      }
       if (e.code === "RATE_LIMITED") {
         const waitMs = Math.min(5000, e.retryAfterMs || (400 * (i + 1)));
         await new Promise((r) => setTimeout(r, waitMs));
       }
     }
   }
+  if (last && usageAcc.calls > 0) last._spentUsage = { ...usageAcc };
   throw last;
 }
 
 export async function solveBlind(question, citations = null, refsBlock = null, cfg = llmConfig(), { isEssay = false } = {}) {
   if (!cfg.hasKey) return { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." };
-  const cacheKey = buildQuestionCacheKey({ mode: isEssay ? "solve-essay" : "solve", model: cfg.model, question, citations });
+  const promptHash = isEssay ? SOLVER_ESSAY_HASH : SOLVER_HASH;
+  const cacheKey = buildQuestionCacheKey({
+    mode: isEssay ? "solve-essay" : "solve",
+    provider: cfg.provider,
+    model: cfg.model,
+    promptHash,
+    question,
+    citations,
+  });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
+  const usageAcc = emptyUsage();
   try {
-    const out = await withRetry(async () => {
+    const out = await withRetry(async (acc) => {
       const p = solverPrompt(question, citations, refsBlock, { isEssay });
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
         const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg });
+        addUsage(acc, r);
         const validated = isEssay ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text);
         return {
           ...validated,
-          usage: { inputTokens: r.inputTokens, outputTokens: r.outputTokens, latencyMs: r.latencyMs },
+          usage: { ...acc },
         };
       } finally {
         done();
       }
-    });
+    }, 2, usageAcc);
     setCachedAiResult(cacheKey, { model: cfg.model, mode: isEssay ? "solve-essay" : "solve", result: out });
     return out;
   } catch (e) {
@@ -263,27 +322,46 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
 
 export async function counterArgue(question, solverAns, citations = null, refsBlock = null, cfg = llmConfig()) {
   if (!cfg.hasKey) return { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY." };
-  const cacheKey = buildQuestionCacheKey({ mode: "argue", model: cfg.model, question, solverAns, citations });
+  const cacheKey = buildQuestionCacheKey({
+    mode: "argue",
+    provider: cfg.provider,
+    model: cfg.model,
+    promptHash: ARGUE_HASH,
+    question,
+    solverAns,
+    citations,
+  });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
+  const usageAcc = emptyUsage();
+  const hasOpts = [question?.opt_a, question?.opt_b, question?.opt_c, question?.opt_d, question?.opt_e, question?.opt_f]
+    .some((o) => String(o ?? "").trim() !== "");
   try {
-    const out = await withRetry(async () => {
+    const out = await withRetry(async (acc) => {
       const p = arguePrompt(question, solverAns, citations, refsBlock);
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
         const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg });
+        addUsage(acc, r);
         const finding = validateFindingJSON(r.text);
-        const sa = String(finding.suggested_answer || "").trim().toUpperCase();
-        const validLetter = /^[A-D]$/.test(sa) ? sa : (/^[A-D]$/i.test(solverAns) ? solverAns.toUpperCase() : (question.expected_answer || ""));
+        const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();
+        let suggestedAnswer = "";
+        if (rawSa !== "") {
+          if (hasOpts) {
+            suggestedAnswer = normLetter(rawSa) || "";
+          } else {
+            suggestedAnswer = rawSa.slice(0, 400);
+          }
+        }
         return {
           ...finding,
-          suggested_answer: validLetter,
-          usage: { inputTokens: r.inputTokens, outputTokens: r.outputTokens, latencyMs: r.latencyMs },
+          suggested_answer: suggestedAnswer,
+          usage: { ...acc },
         };
       } finally {
         done();
       }
-    });
+    }, 2, usageAcc);
     setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
     return out;
   } catch (e) {
@@ -298,6 +376,7 @@ function fallbackResult(e, note) {
     note,
     error_code: e?.code || "LLM_BAD_JSON",
     retryable: !!e?.retryable,
+    ...(e?._spentUsage ? { usage: e._spentUsage } : {}),
   };
 }
 
@@ -323,12 +402,29 @@ export function parseJsonLoose(text) {
 }
 
 export function validateSolverJSON(o) {
-  const obj = parseJsonLoose(o);
-  if (!obj || !["A", "B", "C", "D"].includes(String(obj.answer || "").toUpperCase()) || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
+  const obj = (o && typeof o === "object" && !Array.isArray(o)) ? o : parseJsonLoose(o);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
+    throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
+  }
+  const rawAns = obj.answer === null || obj.answer === undefined ? "" : String(obj.answer).trim();
+  const upper = rawAns.toUpperCase();
+  const isEmptyOrNone = rawAns === "" || upper === "NONE";
+  if (isEmptyOrNone) {
+    if (obj.confidence !== "thấp") {
+      throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
+    }
+    return {
+      answer: "",
+      steps: obj.steps,
+      confidence: obj.confidence,
+      ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
+    };
+  }
+  if (!["A", "B", "C", "D"].includes(upper)) {
     throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
   }
   return {
-    answer: String(obj.answer).toUpperCase(),
+    answer: upper,
     steps: obj.steps,
     confidence: obj.confidence,
     ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
@@ -336,8 +432,8 @@ export function validateSolverJSON(o) {
 }
 
 export function validateEssaySolverJSON(o) {
-  const obj = parseJsonLoose(o);
-  if (!obj || typeof obj.answer !== "string" || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
+  const obj = (o && typeof o === "object" && !Array.isArray(o)) ? o : parseJsonLoose(o);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || typeof obj.answer !== "string" || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
     throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
   }
   return {
@@ -349,8 +445,9 @@ export function validateEssaySolverJSON(o) {
 }
 
 export function validateFindingJSON(o) {
-  const obj = parseJsonLoose(o);
-  const ok = obj && typeof obj.category === "string" && typeof obj.evidence === "string"
+  const obj = (o && typeof o === "object" && !Array.isArray(o)) ? o : parseJsonLoose(o);
+  const ok = obj && typeof obj === "object" && !Array.isArray(obj)
+    && typeof obj.category === "string" && typeof obj.evidence === "string"
     && SEV.includes(obj.severity) && CONF.includes(obj.confidence)
     && (obj.verification_method === undefined || VER.includes(obj.verification_method));
   if (!ok) throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);

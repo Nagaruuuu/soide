@@ -14,11 +14,20 @@ function flagsFor(num, validatorIssues = []) {
 export function costOf(usage, cfg = aiConfig()) {
   const cached = Math.min(usage.cachedInputTokens || 0, usage.inputTokens || 0);
   const miss = Math.max(0, (usage.inputTokens || 0) - cached);
-  const cachePrice = cfg.cacheHitPriceIn || cfg.priceIn || 0;
+  const cachePrice = cfg.cacheHitPriceIn ?? cfg.priceIn ?? 0;
   const costUSD = (miss / 1e6) * (cfg.priceIn || 0)
     + (cached / 1e6) * cachePrice
     + ((usage.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
   return { ...usage, costUSD };
+}
+
+async function callAttempt(provider, user, cfg) {
+  const { signal, done } = withTimeout(cfg.timeoutMs);
+  try {
+    return await provider.completeJSON({ system: REVIEW_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
+  } finally {
+    done();
+  }
 }
 
 export async function reviewQuestions({ questions = [], validatorIssues = [], provider, cfg = aiConfig(), refProvider = null } = {}) {
@@ -40,58 +49,82 @@ export async function reviewQuestions({ questions = [], validatorIssues = [], pr
       ));
       items.forEach((it, idx) => { it.refsBlock = referencesBlock(all[idx]); });
     }
-    const user = buildBatchUser(items);
-    if (systemTokens(user) > cfg.maxInputTokens) {
-      for (const q of batch) skipped.push({ questionNumber: q._num ?? q.ord, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." });
-      continue;
-    }
-    const { signal, done } = withTimeout(cfg.timeoutMs);
-    try {
-      const res = await provider.completeJSON({ system: REVIEW_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
-      usage.inputTokens += res.inputTokens || 0;
-      usage.outputTokens += res.outputTokens || 0;
-      usage.cachedInputTokens += res.cachedInputTokens || 0;
-      usage.latencyMs += res.latencyMs || 0;
-      usage.calls += 1;
-      let parsed;
+    // Nếu batch 2 câu kèm RAG vượt maxInputTokens -> tự tách chạy từng câu (BATCH_SIZE=1) trước khi skip.
+    const subBatches = (items.length > 1 && systemTokens(buildBatchUser(items)) > cfg.maxInputTokens)
+      ? items.map((it) => [it])
+      : [items];
+
+    let rateLimited = false;
+    for (let sIdx = 0; sIdx < subBatches.length; sIdx++) {
+      const sub = subBatches[sIdx];
+      const subQs = sub.map((it) => it.q);
+      const user = buildBatchUser(sub);
+      if (systemTokens(user) > cfg.maxInputTokens) {
+        for (const q of subQs) skipped.push({ questionNumber: q._num ?? q.ord, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." });
+        continue;
+      }
       try {
-        parsed = parseAiResponse(res.text);
-      } catch (e) {
-        if (e.code === "LLM_BAD_JSON") {
-          // retry đúng 1 lần, không vòng lặp vô hạn
-          const retry = await provider.completeJSON({ system: REVIEW_SYSTEM, user: user + '\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.', maxTokens: cfg.maxOutputTokens, signal });
-          usage.inputTokens += retry.inputTokens || 0;
-          usage.outputTokens += retry.outputTokens || 0;
-          usage.cachedInputTokens += retry.cachedInputTokens || 0;
-          usage.latencyMs += retry.latencyMs || 0;
-          usage.calls += 1;
-          parsed = parseAiResponse(retry.text);
-        } else throw e;
-      }
-      const nums = new Set(batch.map((q) => q._num ?? q.ord));
-      for (const f of parsed) {
-        // Số câu lạ (AI bịa) -> skipped, KHÔNG gán nhầm sang câu khác
-        if (!nums.has(f.questionNumber)) {
-          skipped.push({
-            questionNumber: f.questionNumber ?? null,
-            reason: "AI trả số câu không thuộc nhóm đang xét — bỏ qua để tránh gán nhầm.",
-          });
-          continue;
+        const res = await callAttempt(provider, user, cfg);
+        usage.inputTokens += res.inputTokens || 0;
+        usage.outputTokens += res.outputTokens || 0;
+        usage.cachedInputTokens += res.cachedInputTokens || 0;
+        usage.latencyMs += res.latencyMs || 0;
+        usage.calls += 1;
+        let parsed;
+        try {
+          parsed = parseAiResponse(res.text);
+        } catch (e) {
+          if (e.code === "LLM_BAD_JSON") {
+            // retry đúng 1 lần với timeout MỚI riêng cho attempt 2
+            const retry = await callAttempt(
+              provider,
+              user + '\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.',
+              cfg
+            );
+            usage.inputTokens += retry.inputTokens || 0;
+            usage.outputTokens += retry.outputTokens || 0;
+            usage.cachedInputTokens += retry.cachedInputTokens || 0;
+            usage.latencyMs += retry.latencyMs || 0;
+            usage.calls += 1;
+            parsed = parseAiResponse(retry.text);
+          } else throw e;
         }
-        findings.push({ ...f });
+        const nums = new Set(subQs.map((q) => q._num ?? q.ord));
+        for (const f of parsed) {
+          // Số câu lạ (AI bịa) -> skipped, KHÔNG gán nhầm sang câu khác
+          if (!nums.has(f.questionNumber)) {
+            skipped.push({
+              questionNumber: f.questionNumber ?? null,
+              reason: "AI trả số câu không thuộc nhóm đang xét — bỏ qua để tránh gán nhầm.",
+            });
+            continue;
+          }
+          findings.push({ ...f });
+        }
+      } catch (e) {
+        for (const q of subQs) {
+          skipped.push({
+            questionNumber: q._num ?? q.ord,
+            reason: e.code === "TIMEOUT" ? "AI timeout." : e.code === "RATE_LIMITED" ? "AI giới hạn tốc độ." : `Lỗi AI (${e.code || "LLM_API_ERROR"}).`,
+          });
+        }
+        if (e.code === "RATE_LIMITED") {
+          // Đưa toàn bộ các câu chưa xử lý còn lại (trong subBatches kế tiếp và phần còn lại của list) vào skipped.
+          for (let remS = sIdx + 1; remS < subBatches.length; remS++) {
+            for (const { q } of subBatches[remS]) {
+              skipped.push({ questionNumber: q._num ?? q.ord, reason: "rate_limit" });
+            }
+          }
+          for (const remQ of list.slice(i + batch.length)) {
+            skipped.push({ questionNumber: remQ._num ?? remQ.ord, reason: "rate_limit" });
+          }
+          rateLimited = true;
+          break;
+        }
+        // lỗi khác: tiếp batch sau
       }
-    } catch (e) {
-      for (const q of batch) {
-        skipped.push({
-          questionNumber: q._num ?? q.ord,
-          reason: e.code === "TIMEOUT" ? "AI timeout." : e.code === "RATE_LIMITED" ? "AI giới hạn tốc độ." : `Lỗi AI (${e.code || "LLM_API_ERROR"}).`,
-        });
-      }
-      if (e.code === "RATE_LIMITED") break; // dừng cả đợt khi bị rate-limit, không gọi tiếp
-      // lỗi khác: tiếp batch sau
-    } finally {
-      done();
     }
+    if (rateLimited) break;
   }
   return { findings, usage: costOf(usage, cfg), skipped, meta: { model: provider.name, batchSize: BATCH_SIZE } };
 }

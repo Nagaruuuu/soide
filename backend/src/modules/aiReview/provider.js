@@ -17,7 +17,9 @@ export function aiConfig() {
     maxQuestions: Number(process.env.LLM_MAX_QUESTIONS || 10),
     priceIn: Number(process.env.LLM_PRICE_IN || 0), // USD / 1M input tokens
     priceOut: Number(process.env.LLM_PRICE_OUT || 0), // USD / 1M output tokens
-    cacheHitPriceIn: Number(process.env.LLM_CACHE_HIT_PRICE_IN || 0),
+    cacheHitPriceIn: process.env.LLM_CACHE_HIT_PRICE_IN != null && String(process.env.LLM_CACHE_HIT_PRICE_IN).trim() !== ""
+      ? Number(process.env.LLM_CACHE_HIT_PRICE_IN)
+      : null,
   };
 }
 
@@ -37,13 +39,15 @@ export function deepseekConfig() {
     // Giá USD/1M token. Điền để costUSD phản ánh đúng chi phí DeepSeek.
     priceIn: Number(process.env.DEEPSEEK_PRICE_IN || 0),
     priceOut: Number(process.env.DEEPSEEK_PRICE_OUT || 0),
-    cacheHitPriceIn: Number(process.env.DEEPSEEK_CACHE_HIT_PRICE_IN || 0),
+    cacheHitPriceIn: process.env.DEEPSEEK_CACHE_HIT_PRICE_IN != null && String(process.env.DEEPSEEK_CACHE_HIT_PRICE_IN).trim() !== ""
+      ? Number(process.env.DEEPSEEK_CACHE_HIT_PRICE_IN)
+      : null,
   };
 }
 
 export function aiError(code, message_vi, status = 500, retryable = false) {
   const e = new Error(message_vi);
-  e.code = code; e.status = status; e.retryable = retryable;
+  e.code = code; e.status = status; e.retryable = retryable; e.isAiError = true;
   return e;
 }
 
@@ -131,7 +135,12 @@ export function createGeminiProvider(cfg = aiConfig()) {
           if (err?.name === "AbortError") throw err;
           return {};
         });
-        if (res.status === 429) throw aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
+        if (res.status === 429) {
+          const retryAfter = Number(res.headers?.get?.("retry-after") || 0);
+          const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
+          e.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 0;
+          throw e;
+        }
         if (!res.ok) {
           const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
           throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
@@ -148,8 +157,8 @@ export function createGeminiProvider(cfg = aiConfig()) {
           latencyMs: Date.now() - started,
         };
       } catch (e) {
-        if (e?.code) throw e;
         if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
+        if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
         throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
       }
     },
@@ -220,8 +229,8 @@ export function createDeepSeekProvider(cfg = deepseekConfig()) {
           latencyMs: Date.now() - started,
         };
       } catch (e) {
-        if (e?.code) throw e;
         if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
+        if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
         throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
       }
     },
@@ -229,7 +238,8 @@ export function createDeepSeekProvider(cfg = deepseekConfig()) {
 }
 
 export function createProvider(cfg = aiConfig()) {
-  if (cfg.provider === "mock") return createMockProvider({});
-  if (cfg.provider === "deepseek") return createDeepSeekProvider(cfg);
+  const p = String(cfg.provider || "").toLowerCase();
+  if (p === "mock") return createMockProvider({});
+  if (p === "deepseek") return createDeepSeekProvider(cfg);
   return createGeminiProvider(cfg);
 }

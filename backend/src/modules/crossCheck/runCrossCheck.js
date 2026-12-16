@@ -5,10 +5,15 @@ import { mapLimit } from "../util/mapLimit.js";
 import { crossCheckSolution } from "./crossCheck.js";
 import { adjudicate } from "./adjudicate.js";
 
+function normLetter(v) {
+  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
+  return m ? m[1].toUpperCase() : null;
+}
+
 function costOf(usage = {}, cfg = {}) {
   const cached = Math.min(usage.cachedInputTokens || 0, usage.inputTokens || 0);
   const miss = Math.max(0, (usage.inputTokens || 0) - cached);
-  const cachePrice = cfg.cacheHitPriceIn || cfg.priceIn || 0;
+  const cachePrice = cfg.cacheHitPriceIn ?? cfg.priceIn ?? 0;
   return (miss / 1e6) * (cfg.priceIn || 0)
     + (cached / 1e6) * cachePrice
     + ((usage.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
@@ -23,9 +28,16 @@ function addUsage(a, b = {}) {
 }
 
 function shouldAdjudicate(cross) {
-  return ["mismatch", "disagree", "model_error"].includes(cross?.verdict)
+  return ["mismatch", "disagree"].includes(cross?.verdict)
     && cross?.severity
     && cross.category !== "ai_cross_suggest";
+}
+
+function formatCitationSuffix(evidenceVi, citation) {
+  const cite = String(citation || "").trim();
+  if (!cite) return "";
+  if (String(evidenceVi || "").includes(cite)) return "";
+  return ` (${cite})`;
 }
 
 export async function runCrossCheck({
@@ -43,6 +55,8 @@ export async function runCrossCheck({
   concurrency = 3,
   maxCostUSD = 0,
   skipFindingQuestionIds = new Set(),
+  verifySgkOnMatch = null,
+  verifySgk = true,
 } = {}) {
   const rows = [];
   const skipped = [];
@@ -66,8 +80,9 @@ export async function runCrossCheck({
     }
     const citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
     const codeResult = codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id];
-    const hasAnyOpt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => String(o ?? "").trim() !== "");
-    const isEssay = scope?.questionType === "essay" || (!hasAnyOpt && !String(q.expected_answer ?? "").trim());
+    const hasAnyOpt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.opt_e, q.opt_f].some((o) => String(o ?? "").trim() !== "");
+    const isEssay = scope?.questionType === "essay"
+      || (!hasAnyOpt && (scope?.questionType === "mixed" || !normLetter(q.expected_answer)));
     const qScope = { ...scope, questionType: isEssay ? "essay" : "choice" };
     const [p, s] = await Promise.all([
       solveOne({ question: q, scope: qScope, provider: primaryProvider, cfg: primaryCfg, citations, codeResult }),
@@ -94,7 +109,7 @@ export async function runCrossCheck({
     });
 
     let adjudication = null;
-    if (shouldAdjudicate(cross) && adjudicatorProvider && adjudicated < adjudicatorMax) {
+    if (!stopped && shouldAdjudicate(cross) && adjudicatorProvider && adjudicated < adjudicatorMax) {
       adjudicated++;
       adjudication = await adjudicate({
         question: q,
@@ -114,24 +129,81 @@ export async function runCrossCheck({
       const adjCost = costOf(adjudication.usage || {}, adjudicatorCfg);
       usage.adjudicator.costUSD += adjCost;
       spentUSD += adjCost;
+      const citeSuffix = formatCitationSuffix(adjudication.evidence_vi, adjudication.citation);
       if (adjudication.verdict === "alternative_correct" && adjudication.suggested_answer) {
         cross = {
           ...cross,
           suggested_answer: adjudication.suggested_answer,
-          evidence: `${cross.evidence}\nTrọng tài: ${adjudication.evidence_vi}`.slice(0, 1400),
+          evidence: `${cross.evidence}\nTrọng tài: ${adjudication.evidence_vi}${citeSuffix}`.slice(0, 2400),
         };
       } else if (adjudication.verdict === "teacher_correct") {
         cross = {
           ...cross,
           suggested_answer: "",
-          evidence: `${cross.evidence}\nTrọng tài nghiêng về đáp án GV: ${adjudication.evidence_vi}`.slice(0, 1400),
+          evidence: `${cross.evidence}\nTrọng tài nghiêng về đáp án GV: ${adjudication.evidence_vi}${citeSuffix}`.slice(0, 2400),
         };
       } else {
         cross = {
           ...cross,
           suggested_answer: "",
-          evidence: `${cross.evidence}\nTrọng tài chưa kết luận: ${adjudication.evidence_vi}`.slice(0, 1400),
+          evidence: `${cross.evidence}\nTrọng tài chưa kết luận: ${adjudication.evidence_vi}${citeSuffix}`.slice(0, 2400),
         };
+      }
+    } else if (!stopped && cross.verdict === "match" && Array.isArray(citations) && citations.length > 0 && q.expected_answer) {
+      // Cả 2 solver đều trùng GV nhưng có trích dẫn SGK: kiểm tra soi vi mô câu chữ SGK
+      // (tránh bỏ sót bẫy "đúng công nghệ thực tế nhưng lệch câu chữ SGK").
+      if (typeof verifySgkOnMatch === "function") {
+        const sgkOut = await verifySgkOnMatch({
+          question: q,
+          primary: p.solution,
+          secondary: s.solution,
+          expectedAnswer: q.expected_answer,
+          citations,
+          isEssay,
+        });
+        if (sgkOut && sgkOut.severity && sgkOut.severity !== "ok") {
+          cross = {
+            ...cross,
+            severity: sgkOut.severity,
+            category: sgkOut.category || "thuat_ngu_khong_chuan_sgk",
+            evidence: `${cross.evidence}\nĐối chiếu SGK: ${sgkOut.evidence || ""}`.slice(0, 2400),
+            suggested_answer: sgkOut.suggested_answer || "",
+            fix_suggestion: sgkOut.fix_suggestion || "Đối chiếu lại câu chữ đáp án với nguyên văn SGK.",
+            confidence: sgkOut.confidence || "vừa",
+          };
+        }
+      } else if (verifySgk && adjudicatorProvider && adjudicated < adjudicatorMax && !isEssay) {
+        adjudicated++;
+        adjudication = await adjudicate({
+          question: q,
+          primary: p.solution,
+          secondary: s.solution,
+          expectedAnswer: q.expected_answer,
+          citations,
+          provider: adjudicatorProvider,
+          cfg: adjudicatorCfg,
+          isEssay,
+        });
+        if (adjudication.error_code === "RATE_LIMITED") {
+          stopped = true;
+          stopReason = "Model trọng tài bị giới hạn tốc độ — dừng đối chiếu chéo.";
+        }
+        addUsage(usage.adjudicator, adjudication.usage || {});
+        const adjCost = costOf(adjudication.usage || {}, adjudicatorCfg);
+        usage.adjudicator.costUSD += adjCost;
+        spentUSD += adjCost;
+        if (adjudication.verdict === "alternative_correct") {
+          const citeSuffix = formatCitationSuffix(adjudication.evidence_vi, adjudication.citation);
+          cross = {
+            ...cross,
+            severity: "review",
+            category: "thuat_ngu_khong_chuan_sgk",
+            suggested_answer: adjudication.suggested_answer || "",
+            evidence: `${cross.evidence}\nĐối chiếu SGK (Trọng tài): ${adjudication.evidence_vi}${citeSuffix}`.slice(0, 2400),
+            fix_suggestion: "Đối chiếu lại câu chữ câu hỏi/đáp án với nguyên văn SGK đã trích dẫn.",
+            confidence: "vừa",
+          };
+        }
       }
     }
 

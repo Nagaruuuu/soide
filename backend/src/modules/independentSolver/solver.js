@@ -1,10 +1,10 @@
 // IndependentSolver: giải mù từng câu (1 câu/lượt), tái dùng AIProvider hiện có.
 // Không batch như reviewer vì lời giải dài. Không gọi model thứ hai mặc định.
-import { aiConfig, aiError, withTimeout, estimateTokens } from "../aiReview/provider.js";
+import { aiConfig, aiError, withTimeout } from "../aiReview/provider.js";
 import { parseSolutionResponse } from "./schema.js";
 import { sanitizeForSolving, assertBlind, buildSolverUser, SOLVER_SYSTEM } from "./prompt.js";
 import { referencesBlock, questionTextOf } from "../knowledge/attach.js";
-import { solveNumeric } from "../solver/solver.js";
+import { solveNumeric, optNumber } from "../solver/solver.js";
 import { mapLimit } from "../util/mapLimit.js";
 
 export function solveConfig() {
@@ -17,16 +17,9 @@ export function solveConfig() {
   };
 }
 
-function optNumber(v) {
-  if (v == null) return null;
-  const s = String(v).replace(",", ".").trim();
-  const frac = s.match(/^([-+]?\d+(?:\.\d+)?)\s*\/\s*([-+]?\d+(?:\.\d+)?)$/);
-  if (frac) {
-    const den = Number(frac[2]);
-    return den !== 0 ? Number(frac[1]) / den : null;
-  }
-  const m = s.match(/[-+]?\d+(?:\.\d+)?/);
-  return m ? Number(m[0]) : null;
+function normLetter(s) {
+  const m = String(s ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
+  return m ? m[1].toUpperCase() : null;
 }
 
 // Bài số thuần mới kiểm chứng bằng code: có biểu thức số trong đề + mọi lựa
@@ -34,11 +27,18 @@ function optNumber(v) {
 export async function codeVerify(solution, cleanQuestion, precomputed = undefined) {
   const warnings = [...(solution.warnings || [])];
   if (solution.status !== "solved" || solution.answer === null) return { solution, codeChecked: false };
-  const nums = ["opt_a", "opt_b", "opt_c", "opt_d"].map((k) => optNumber(cleanQuestion[k]));
+  const optKeys = ["opt_a", "opt_b", "opt_c", "opt_d"];
+  if (String(cleanQuestion?.opt_e || "").trim()) optKeys.push("opt_e");
+  if (String(cleanQuestion?.opt_f || "").trim()) optKeys.push("opt_f");
+  const letters = "ABCDEF".slice(0, optKeys.length);
+  const nums = optKeys.map((k) => optNumber(cleanQuestion[k]));
   if (nums.some((v) => v == null)) return { solution, codeChecked: false };
   const code = precomputed !== undefined ? precomputed : await solveNumeric(cleanQuestion).catch(() => null);
   if (!code || typeof code.value !== "number" || code.unavailable) return { solution, codeChecked: false };
-  const aiVal = optNumber(solution.answer) ?? nums["ABCD".indexOf(String(solution.answer).trim().toUpperCase())] ?? null;
+  // Ưu tiên phân giải chữ cái phương án (A..F) TRƯỚC khi lùi về optNumber trực tiếp.
+  const letter = normLetter(solution.answer);
+  const idx = letter ? letters.indexOf(letter) : -1;
+  const aiVal = (idx >= 0 ? nums[idx] : null) ?? optNumber(solution.answer);
   if (aiVal == null) return { solution, codeChecked: false };
   if (Math.abs(aiVal - code.value) < 1e-9) {
     return { solution: { ...solution, verificationMethod: "computed" }, codeChecked: true };
@@ -46,6 +46,15 @@ export async function codeVerify(solution, cleanQuestion, precomputed = undefine
   warnings.push(`Máy tính lại ra ${code.value} (${code.steps || "không rõ bước"}), khác đáp án model chọn — model có thể tính nhẩm sai.`);
   const nextMethod = solution.verificationMethod === "computed" ? "model-reasoning" : solution.verificationMethod;
   return { solution: { ...solution, verificationMethod: nextMethod, warnings }, codeChecked: true };
+}
+
+async function callAttempt(provider, user, cfg) {
+  const { signal, done } = withTimeout(cfg.timeoutMs);
+  try {
+    return await provider.completeJSON({ system: SOLVER_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
+  } finally {
+    done();
+  }
 }
 
 // Giải MỘT câu bằng một provider. Tách khỏi vòng lặp để cross-check gọi song song
@@ -66,7 +75,7 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
   ].filter(Boolean).join("\n");
   const secretsToGuard = [question.expected_answer, question.explanation]
     .filter((s) => s && !qVisibleText.includes(String(s).trim()));
-  const leaks = assertBlind(payload + "\n" + user, secretsToGuard);
+  const leaks = assertBlind(payload, secretsToGuard, user);
   if (leaks.length) {
     return { error: aiError("BLIND_LEAK", "Chặn giải để chống lộ đáp án.", 400, false), usage, skipped: { questionNumber: num, reason: `Chặn giải để chống lộ đáp án (${leaks.length} dấu vết).` } };
   }
@@ -79,16 +88,16 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
   if (Math.ceil((SOLVER_SYSTEM.length + user.length) / 4) > cfg.maxInputTokens) {
     return { error: aiError("INPUT_TOO_LONG", "Prompt vượt giới hạn token.", 413, false), usage, skipped: { questionNumber: num, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." } };
   }
-  const { signal, done } = withTimeout(cfg.timeoutMs);
   try {
-    const res = await provider.completeJSON({ system: SOLVER_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
+    const res = await callAttempt(provider, user, cfg);
     addUsage(usage, res);
     let parsed;
     try {
       parsed = parseSolutionResponse(res.text);
     } catch (e) {
       if (e.code === "LLM_BAD_JSON") {
-        const retry = await provider.completeJSON({ system: SOLVER_SYSTEM, user: user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.", maxTokens: cfg.maxOutputTokens, signal });
+        // Fresh timeout cho lượt retry
+        const retry = await callAttempt(provider, user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.", cfg);
         addUsage(usage, retry);
         parsed = parseSolutionResponse(retry.text);
       } else throw e;
@@ -101,8 +110,6 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
     };
   } catch (e) {
     return { error: e, usage };
-  } finally {
-    done();
   }
 }
 
@@ -117,7 +124,7 @@ function addUsage(acc, res = {}) {
 function costOf(usage, cfg) {
   const cached = Math.min(usage.cachedInputTokens || 0, usage.inputTokens || 0);
   const miss = Math.max(0, (usage.inputTokens || 0) - cached);
-  const cachePrice = cfg.cacheHitPriceIn || cfg.priceIn || 0;
+  const cachePrice = cfg.cacheHitPriceIn ?? cfg.priceIn ?? 0;
   return (miss / 1e6) * (cfg.priceIn || 0)
     + (cached / 1e6) * cachePrice
     + ((usage.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);

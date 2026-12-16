@@ -6,6 +6,7 @@ const BANNED_KEYS = new Set([
   "explanation", "loi_giai", "solution", "reviewer", "review",
   "validatorIssues", "validator", "findings", "conclusion",
 ]);
+const BANNED_KEYS_LOWER = new Set([...BANNED_KEYS].map((k) => k.toLowerCase()));
 
 export function sanitizeForSolving(q = {}, scope = {}) {
   const clean = {
@@ -27,17 +28,40 @@ export function sanitizeForSolving(q = {}, scope = {}) {
   return { question: clean, scope: ctx };
 }
 
+function scanBannedJsonKeys(val, leaks) {
+  if (!val || typeof val !== "object") return;
+  if (Array.isArray(val)) {
+    for (const item of val) scanBannedJsonKeys(item, leaks);
+    return;
+  }
+  for (const k of Object.keys(val)) {
+    if (BANNED_KEYS_LOWER.has(k.toLowerCase())) {
+      leaks.push(`key:${k}`);
+    }
+    scanBannedJsonKeys(val[k], leaks);
+  }
+}
+
 // Kiểm tra truy vết: serialize những gì sắp gửi, báo động nếu lọt đáp án/lời giải.
-export function assertBlind(serialized, secrets = []) {
+// Regex / kiểm tra key cấm CHỈ chạy trên JSON payload (KHÔNG chạy trên raw user prompt text)
+// để các câu Tin học/Tiếng Anh chứa chuỗi `"solution":` hay `"review":` không bị báo BLIND_LEAK giả.
+export function assertBlind(serialized, secrets = [], rawText = "") {
   const s = String(serialized ?? "");
+  const combinedForSecrets = rawText ? `${s}\n${String(rawText)}` : s;
   const leaks = [];
   for (const secret of secrets) {
     const v = String(secret ?? "").trim();
-    if (v.length >= 4 && s.includes(v)) leaks.push(v.slice(0, 40));
+    if (v.length >= 4 && combinedForSecrets.includes(v)) leaks.push(v.slice(0, 40));
   }
-  // quét key cấm còn sót trong JSON gửi đi
-  for (const k of BANNED_KEYS) {
-    if (new RegExp(`"${k}"\\s*:`, "i").test(s)) leaks.push(`key:${k}`);
+  // Chỉ quét key cấm nếu `serialized` là JSON hợp lệ (payload cấu trúc).
+  const trimmed = s.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      scanBannedJsonKeys(parsed, leaks);
+    } catch {
+      // Không phải JSON hợp lệ -> không áp regex key trên văn bản tự do
+    }
   }
   return leaks;
 }

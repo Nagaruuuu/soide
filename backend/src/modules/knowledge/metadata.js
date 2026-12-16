@@ -9,12 +9,13 @@ const CHAPTER_RE = /^\s*(chương|chuong|bài|bai|§)\s*([IVXLC\d]+)[\s.:)\-–�
 // sẽ sinh ra các mục như "Bài L — py", "Bài V — ...". Đó là lý do có hàm này.
 function validNumeral(kind, num) {
   if (/^\d+$/.test(num)) return true;
-  return kind.toLowerCase().startsWith("chương") || kind === "chuong"
+  const k = String(kind || "").toLowerCase();
+  return k.startsWith("chương") || k === "chuong"
     ? /^[IVXLC]+$/i.test(num) && num.length <= 5
     : false;
 }
 
-// Làm sạch phần tiêu đề sau dấu "—". OCR hay sinh rác ở tiêu đề đầm ("Bài 2 — Ễ3",
+// Làm sạch phần tiêu đề sau dấu "—". OCR hay sinh rác ở tiêu đề đậm ("Bài 2 — Ễ3",
 // "Bài L — py") và dấu chấm lửng của mục lục ("Bài 34 — Nghề....eeeese").
 // Quy tắc: phải có đủ chữ cái; tỉ lệ chữ cái thấp -> coi như rác, bỏ hẳn phần đuôi.
 // Tỉ lệ tính trên PHẦN CÓ NGHĨA (bỏ khoảng trắng và chữ số), không phải cả chuỗi —
@@ -32,10 +33,26 @@ function cleanChapterTitle(raw) {
 }
 
 function cap(s = "") {
-  const t = String(s).toLowerCase();
-  if (t === "chuong") return "Chương";
-  if (t === "bai") return "Bài";
+  const t = String(s).toLowerCase().replace(/\s+/g, " ").trim();
+  if (t === "chuong" || t === "chương") return "Chương";
+  if (t === "bai" || t === "bài") return "Bài";
+  if (t === "chủ đề" || t === "chu de" || t === "chủ đê" || t === "chu đề") return "Chủ đề";
+  if (t === "unit") return "Unit";
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+// Duyệt từng dòng trong `src` nhưng GIỮ NGUYÊN vị trí byte/ký tự thật kể cả khi dùng \r\n.
+function iterLinesWithOffsets(src) {
+  const lines = [];
+  const lineRe = /[^\n]*(?:\n|$)/g;
+  let lm;
+  while ((lm = lineRe.exec(src)) !== null) {
+    if (lm[0] === "" && lm.index >= src.length) break;
+    const raw = lm[0].replace(/\r?\n$/, "");
+    lines.push({ raw, offset: lm.index });
+    if (lm.index + lm[0].length >= src.length) break;
+  }
+  return lines;
 }
 
 // Quét TIÊU ĐỀ theo từng dòng text thô (kể cả khi tiêu đề dính liền thân bài
@@ -48,9 +65,9 @@ export function detectChapterMarks(text = "", { pageCount = 0, preferToc = true 
     const tocMarks = tocChapterMarks(text, pageCount);
     if (tocMarks.length >= 5) return tocMarks;
   }
+  const src = String(text ?? "");
   const marks = [];
-  let offset = 0;
-  for (const raw of String(text ?? "").replace(/\r\n/g, "\n").split("\n")) {
+  for (const { raw, offset } of iterLinesWithOffsets(src)) {
     const line = raw.trim();
     if (line.length > 0 && line.length < 160) {
       const m = line.match(CHAPTER_RE);
@@ -62,51 +79,88 @@ export function detectChapterMarks(text = "", { pageCount = 0, preferToc = true 
         });
       }
     }
-    offset += raw.length + 1;
   }
   return marks;
 }
 
 // ---- Mục lục là nguồn chuẩn cho tên chương ----
-// Vì sao không dựa vào tiêu đề trong thân bài: OCR tiêu đề in đậm rất bẩn
-// ("BÀI Ð" = Bài 6, "BÀI /lCj", "BÀI VÀ DỮ LIỆU VĂN BẢN" — mất luôn số).
-// Mục lục thì luôn sạch: "Bài 11. Ứng xử trên môi trường số. Nghĩa vụ tôn trọng
-// bản quyền......... 55" — có tên đúng VÀ số trang thật.
-const TOC_RE = /^\s*b[àa]i\s*(\d{1,2})\s*\.?\s*(\S.*?)\s*\.{2,}.*?(\d{1,3})\s*$/i;
-const TOC_NOPAGE_RE = /^\s*b[àa]i\s*(\d{1,2})\s*\.?\s*(\S.*?)\s*$/i;
+// Hỗ trợ Bài / Chương / Chủ đề / Unit; chỉ quét vùng mục lục (đầu/cuối sách) để không
+// nhận nhầm dòng trong thân sách; KHÔNG bao giờ phát page: 0.
+const TOC_KIND = "(?:b[àa]i|ch(?:ươ|uo)ng|ch[ủu]\\s*đ[ềe]|unit)";
+const TOC_RE = new RegExp(`^\\s*(${TOC_KIND})\\s*(\\d{1,2})\\s*[.:\\-–]?\\s*(\\S.*?)\\s*\\.{2,}.*?(\\d{1,3})\\s*$`, "i");
+const TOC_NOPAGE_RE = new RegExp(`^\\s*(${TOC_KIND})\\s*(\\d{1,2})\\s*[.:\\-–]?\\s*(\\S.*?)\\s*$`, "i");
+const TOC_HEADER_RE = /^\s*(?:mục\s+lục|table\s+of\s+contents|contents)\s*$/gim;
 
-/** Đọc mục lục -> [{ number, title, page }], đã nội suy trang cho mục thiếu số trang. */
-export function parseTocChapters(text = "") {
-  const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
-  const out = [];
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (line.length > 200) continue;
-    const m = line.match(TOC_RE);
-    if (m) {
-      const title = cleanChapterTitle(m[2].replace(/\.+$/, ""));
-      if (title) out.push({ number: Number(m[1]), title, page: Number(m[3]) });
-      continue;
+function extractTocWindows(src) {
+  const WINDOW = 15000;
+  if (src.length <= WINDOW * 2) {
+    // Văn bản ngắn: nếu có tiêu đề MỤC LỤC rõ ràng thì lấy vùng quanh nó (nhưng vẫn bảo toàn trường hợp cả chuỗi là mục lục).
+    const heads = [...src.matchAll(TOC_HEADER_RE)];
+    if (heads.length && src.length > WINDOW) {
+      return heads.map((h) => src.slice(h.index, h.index + WINDOW));
     }
-    // Dòng mục lục không có số trang ("Bài 4. Hệ nhị phân....ồ.ồcồ") -> ghi số sau.
-    const n = line.match(TOC_NOPAGE_RE);
-    if (n && /\.{2,}/.test(line)) {
-      const title = cleanChapterTitle(n[2].replace(/\.+$/, ""));
-      if (title) out.push({ number: Number(n[1]), title, page: null });
+    return [src];
+  }
+  const heads = [...src.matchAll(TOC_HEADER_RE)];
+  if (heads.length) {
+    return heads.map((h) => src.slice(h.index, h.index + WINDOW));
+  }
+  // Sách dài không có tiêu đề MỤC LỤC rõ: chỉ quét phần đầu và phần cuối (tránh thân sách ở giữa).
+  return [src.slice(0, WINDOW), src.slice(-WINDOW)];
+}
+
+/** Đọc mục lục -> [{ kind, number, title, page }], đã nội suy trang cho mục thiếu số trang (không bao giờ trả page=0). */
+export function parseTocChapters(text = "") {
+  const src = String(text ?? "");
+  const windows = extractTocWindows(src);
+  const out = [];
+  for (const win of windows) {
+    const lines = win.replace(/\r\n/g, "\n").split("\n");
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line.length > 200) continue;
+      const m = line.match(TOC_RE);
+      if (m) {
+        const title = cleanChapterTitle(m[3].replace(/\.+$/, ""));
+        const pg = Number(m[4]);
+        if (title) {
+          out.push({
+            kind: cap(m[1]),
+            number: Number(m[2]),
+            title,
+            page: pg > 0 ? pg : null,
+          });
+        }
+        continue;
+      }
+      // Dòng mục lục không có số trang ("Bài 4. Hệ nhị phân....ồ.ồcồ") -> ghi số sau.
+      const n = line.match(TOC_NOPAGE_RE);
+      if (n && /\.{2,}/.test(line)) {
+        const title = cleanChapterTitle(n[3].replace(/\.+$/, ""));
+        if (title) out.push({ kind: cap(n[1]), number: Number(n[2]), title, page: null });
+      }
     }
   }
-  // Nội suy trang cho các mục thiếu số, theo mốc lân cận có sẵn.
-  const known = out.filter((c) => c.page != null);
+  // Nội suy trang cho các mục thiếu số, theo mốc lân cận có sẵn (kẹp >= 1, không bao giờ ra 0).
+  const known = out.filter((c) => c.page != null && c.page > 0);
   if (known.length < 2) return out;
   for (let i = 0; i < out.length; i++) {
-    if (out[i].page != null) continue;
-    let lo = null, hi = null;
-    for (let k = i - 1; k >= 0; k--) if (out[k].page != null) { lo = out[k]; break; }
-    for (let k = i + 1; k < out.length; k++) if (out[k].page != null) { hi = out[k]; break; }
+    if (out[i].page != null && out[i].page > 0) continue;
+    let loIdx = -1, hiIdx = -1;
+    for (let k = i - 1; k >= 0; k--) if (out[k].page != null && out[k].page > 0) { loIdx = k; break; }
+    for (let k = i + 1; k < out.length; k++) if (out[k].page != null && out[k].page > 0) { hiIdx = k; break; }
+    const lo = loIdx >= 0 ? out[loIdx] : null;
+    const hi = hiIdx >= 0 ? out[hiIdx] : null;
     if (lo && hi && hi.page > lo.page) {
-      const ratio = (i - out.indexOf(lo)) / (out.indexOf(hi) - out.indexOf(lo));
-      out[i].page = Math.round(lo.page + ratio * (hi.page - lo.page));
-    } else out[i].page = lo ? lo.page + 1 : hi ? hi.page - 1 : null;
+      const ratio = (i - loIdx) / (hiIdx - loIdx);
+      out[i].page = Math.max(1, Math.round(lo.page + ratio * (hi.page - lo.page)));
+    } else if (lo) {
+      out[i].page = Math.max(1, lo.page + 1);
+    } else if (hi) {
+      out[i].page = Math.max(1, hi.page - 1);
+    } else {
+      out[i].page = null;
+    }
   }
   return out;
 }
@@ -122,40 +176,22 @@ export function foldText(s = "") {
     .trim();
 }
 
-// Khoá so khớp: vài từ đầu có dấu tiếng Việt đủ dài. Dùng "vài từ đầu" thay vì
-// cả tên bài vì phần cuối tiêu đề hay bị OCR cắt ("...và tin học đối với").
-function matchKey(title) {
-  const words = foldText(title).split(" ").filter((w) => w.length >= 3);
-  return words.slice(0, 4).join(" ");
-}
-
 /**
- * Dựng mốc chương từ mục lục.
- *
- * KHÔNG dùng phép tính tuyến tính "trang thật x tỉ lệ ký tự": mật độ chữ mỗi trang
- * không đều (trang có hình ít chữ, mục lục dày chữ), nên phép tính đó trôi dần.
- * Đo thật trên tin10.pdf: "Câu lệnh rẽ nhánh if" (Bài 19, TOC ghi tr.103) thực tế
- * nằm ở trang ước lượng 114 — lệch 11 trang, đủ để gán nhầm sang Bài 20-23.
- *
- * Cách đúng: THÂN SÁCH chỉ in "BÀI 17" (chỉ số, không kèm tên) nên không định vị
- * được bằng tên. Thay vào đó, lấy các mỏc "BÀI N" đứng riêng trong thân, ghép với
- * số trang của mục lục để có cặp (trang thật -> trang ước lượng), rồi nội suy.
+ * Dựng mốc chương từ mục lục (giữ đúng offset khi có \r\n).
  */
 function bodyAnchors(src, tocByNumber, pageCount, total) {
   const anchors = [];
-  let offset = 0;
-  for (const raw of src.replace(/\r\n/g, "\n").split("\n")) {
+  for (const { raw, offset } of iterLinesWithOffsets(src)) {
     const line = raw.trim();
     // Chỉ nhận "BÀI 17" đứng một mình: có tên bài hoặc dấu chấm lửng là dòng mục lục.
-    const m = line.match(/^b[àa]i\s+(\d{1,2})$/i);
-    if (m && line.length < 12) {
+    const m = line.match(/^(?:b[àa]i|ch(?:ươ|uo)ng|ch[ủu]\s*đ[ềe]|unit)\s+(\d{1,2})$/i);
+    if (m && line.length < 16) {
       const n = Number(m[1]);
       const real = tocByNumber.get(n);
       if (real != null) {
         anchors.push({ realPage: real, estPage: Math.floor((offset / total) * pageCount) + 1, n });
       }
     }
-    offset += raw.length + 1;
   }
   return anchors.sort((a, b) => a.realPage - b.realPage);
 }
@@ -184,28 +220,35 @@ function mapPage(realPage, anchors) {
 
 /**
  * Lệch giữa "trang trong PDF" và "trang in trên sách".
- *
- * Số trang mục lục là TRANG IN, còn ta tra cứu bằng TRANG PDF của file — hai vế lệch
- * nhau một hằng số bằng số trang lời đầu (bao nhiêu trang bìa/mục lục chưa đánh số).
- * Bỏ qua điều này thì mọi nhãn chương lệch đúng 1 bài về phía trước.
- *
- * Không đoán mò: chỉ dùng các mỗc CHẮC CHẮN (dòng "BÀI 17" đứng một mình trong thân
- * sách) rồi kiểm tra chúng có thống nhất không. Lệch từ chân trang thì không dùng:
- * đo thật trên tin10.pdf, chân trang có số nhưng cũng có số trong ảnh/bảng, chỉ
- * 5/113 trang cho ra lệch đúng — độ tin cậy không đủ để chi phối kết quả.
+ * Hoạt động với cả tài liệu ngắn (<9000 ký tự) lẫn sách dài: tự bỏ qua khối mục lục
+ * (dựa trên dòng mục lục có dấu chấm) thay vì cắt cứng 9000 ký tự đầu.
  */
 export function detectPageOffset({ text = "", pageAt = () => null, toc = new Map(), minAnchors = 2 } = {}) {
   const deltas = [];
   const src = String(text);
-  // Bỏ qua 9000 ký tự đầu = khối mục lục (số bài trùng với số trang, gây nhiễu).
-  const start = Math.min(9000, src.length);
-  const re = /^b[àa]i\s+([0-9]{1,2})(?![0-9])/gim;
+  // Tìm ranh kết thúc của khối mục lục đầu sách (nếu có) để tránh trùng dòng mục lục,
+  // nhưng không bao giờ vượt quá nửa đầu văn bản (tránh bỏ sót toàn bộ file ngắn <9000 ký tự).
+  let start = 0;
+  const frontLimit = Math.min(9000, Math.floor(src.length * 0.5));
+  if (frontLimit > 0) {
+    const front = src.slice(0, frontLimit);
+    let lastTocEnd = 0;
+    for (const { raw, offset } of iterLinesWithOffsets(front)) {
+      const trimmed = raw.trim();
+      if (TOC_RE.test(trimmed) || (TOC_NOPAGE_RE.test(trimmed) && /\.{2,}/.test(trimmed))) {
+        lastTocEnd = offset + raw.length;
+      }
+    }
+    start = lastTocEnd;
+  }
+
+  const re = /^(?:b[àa]i|ch(?:ươ|uo)ng|ch[ủu]\s*đ[ềe]|unit)\s+([0-9]{1,2})(?![0-9])/gim;
   let m;
   while ((m = re.exec(src)) !== null) {
     if (m.index < start) continue;
     const lineEnd = src.indexOf("\n", m.index);
     const line = src.slice(m.index, lineEnd === -1 ? src.length : lineEnd).trim();
-    if (line.length > 14) continue; // dòng có nội dung thêm -> không phải tiêu đề
+    if (line.length > 16 || /\.{2,}/.test(line)) continue; // dòng có nội dung thêm / mục lục -> bỏ qua
     const printed = toc.get(Number(m[1]));
     const real = pageAt(m.index);
     if (printed != null && real != null) deltas.push(real - printed);
@@ -214,25 +257,19 @@ export function detectPageOffset({ text = "", pageAt = () => null, toc = new Map
   const hist = new Map();
   for (const d of deltas) hist.set(d, (hist.get(d) || 0) + 1);
   const [offset, count] = [...hist.entries()].sort((a, b) => b[1] - a[1])[0];
-  // Nhiều mỗc mà vẫn bất đồng -> không đủ tin cậy, để người gọi tự quyết định.
+  // Nhiều mốc mà vẫn bất đồng -> không đủ tin cậy, để người gọi tự quyết định.
   return count / deltas.length >= 0.6 ? offset : null;
 }
 
 /**
  * Danh sách chương theo TRANG THẬT, đọc từ mục lục.
- *
- * Khi nguồn chữ là OCR thì ta ĐÃ CÓ số trang thật của từng đoạn (xem ingest.js).
- * Vậy không cần ước lượng "số trang -> vị trí ký tự" nữa: cứ so trang của đoạn với
- * số trang trong mục lục là ra chương, chính xác tuyệt đối.
- * Đo thực tế: nội suy trên tỉ lệ chữ chỉ đúng 13/16 mốc; cách này đúng theo
- * định nghĩa vì cả hai vế đều là trang thật.
  */
 export function chaptersByPage(text = "", offset = 0) {
   return parseTocChapters(text)
     .filter((c) => c.page > 0)
     .sort((a, b) => a.page - b.page)
     // `offset` = trang PDF - trang in, đưa số trang mục lục sang trang PDF.
-    .map((c) => ({ page: c.page + offset, chapter: `Bài ${c.number} — ${c.title}`, printedPage: c.page }));
+    .map((c) => ({ page: c.page + offset, chapter: `${c.kind || "Bài"} ${c.number} — ${c.title}`, printedPage: c.page }));
 }
 
 /** Chương chứa trang PDF này. */
@@ -262,7 +299,7 @@ export function tocChapterMarks(text = "", pageCount = 0) {
       Math.max(Math.round(((estPage - 1) / pageCount) * total), 0),
       Math.max(total - 1, 0),
     );
-    marks.push({ charOffset, chapter: `Bài ${c.number} — ${c.title}`, source: "toc" });
+    marks.push({ charOffset, chapter: `${c.kind || "Bài"} ${c.number} — ${c.title}`, source: "toc" });
   }
   marks.sort((a, b) => a.charOffset - b.charOffset);
   return marks;

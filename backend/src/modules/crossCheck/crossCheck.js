@@ -15,6 +15,10 @@ export function crossCheckConfig() {
     ...deepseekConfig(),
     maxOutputTokens: Number(process.env.DEEPSEEK_MAX_OUTPUT_TOKENS || 500),
   };
+  const rawMaxCost = process.env.CROSS_MAX_COST_USD;
+  const maxCostUSD = rawMaxCost != null && String(rawMaxCost).trim() !== ""
+    ? Number(rawMaxCost)
+    : 0.25;
   return {
     primary,
     secondary,
@@ -23,7 +27,7 @@ export function crossCheckConfig() {
     deepMaxQuestions: Number(process.env.DEEP_MAX_QUESTIONS_PER_RUN || 50),
     adjudicatorMax: Number(process.env.CROSS_ADJUDICATOR_MAX || 20),
     // Mặc định có trần để không "cháy ví" nếu 2 model lệch nhiều; đặt 0 để tắt trần.
-    maxCostUSD: Number(process.env.CROSS_MAX_COST_USD ?? 0.25),
+    maxCostUSD,
     adjudicator: {
       ...deepseekConfig(),
       model: process.env.CROSS_ADJUDICATOR_MODEL || "deepseek-v4-pro",
@@ -109,6 +113,18 @@ export function crossCheckSolution({
 
   // ---------- Có đáp án GV ----------
   if (expRaw) {
+    if (pa == null && sa == null) {
+      return result({
+        verdict: "needs_review",
+        severity: null,
+        category: "ai_cross_needs_review",
+        evidence: buildEvidence({
+          ...evidenceBase,
+          conclusion: "Cả 2 model đều không kết luận được. Không tạo kết luận.",
+        }),
+      });
+    }
+
     if (isEssay) {
       const bothSolved = pa != null && sa != null;
       return result({
@@ -123,20 +139,9 @@ export function crossCheckSolution({
         }),
       });
     }
+
     const pMatches = exp ? pLetter === exp : pa != null && normText(pa) === normText(expRaw);
     const sMatches = exp ? sLetter === exp : sa != null && normText(sa) === normText(expRaw);
-
-    if (pa == null && sa == null) {
-      return result({
-        verdict: "needs_review",
-        severity: null,
-        category: "ai_cross_needs_review",
-        evidence: buildEvidence({
-          ...evidenceBase,
-          conclusion: "Cả 2 model đều không kết luận được. Không tạo kết luận.",
-        }),
-      });
-    }
 
     if (pMatches && sMatches) {
       return result({
@@ -196,11 +201,24 @@ export function crossCheckSolution({
         });
       }
 
-      // 2 model bất đồng và KHÔNG model nào khớp GV.
+      // 2 model bất đồng và KHÔNG model nào khớp GV: nếu solver code khớp GV -> hạ model_error / hint.
+      if (codeAnswer && exp && codeAnswer === exp) {
+        return result({
+          verdict: "model_error",
+          severity: "hint",
+          category: "ai_cross_model_error",
+          evidence: buildEvidence({
+            ...evidenceBase,
+            conclusion: `Hai model không thống nhất (${pa} vs ${sa}), nhưng solver code tính ra ${codeAnswer} (khớp GV). Nghiêng về đáp án GV; GV xác nhận lại.`,
+          }),
+          confidence: "vừa",
+        });
+      }
+
       const codeFavors = codeAnswer && (codeAnswer === pLetter || codeAnswer === sLetter) ? codeAnswer : null;
       return result({
         verdict: "disagree",
-        severity: codeFavors ? "review" : "review",
+        severity: "review",
         category: "ai_cross_disagree",
         evidence: buildEvidence({
           ...evidenceBase,
@@ -224,6 +242,18 @@ export function crossCheckSolution({
           ...evidenceBase,
           conclusion: "Một model khớp đáp án GV, model còn lại không kết luận được. Không đủ 2 nguồn độc lập.",
         }),
+      });
+    }
+    if (codeAnswer && exp && codeAnswer === exp) {
+      return result({
+        verdict: "model_error",
+        severity: "hint",
+        category: "ai_cross_model_error",
+        evidence: buildEvidence({
+          ...evidenceBase,
+          conclusion: `Một model chọn ${solvedOne} (khác GV), nhưng solver code tính ra ${codeAnswer} (khớp GV). Nghiêng về đáp án GV; GV xác nhận lại.`,
+        }),
+        confidence: "vừa",
       });
     }
     const solvedOneLetter = normLetter(solvedOne);

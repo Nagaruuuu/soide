@@ -7,6 +7,7 @@ const KNOWLEDGE_CATEGORIES = new Set([
   "solver_khong_khop",        // kết quả tính không khớp phương án nào
   "thuat_ngu_khong_chuan_sgk",// thuật ngữ/định nghĩa lệch câu chữ SGK
   "dap_an_khong_chuan_sgk",   // đáp án không khớp định nghĩa SGK
+  "sai_kien_thuc",            // sai kiến thức so với SGK
   "ngoai_pham_vi_sgk",        // vượt phạm vi bài/chủ đề SGK
 ]);
 
@@ -38,11 +39,11 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
   // Nếu không phải câu hỏi đề thi hoặc nội dung chưa đủ: CHỈ trả duy nhất 1 warning này
   const nonQuestionFinding = ruleFindings.find((f) => f.category === "khong_phai_cau_hoi");
   if (nonQuestionFinding) {
-    return [nonQuestionFinding];
+    return [{ ...nonQuestionFinding }];
   }
   const insufficientFinding = ruleFindings.find((f) => f.category === "noi_dung_chua_du");
   if (insufficientFinding) {
-    return [insufficientFinding];
+    return [{ ...insufficientFinding }];
   }
 
   const aiQuestionValid = typeof extra.aiQuestionValid === "boolean"
@@ -62,17 +63,28 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
     }];
   }
 
-  const out = ruleFindings.filter((f) => !(aiQuestionValid === true && f.category === "cau_chu"));
+  const removedCauChu = aiQuestionValid === true && ruleFindings.some((f) => f.category === "cau_chu");
+  // Clone từng ruleFinding để tuyệt đối không mutate mảng/object của caller.
+  const out = ruleFindings
+    .filter((f) => !(aiQuestionValid === true && f.category === "cau_chu"))
+    .map((f) => ({ ...f }));
   const group = check.group_kind || "H";
 
   // AI Reviewer: high/medium/low -> review/hint/hint. AI KHÔNG bao giờ blocker.
+  // Giữ cả `evidence` lẫn `explanation` (chứa trích dẫn nguyên văn SGK + nhận định 2 tầng)
+  // để không bị rơi khi `suggestion` có mặt.
   const AI_SEV = { high: "review", medium: "hint", low: "hint" };
   for (const f of extra.aiReview || []) {
     if (!f || typeof f !== "object") continue;
+    const evPart = String(f.evidence || "").trim();
+    const explPart = String(f.explanation || "").trim();
+    const combinedEv = evPart && explPart && !evPart.includes(explPart)
+      ? `${evPart} — ${explPart}`
+      : (evPart || explPart);
     out.push({
       severity: AI_SEV[f.severity] || "hint",
       category: `ai_${String(f.issueType || "AMBIGUOUS").toLowerCase()}`,
-      evidence: `${f.evidence || ""}${f.reference ? ` (Nguồn theo AI: ${f.reference} — cần GV kiểm chứng)` : ""}`,
+      evidence: `${combinedEv}${f.reference ? ` (Nguồn theo AI: ${f.reference} — cần GV kiểm chứng)` : ""}`,
       fix_suggestion: f.suggestion || f.explanation || "AI gợi ý xem lại — GV quyết định.",
       verification_method: "llm-suggest", confidence: "thấp",
       expected_answer: q.expected_answer, suggested_answer: "",
@@ -187,12 +199,33 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
   }
   // T17: dán nguồn SGK lên các cảnh báo có căn cứ kiến thức (không phải lỗi hình thức).
   // Không bịa: chỉ ghi khi RAG thật sự trả về trích dẫn cho câu này.
-  const merged = [...byCategory.values()].map((f) => {
+  let merged = [...byCategory.values()].map((f) => {
     const canRef = KNOWLEDGE_CATEGORIES.has(f.category) || String(f.category || "").startsWith("ai_");
     if (!canRef) return f;
     const ref = citationLabel(extra.citations, f.evidence);
     if (!ref) return f;
     return { ...f, source_reference: ref, verification_method: f.verification_method || "rule" };
   });
+
+  // Nếu có bất kỳ cảnh báo thực sự nào (severity !== "ok"), bỏ entry ok/on để không mâu thuẫn.
+  if (merged.some((f) => f.severity !== "ok")) {
+    merged = merged.filter((f) => !(f.severity === "ok" && f.category === "on"));
+  }
+
+  // Nếu aiQuestionValid=true đã gỡ finding cau_chu duy nhất khiến mảng rỗng -> ghi ok/on
+  // để doneIds / progress.done không coi câu này là chưa xử lý.
+  if (removedCauChu && merged.length === 0) {
+    merged = [{
+      severity: "ok",
+      category: "on",
+      evidence: "Đã kiểm tra — chưa phát hiện bất thường.",
+      fix_suggestion: "",
+      verification_method: "rule",
+      confidence: "cao",
+      expected_answer: q.expected_answer || "",
+      suggested_answer: "",
+    }];
+  }
+
   return merged.sort((a, b) => (ORDER[a.severity] ?? 9) - (ORDER[b.severity] ?? 9));
 }

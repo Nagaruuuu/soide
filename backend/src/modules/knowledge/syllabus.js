@@ -1,13 +1,7 @@
 // Chương trình môn học (mục lục SGK) — dùng để KIỂM TRA ĐỘ PHỦ đề thi, KHÔNG phải RAG.
-//
-// VÌ SAO có module này:
-// - RAG cần TOÀN VĂN sách, mà SGK là tài liệu có bản quyền (không nạp để bán).
-// - Nhưng MỤC LỤC (tên chủ đề + tên bài) là thông tin danh mục, không phải nội dung tác phẩm,
-//   dùng để đối chiếu chương trình thì không vướng bản quyền.
-// - Nó bắt được một lỗi GV hay mắc: soạn câu hỏi về nội dung CHƯA DẠY hoặc ngoài chương trình.
-//
-// Mở rộng đa môn THPT: hỗ trợ nạp động từ thư mục `backend/data/syllabus/*.json`
-// hoặc qua API admin `/api/admin/syllabus`, đồng thời giữ seed `Tin học 10` trong DB.
+// Hỗ trợ nạp động từ cả BUILTIN_SYLLABUS_DIR (backend/data/syllabus) và
+// CUSTOM_SYLLABUS_DIR (ghi từ API admin hoặc SYLLABUS_DIR / cạnh DATABASE_PATH),
+// trong đó CUSTOM_SYLLABUS_DIR được ưu tiên khi đọc và nhận bản ghi mới.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +9,30 @@ import { db } from "../../db/db.js";
 import { normKey } from "./keys.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const SYLLABUS_DIR = path.join(HERE, "..", "..", "..", "data", "syllabus");
+const BACKEND_DATA_DIR = path.resolve(HERE, "..", "..", "..", "data");
+export const BUILTIN_SYLLABUS_DIR = path.join(BACKEND_DATA_DIR, "syllabus");
+
+function resolveCustomSyllabusDir() {
+  if (process.env.SYLLABUS_DIR && String(process.env.SYLLABUS_DIR).trim()) {
+    return path.resolve(String(process.env.SYLLABUS_DIR).trim());
+  }
+  const configuredDbPath = process.env.DATABASE_PATH;
+  if (configuredDbPath && String(configuredDbPath).trim()) {
+    const absDb = path.isAbsolute(configuredDbPath)
+      ? path.resolve(configuredDbPath)
+      : path.resolve(process.cwd(), configuredDbPath);
+    const dbDir = path.dirname(absDb);
+    const rel = path.relative(BACKEND_DATA_DIR, dbDir);
+    const insideBackendData = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    if (!insideBackendData) {
+      return path.join(dbDir, "syllabus");
+    }
+  }
+  return BUILTIN_SYLLABUS_DIR;
+}
+
+export const CUSTOM_SYLLABUS_DIR = resolveCustomSyllabusDir();
+export const SYLLABUS_DIR = CUSTOM_SYLLABUS_DIR;
 
 // Mục lục SGK Tin học 10 (bộ dùng thực tế năm 2026, 6 chủ đề / 34 bài).
 const TIN_HOC_10 = [
@@ -98,9 +115,19 @@ export function seedSyllabus() {
   return { seeded: n, skipped: false };
 }
 
+const MAX_CACHE_ENTRIES = 500;
 const cache = new Map();
 let seeded = false;
 let jsonIndex = null;
+let jsonIndexDir = null;
+
+function cacheSet(k, v) {
+  if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(k)) {
+    const oldest = cache.keys().next().value;
+    cache.delete(oldest);
+  }
+  cache.set(k, v);
+}
 
 function ensureSeeded() {
   if (seeded) return;
@@ -139,15 +166,13 @@ function rowsFromJsonSpec(spec) {
   return rows;
 }
 
-function loadJsonSyllabi() {
-  if (jsonIndex) return jsonIndex;
-  jsonIndex = new Map();
-  if (!fs.existsSync(SYLLABUS_DIR)) return jsonIndex;
+function loadDirInto(dir, targetMap, { overwriteFallback = false } = {}) {
+  if (!dir || !fs.existsSync(dir)) return;
   try {
-    for (const file of fs.readdirSync(SYLLABUS_DIR)) {
+    for (const file of fs.readdirSync(dir)) {
       if (!file.endsWith(".json") || file === "schema.example.json") continue;
       try {
-        const raw = JSON.parse(fs.readFileSync(path.join(SYLLABUS_DIR, file), "utf8"));
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
         const list = Array.isArray(raw) ? raw : [raw];
         for (const item of list) {
           const rows = rowsFromJsonSpec(item);
@@ -159,10 +184,10 @@ function loadJsonSyllabi() {
             book_series: item.book_series || null,
             rows,
           };
-          jsonIndex.set(k, entry);
+          targetMap.set(k, entry);
           const fallbackKey = key(item.subject, item.grade, "");
-          if (item.book_series && !jsonIndex.has(fallbackKey)) {
-            jsonIndex.set(fallbackKey, entry);
+          if (item.book_series && (overwriteFallback || !targetMap.has(fallbackKey))) {
+            targetMap.set(fallbackKey, entry);
           }
         }
       } catch (e) {
@@ -170,6 +195,18 @@ function loadJsonSyllabi() {
       }
     }
   } catch { /* ignore */ }
+}
+
+function loadJsonSyllabi() {
+  const customDir = resolveCustomSyllabusDir();
+  if (jsonIndex && jsonIndexDir === customDir) return jsonIndex;
+  jsonIndex = new Map();
+  jsonIndexDir = customDir;
+  // Đọc builtin trước, custom sau để CUSTOM_SYLLABUS_DIR luôn được ưu tiên.
+  loadDirInto(BUILTIN_SYLLABUS_DIR, jsonIndex, { overwriteFallback: false });
+  if (path.resolve(customDir) !== path.resolve(BUILTIN_SYLLABUS_DIR)) {
+    loadDirInto(customDir, jsonIndex, { overwriteFallback: true });
+  }
   return jsonIndex;
 }
 
@@ -187,47 +224,69 @@ function buildInfo(rows) {
 export function syllabusFor(subject, grade, bookSeries = "") {
   if (!subject || !grade) return null;
   ensureSeeded();
+  const customDir = resolveCustomSyllabusDir();
+  if (jsonIndexDir && jsonIndexDir !== customDir) {
+    clearSyllabusCache();
+  }
   const sStr = String(subject).trim();
   const gStr = String(grade).trim();
   const bStr = String(bookSeries || "").trim();
   const k = key(sStr, gStr, bStr);
   if (cache.has(k)) return cache.get(k);
 
-  // 1. Ưu tiên DB (nếu có bản ghi khớp môn/lớp theo normKey)
   const allDbRows = db.prepare(
     "SELECT subject, grade, chapter_no, chapter_title, lesson_no, lesson_title, book_series FROM syllabus ORDER BY chapter_no, lesson_no"
   ).all();
   const sKey = normKey(sStr);
   const gKey = normKey(gStr);
+  const bKey = normKey(bStr);
+
   const dbRows = allDbRows.filter((r) => normKey(r.subject) === sKey && normKey(r.grade) === gKey);
-  if (dbRows.length) {
-    const matched = bStr
-      ? dbRows.filter((r) => !r.book_series || normKey(r.book_series) === normKey(bStr))
-      : dbRows;
-    const info = buildInfo(matched.length ? matched : dbRows);
-    cache.set(k, info);
-    return info;
+  const dbExact = bKey ? dbRows.filter((r) => r.book_series && normKey(r.book_series) === bKey) : [];
+  const dbGeneric = dbRows.filter((r) => !r.book_series);
+
+  const jMap = loadJsonSyllabi();
+  const jsonExactEntry = bKey ? jMap.get(key(sStr, gStr, bStr)) : null;
+  const jsonExact = jsonExactEntry && jsonExactEntry.book_series && normKey(jsonExactEntry.book_series) === bKey
+    ? jsonExactEntry
+    : null;
+  const jsonGeneric = jMap.get(key(sStr, gStr, "")) || null;
+
+  // Ưu tiên khớp chính xác (subject, grade, book_series) trên CẢ DB lẫn JSON
+  // trước khi lùi về bản chung book_series=null (tránh DB seed che khuất JSON đúng bộ sách).
+  let chosenRows = null;
+  if (bKey) {
+    if (dbExact.length) chosenRows = dbExact;
+    else if (jsonExact) chosenRows = jsonExact.rows;
+    else if (dbGeneric.length) chosenRows = dbGeneric;
+    else if (jsonGeneric) chosenRows = jsonGeneric.rows;
+    else if (dbRows.length) chosenRows = dbRows;
+  } else {
+    if (dbGeneric.length) chosenRows = dbGeneric;
+    else if (dbRows.length) chosenRows = dbRows;
+    else if (jsonGeneric) chosenRows = jsonGeneric.rows;
   }
 
-  // 2. Fallback: thư mục JSON động backend/data/syllabus/*.json
-  const jMap = loadJsonSyllabi();
-  const entry = jMap.get(key(sStr, gStr, bStr)) || jMap.get(key(sStr, gStr, ""));
-  const info = entry ? buildInfo(entry.rows) : null;
-  cache.set(k, info);
+  const info = buildInfo(chosenRows);
+  cacheSet(k, info);
   return info;
 }
 
-// Cho admin nạp hoặc cập nhật mục lục qua API mà không đụng file cứng.
+// Cho admin nạp hoặc cập nhật mục lục qua API mà không đụng file builtin.
 export function upsertSyllabusJson(spec) {
   const rows = rowsFromJsonSpec(spec);
-  if (!spec?.subject || !spec?.grade || !rows.length) {
+  const sKey = normKey(spec?.subject);
+  const gKey = normKey(spec?.grade);
+  if (!sKey || !gKey || !rows.length) {
     const e = new Error("Thiếu subject, grade hoặc chapters hợp lệ.");
     e.code = "BAD_SYLLABUS"; e.status = 400;
     throw e;
   }
-  fs.mkdirSync(SYLLABUS_DIR, { recursive: true });
-  const slug = `${normKey(spec.subject)}_${normKey(spec.grade)}${spec.book_series ? `_${normKey(spec.book_series)}` : ""}.json`;
-  const filePath = path.join(SYLLABUS_DIR, slug);
+  const targetDir = resolveCustomSyllabusDir();
+  fs.mkdirSync(targetDir, { recursive: true });
+  const bKey = spec.book_series ? normKey(spec.book_series) : "";
+  const slug = `${sKey}_${gKey}${bKey ? `_${bKey}` : ""}.json`;
+  const filePath = path.join(targetDir, slug);
   fs.writeFileSync(filePath, JSON.stringify({
     subject: String(spec.subject).trim(),
     grade: String(spec.grade).trim(),
@@ -268,4 +327,5 @@ export function listAvailableSyllabi() {
 export function clearSyllabusCache() {
   cache.clear();
   jsonIndex = null;
+  jsonIndexDir = null;
 }

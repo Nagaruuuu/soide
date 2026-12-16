@@ -1,14 +1,4 @@
 // Hàng đợi nạp sách: POST tạo job -> 202 ngay -> nền chạy -> FE poll.
-//
-// VÌ SAO KHÔNG LÀM ĐỒNG BỘ:
-//   PDF hỏng font phải OCR. Đo thật: 170 trang = 9 phút (pdftoppm 255s + tesseract).
-//   Route đồng bộ sẽ bị proxy/trình duyệt cắt timeout; GV thấy lỗi mạng trong khi
-//   server vẫn đang làm việc — tệ hơn cả không có tính năng.
-//
-// VÌ SAO KHÔNG DÙNG THƯ VIỆN HÀNG ĐỢI:
-//   1 job nạp sách, chạy tuần tự, đủ bộ nhớ và không cần phân tán. Thêm Redis là
-//   chi phí vận hành cho một việc không cần.
-//   Mọi việc dở dang đều nằm trong DB nên chịu được restart.
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -19,8 +9,11 @@ import { ingestTextbook } from "./ingest.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const UPLOAD_DIR = path.join(HERE, "..", "..", "..", "uploads", "books");
 
+const PATCH_COLUMNS = new Set([
+  "status", "stage", "progress", "detail", "result", "error_code", "message_vi", "finished_at",
+]);
+
 // Chỉ 1 job nạp chạy cùng lúc: OCR đã tốn ~4 nhân CPU (4 tiến trình tesseract).
-// Chạy 2 job sẽ khiến cả hai chậm và dễ chết tiến trình con.
 let running = null;
 let queued = [];
 
@@ -28,20 +21,51 @@ function now() {
   return new Date().toISOString();
 }
 
-export function createJob({ originalName, buffer, meta = {}, userId = null, allowOcr = true, limits = null }) {
+function truncateFilename(name, maxLen = 200) {
+  const s = String(name ?? "");
+  if (s.length <= maxLen) return s;
+  const m = s.match(/(\.[a-z0-9]{1,10})$/i);
+  if (!m) return s.slice(0, maxLen);
+  const ext = m[1];
+  const baseMax = Math.max(0, maxLen - ext.length);
+  return s.slice(0, baseMax) + ext;
+}
+
+function inferMimetype(originalName = "", buffer = null) {
+  const ext = (String(originalName).toLowerCase().match(/\.([a-z0-9]+)$/) || ["", ""])[1];
+  if (ext === "pdf") return "application/pdf";
+  if (ext === "docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (ext === "txt") return "text/plain";
+  if (buffer && buffer.length >= 4) {
+    if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46) return "application/pdf";
+    if (buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) {
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    }
+  }
+  return "application/octet-stream";
+}
+
+function unlinkSafe(filePath) {
+  if (!filePath) return;
+  try { fs.unlinkSync(filePath); } catch {}
+}
+
+export function createJob({ originalName, buffer, mimetype = "", meta = {}, userId = null, allowOcr = true, limits = null }) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const id = randomUUID();
+  const safeName = truncateFilename(originalName, 200);
   // Giữ đuôi file để công cụ ngoài (pdftoppm) nhận ra loại, và để nhận diện khi xoá.
-  const ext = (String(originalName).match(/\.[a-z0-9]+$/i) || [".bin"])[0].toLowerCase();
+  const ext = (safeName.match(/\.[a-z0-9]+$/i) || [".bin"])[0].toLowerCase();
   const filePath = path.join(UPLOAD_DIR, id + ext);
   fs.writeFileSync(filePath, buffer);
-  const fullMeta = { ...meta, _allowOcr: allowOcr, _limits: limits || null };
+  const resolvedMime = String(mimetype || "").trim() || inferMimetype(safeName, buffer);
+  const fullMeta = { ...meta, _allowOcr: allowOcr, _limits: limits || null, _mimetype: resolvedMime };
   try {
     db.prepare(
       "INSERT INTO ingest_jobs(id,original_name,file_path,meta,user_id,status,stage,progress,detail,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
     ).run(
       id,
-      String(originalName).slice(0, 200),
+      safeName,
       filePath,
       JSON.stringify(fullMeta),
       userId || null,
@@ -53,7 +77,7 @@ export function createJob({ originalName, buffer, meta = {}, userId = null, allo
       now(),
     );
   } catch (e) {
-    try { fs.unlinkSync(filePath); } catch {}
+    unlinkSafe(filePath);
     throw e;
   }
   return getJob(id);
@@ -86,8 +110,10 @@ function safeParse(s) {
   }
 }
 
-function patch(id, fields) {
-  const keys = Object.keys(fields);
+function patch(id, fields = {}) {
+  if (!fields || typeof fields !== "object") return;
+  const keys = Object.keys(fields).filter((k) => PATCH_COLUMNS.has(k));
+  if (!keys.length) return;
   db.prepare(`UPDATE ingest_jobs SET ${keys.map((k) => `${k}=?`).join(", ")}, updated_at=? WHERE id=?`)
     .run(...keys.map((k) => fields[k]), now(), id);
 }
@@ -118,17 +144,21 @@ export function enqueue(jobId) {
 
 async function runJob(id) {
   const row = db.prepare("SELECT * FROM ingest_jobs WHERE id=?").get(id);
-  if (!row || row.status !== "queued") return;
+  if (!row) return;
+  if (row.status !== "queued") {
+    if (row.status !== "processing") unlinkSafe(row.file_path);
+    return;
+  }
   patch(id, { status: "processing", stage: "Đang đọc tài liệu", progress: 5 });
 
   try {
     const buffer = fs.readFileSync(row.file_path);
     const meta = safeParse(row.meta) || {};
-    const { _allowOcr = true, _limits = null, ...cleanMeta } = meta;
+    const { _allowOcr = true, _limits = null, _mimetype = "", ...cleanMeta } = meta;
     const out = await ingestTextbook({
       buffer,
       originalName: row.original_name,
-      mimetype: "application/octet-stream",
+      mimetype: _mimetype || inferMimetype(row.original_name, buffer),
       meta: cleanMeta,
       userId: row.user_id || null,
       allowOcr: _allowOcr,
@@ -142,8 +172,6 @@ async function runJob(id) {
       result: JSON.stringify(out),
       finished_at: now(),
     });
-    // Xoá file tạm ngay khi xong: sách đã nằm trong DB, giữ lại chỉ tốn đĩa.
-    fs.rm(row.file_path, { force: true }, () => {});
   } catch (e) {
     patch(id, {
       status: "error",
@@ -152,19 +180,16 @@ async function runJob(id) {
       message_vi: e?.message || "Không nạp được tài liệu.",
       finished_at: now(),
     });
-    fs.rm(row.file_path, { force: true }, () => {});
     console.error(`[job] ${id} thất bại: ${e?.code || ""} ${e?.message || e}`);
+  } finally {
+    // Luôn dọn file tạm dù thành công hay thất bại (sách đã vào DB hoặc job đã lỗi).
+    unlinkSafe(row.file_path);
   }
 }
 
 /**
- * Khôi phục job dang dở sau khi server khởi động lại.
- *
- * Job sống trong RAM (tiến trình chết là mất), nhưng file tạm và DB vẫn còn. Nên:
- *   - còn file trên đĩa -> đưa lại hàng đợi chạy tiếp (OCR đã xong phần nào thì cache).
- *   - mất file -> đánh dấu thất bại KÈM LÝ DO, không để treo "đang xử lý" mãi mãi.
- *     Treo vô hạn tệ hơn nói thật là thất bại: GV nhìn thanh tiến độ đứng yên rồi đợi cả buổi.
- * Gọi từ index.js sau initDb (không gọi trong db.js để tránh vòng import db <-> jobs).
+ * Khôi phục job dang dở sau khi server khởi động lại, đồng thời dọn các file tạm mồ côi
+ * còn sót lại trong UPLOAD_DIR của những job đã hoàn tất/thất bại/bị xóa.
  */
 export function recoverJobs() {
   const rows = db
@@ -172,10 +197,12 @@ export function recoverJobs() {
     .all();
   let resumed = 0;
   let failed = 0;
+  const activePaths = new Set();
   for (const r of rows) {
     if (r.file_path && fs.existsSync(r.file_path)) {
       patch(r.id, { status: "queued", stage: "Tiếp tục sau khi khởi động lại", progress: 0, detail: "" });
       queued.push(r.id);
+      activePaths.add(path.resolve(r.file_path));
       resumed++;
     } else {
       patch(r.id, {
@@ -188,9 +215,27 @@ export function recoverJobs() {
       failed++;
     }
   }
-  if (rows.length) console.log(`[job] sau restart: ${resumed} việc tiếp tục, ${failed} việc đánh dấu thất bại`);
+  let swept = 0;
+  if (fs.existsSync(UPLOAD_DIR)) {
+    try {
+      for (const entry of fs.readdirSync(UPLOAD_DIR)) {
+        const full = path.resolve(UPLOAD_DIR, entry);
+        if (activePaths.has(full)) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile()) {
+            fs.unlinkSync(full);
+            swept++;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  if (rows.length || swept) {
+    console.log(`[job] sau restart: ${resumed} việc tiếp tục, ${failed} việc đánh dấu thất bại, dọn ${swept} file tạm mồ côi`);
+  }
   if (resumed) scheduleRun();
-  return { resumed, failed };
+  return { resumed, failed, swept };
 }
 
 export function jobsForTextbook(textbookId) {

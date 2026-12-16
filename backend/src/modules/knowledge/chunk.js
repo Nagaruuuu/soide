@@ -13,7 +13,7 @@ export function splitParagraphs(text = "") {
     .filter(Boolean);
 }
 
-// Cắt đoạn dài quá MAX tại ranh câu (.!?); bí quá mới cắt cứng.
+// Cắt đoạn dài quá MAX tại ranh câu (.!?); nếu vẫn > MAX thì cắt tại khoảng trắng gần nhất (tránh cắt đôi từ).
 function splitLong(para) {
   if (para.length <= MAX) return [para];
   const out = [];
@@ -22,7 +22,12 @@ function splitLong(para) {
   for (const s of sentences) {
     if ((cur + " " + s).trim().length > MAX && cur) { out.push(cur.trim()); cur = s; }
     else cur = (cur + " " + s).trim();
-    while (cur.length > MAX) { out.push(cur.slice(0, MAX).trim()); cur = cur.slice(MAX).trim(); }
+    while (cur.length > MAX) {
+      let cut = cur.lastIndexOf(" ", MAX);
+      if (cut <= 0) cut = MAX; // 1 từ đơn > MAX không có khoảng trắng mới cắt cứng
+      out.push(cur.slice(0, cut).trim());
+      cur = cur.slice(cut).trim();
+    }
   }
   if (cur) out.push(cur.trim());
   return out.filter(Boolean);

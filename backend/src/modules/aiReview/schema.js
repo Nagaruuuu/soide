@@ -12,6 +12,15 @@ export const ISSUE_TYPES = [
 
 export const SEVERITIES = ["high", "medium", "low"];
 
+function coerceQuestionNumber(v) {
+  if (Number.isInteger(v) && v > 0) return v;
+  if (typeof v === "string" && /^\s*\d+\s*$/.test(v)) {
+    const n = Number(v.trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
 export function validateAiFinding(o) {
   const ok = o && typeof o === "object"
     && ISSUE_TYPES.includes(o.issueType)
@@ -26,7 +35,7 @@ export function validateAiFinding(o) {
     throw e;
   }
   if ("confidence" in o) delete o.confidence; // cấm điểm số chưa hiệu chỉnh
-  const qn = Number.isInteger(o.questionNumber) && o.questionNumber > 0 ? o.questionNumber : null;
+  const qn = coerceQuestionNumber(o.questionNumber);
   return {
     ...(qn ? { questionNumber: qn } : {}),
     issueType: o.issueType,
@@ -40,11 +49,33 @@ export function validateAiFinding(o) {
 
 // Parse envelope: { "findings": [...] } hoặc [...] trần. Không có cảnh báo là hợp lệ.
 export function parseAiResponse(text) {
+  const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   let obj;
+  let parsedOk = false;
   try {
-    const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
     obj = JSON.parse(cleaned);
+    parsedOk = true;
   } catch {
+    const a = cleaned.indexOf("{");
+    const b = cleaned.lastIndexOf("}");
+    if (a >= 0 && b > a) {
+      try {
+        obj = JSON.parse(cleaned.slice(a, b + 1));
+        parsedOk = true;
+      } catch { /* thử fallback mảng */ }
+    }
+    if (!parsedOk) {
+      const la = cleaned.indexOf("[");
+      const lb = cleaned.lastIndexOf("]");
+      if (la >= 0 && lb > la) {
+        try {
+          obj = JSON.parse(cleaned.slice(la, lb + 1));
+          parsedOk = true;
+        } catch { /* rơi xuống báo lỗi */ }
+      }
+    }
+  }
+  if (!parsedOk) {
     const e = new Error("AI trả JSON sai định dạng.");
     e.code = "LLM_BAD_JSON"; e.retryable = true;
     throw e;

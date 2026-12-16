@@ -1,27 +1,14 @@
 // Retrieve: lọc metadata (môn/lớp/bộ) NGAY TRONG SQL -> cosine trên tập đã lọc ->
 // trên ngưỡng mới trả trích dẫn; không đạt -> { status: "no_reference_found" }.
 // Không bao giờ bịa nguồn/trang, không kết luận đúng/sai.
-//
-// T13: trước đây kéo TOÀN BỘ bảng chunks (kèm embedding) rồi mới filter trong JS.
-// Nay lọc bằng WHERE (idx_books_meta) + chỉ đọc `vec` BLOB của dòng khớp, có
-// fallback về `embedding` TEXT cho chunk cũ chưa migrate.
 import { db } from "../../db/db.js";
-import { cosine, cosineBlob, embedTexts, unpackVector } from "./embed.js";
+import { cosine, cosineBlob, embedTexts, embedConfig } from "./embed.js";
 import { normKey } from "./keys.js";
 
 export function ragConfig() {
   return {
     topK: Number(process.env.RAG_TOP_K || 3),
     minScore: Number(process.env.RAG_MIN_SCORE || 0.15),
-    // SÀN ĐIỂM TỐI ĐA (T17): ngưỡng minScore không đủ vì hash-embedding cho điểm
-    // SÀN ĐIỂM TỐI ĐA — quyết định "không đủ căn cứ -> KHÔNG bịa trích dẫn".
-    // Đo thật trên gold-set 43 câu (scripts/gold/eval-rag.mjs, sách tin10.pdf):
-    //   câu CÓ trong sách : thấp nhất 0.682, trung vị 0.793
-    //   câu NGOÀI sách    : cao nhất 0.655, trung vị 0.577
-    // -> hai nhóm tách được quanh 0.67. Chọn 0.70: bịa 0%, hit@1 giữ nguyên 97%.
-    // Ngưỡng cũ 0.45 nằm dưới CẢ HAI nhóm nên mọi câu đều được gán nguồn, kể cả
-    // câu hỏi ngoài sách -> bịa trích dẫn 100%. Đừng hạ lại nếu chưa đo lại.
-    // LƯU Ý: khoảng cách phân tách chỉ 0.027 trên 43 câu — cần gold-set lớn hơn.
     minTopScore: Number(process.env.RAG_MIN_TOP_SCORE || 0.7),
     maxScan: Number(process.env.RAG_MAX_SCAN || 20000),
     maxScanMulti: Number(process.env.RAG_MAX_SCAN_MULTI || 5000),
@@ -30,39 +17,126 @@ export function ragConfig() {
   };
 }
 
-// NORMALIZE ở tầng JS rồi so trong SQL: đề so khớp "Vật lý" vs "vat ly" dễ bị sót,
-// nên so sánh bằng chuỗi đã lowercase+trim, và bỏ filter nếu người gọi không truyền.
-// Lọc theo KHOÁ đã chuẩn hoá (xem keys.js): "Tin học" và "tin_hoc" là một.
-// Trước đây so chuỗi thô -> sách "tin_hoc" không khớp đề "Tin học" -> RAG trả 0
-// trích dẫn mà không nói lý do, trông như hệ thống hỏng.
-function buildFilter({ subject, grade, bookSeries, userId }) {
-  const metaClauses = [];
+function hasEmbedEngineColumn() {
+  try {
+    return db.prepare("PRAGMA table_info(textbooks)").all().some((c) => c.name === "embed_engine");
+  } catch {
+    return false;
+  }
+}
+
+function engineProviderOf(eng) {
+  return String(eng || "").split("/")[0].trim().toLowerCase();
+}
+
+function buildMetaClauses({ subject, grade, bookSeries }) {
+  const clauses = [];
   const params = [];
   const push = (col, val, { allowGeneric = false } = {}) => {
     if (val == null || val === "") return;
     if (allowGeneric) {
-      metaClauses.push(`(COALESCE(${col}, '') = ? OR COALESCE(${col}, '') IN ('', 'chung'))`);
+      clauses.push(`(COALESCE(${col}, '') = ? OR COALESCE(${col}, '') IN ('', 'chung'))`);
     } else {
-      metaClauses.push(`COALESCE(${col}, '') = ?`);
+      clauses.push(`COALESCE(${col}, '') = ?`);
     }
     params.push(normKey(val));
   };
   push("t.subject_key", subject);
   push("t.grade_key", grade);
   push("t.book_series_key", bookSeries, { allowGeneric: true });
+  return { metaClauses: clauses, metaParams: params };
+}
 
-  const clauses = [];
-  if (metaClauses.length) {
-    // Bao gồm cả tài liệu quy định chung (subject = 'Chung', VD: CV 7991, CV 3456)
-    clauses.push(`((${metaClauses.join(" AND ")}) OR t.subject_key = 'chung')`);
+function queryTier(whereExtra, params, limit, hasEngineCol) {
+  if (limit <= 0) return { rows: [], truncated: false };
+  const engineSel = hasEngineCol ? "t.embed_engine" : "NULL AS embed_engine";
+  const base = `FROM chunks c JOIN textbooks t ON t.id = c.textbook_id
+       WHERE (c.embedding IS NOT NULL OR c.vec IS NOT NULL)${whereExtra}`;
+  const rows = db.prepare(
+    `SELECT c.id, c.chapter, c.page, c.page_source, c.vec, NULL AS embedding, c.textbook_id,
+            t.title, t.subject, t.subject_key, t.grade, t.book_series, t.text_source, ${engineSel}
+     ${base}
+     AND c.vec IS NOT NULL
+     LIMIT ?`
+  ).all(...params, limit);
+
+  let truncated = rows.length >= limit;
+  const rem = Math.max(0, limit - rows.length);
+  if (rem > 0) {
+    const missing = db.prepare(`SELECT COUNT(*) AS n ${base} AND c.vec IS NULL`).get(...params).n;
+    if (missing > 0) {
+      const legacy = db.prepare(
+        `SELECT c.id, c.chapter, c.page, c.page_source, NULL AS vec, c.embedding, c.textbook_id,
+                t.title, t.subject, t.subject_key, t.grade, t.book_series, t.text_source, ${engineSel}
+         ${base}
+         AND c.vec IS NULL LIMIT ?`
+      ).all(...params, rem);
+      if (legacy.length >= rem) truncated = true;
+      return { rows: rows.concat(legacy), truncated };
+    }
   }
+  return { rows, truncated };
+}
+
+// Pha 1: quét vector ưu tiên 3 tầng để tài liệu BYOD của GV không bao giờ bị đói ngân sách quét:
+//   Tầng 1: tài liệu BYOD của user (`t.user_id = ?`)
+//   Tầng 2: tài liệu dùng chung khớp môn/lớp/bộ (`t.user_id IS NULL`)
+//   Tầng 3: tài liệu quy định chung (`t.subject_key = 'chung'`), có trần riêng
+function scanVectors({ subject, grade, bookSeries, userId = null, maxScan }) {
+  const { metaClauses, metaParams } = buildMetaClauses({ subject, grade, bookSeries });
+  const hasMeta = metaClauses.length > 0;
+  const subjectIsChung = Boolean(subject && normKey(subject) === "chung");
+  const hasEngineCol = hasEmbedEngineColumn();
+
+  const allRows = [];
+  const seen = new Set();
+  let truncated = false;
+
+  const pushUnique = (res) => {
+    if (res.truncated) truncated = true;
+    for (const r of res.rows) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      allRows.push(r);
+    }
+  };
+
+  // Tầng 1: BYOD của user (ưu tiên quét trước)
   if (userId) {
-    clauses.push("(t.user_id IS NULL OR t.user_id = ?)");
-    params.push(String(userId));
-  } else {
-    clauses.push("t.user_id IS NULL");
+    const metaSql = hasMeta ? ` AND ((${metaClauses.join(" AND ")}) OR t.subject_key = 'chung')` : "";
+    const tier1 = queryTier(` AND t.user_id = ?${metaSql}`, [String(userId), ...metaParams], maxScan, hasEngineCol);
+    pushUnique(tier1);
   }
-  return { where: clauses.length ? ` AND ${clauses.join(" AND ")}` : "", params };
+
+  // Tầng 2: Tài liệu dùng chung khớp môn/lớp/bộ (tách riêng 'chung' để không chiếm chỗ môn chính)
+  const remAfterByod = Math.max(0, maxScan - allRows.length);
+  if (remAfterByod > 0) {
+    if (hasMeta && !subjectIsChung) {
+      const tier2 = queryTier(
+        ` AND t.user_id IS NULL AND (${metaClauses.join(" AND ")}) AND COALESCE(t.subject_key, '') != 'chung'`,
+        metaParams,
+        remAfterByod,
+        hasEngineCol
+      );
+      pushUnique(tier2);
+    } else {
+      const metaSql = hasMeta ? ` AND (${metaClauses.join(" AND ")})` : "";
+      const tier2 = queryTier(` AND t.user_id IS NULL${metaSql}`, metaParams, remAfterByod, hasEngineCol);
+      pushUnique(tier2);
+    }
+  }
+
+  // Tầng 3: Tài liệu quy định chung ('chung', vd CV 7991) — giới hạn trần để không đè sách môn
+  if (hasMeta && !subjectIsChung) {
+    const remForChung = Math.max(0, maxScan - allRows.length);
+    const chungCap = Math.min(500, Math.max(50, Math.floor(maxScan * 0.2)), remForChung);
+    if (chungCap > 0) {
+      const tier3 = queryTier(` AND t.user_id IS NULL AND t.subject_key = 'chung'`, [], chungCap, hasEngineCol);
+      pushUnique(tier3);
+    }
+  }
+
+  return { rows: allRows, truncated };
 }
 
 // citations: [{ content, title, chapter, page, page_source, score, textbook_id }]
@@ -76,14 +150,15 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
   const q = String(query ?? "").trim();
   if (!q) return { status: "no_reference_found", reason: "Câu truy vấn rỗng.", citations: [] };
 
-  const { vectors } = await embedTexts([q], embedCfg);
+  const effEmbed = { ...embedConfig(), ...(embedCfg || {}) };
+  const activeProvider = String(effEmbed.provider || "hash").toLowerCase();
+  const { vectors } = await embedTexts([q], effEmbed);
   const qv = vectors[0];
   if (!qv || !qv.length) {
     return { status: "no_reference_found", reason: "Không lấy được vector câu hỏi.", citations: [] };
   }
 
   // ---- Pha 1: chấm điểm CHỈ trên vector, KHÔNG kéo cột content ----
-  // Cột content là TEXT (hàng trăm byte x 20k dòng) — chỉ cần cho top-K cuối cùng.
   let cand = _rows;
   let truncated = false;
   if (!cand) {
@@ -98,17 +173,26 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
     return { status: "no_reference_found", reason: msg, citations: [] };
   }
   const hits = [];
-  // Buffer tái dùng cho mọi dòng BLOB: unpackVector() cấp phát mới mỗi dòng thì
-  // với 20k chunk sẽ tạo 20k Float32Array và GC gánh nặng (đo thật: chậm hơn JSON).
   let scratch = null;
+  let warnedMismatch = false;
   for (const r of cand) {
+    if (r.embed_engine && engineProviderOf(r.embed_engine) !== activeProvider) {
+      if (!warnedMismatch) {
+        warnedMismatch = true;
+        console.warn(`[rag] bỏ qua chunk lệch vector space: sách dùng "${r.embed_engine}", hiện hành "${activeProvider}"`);
+      }
+      continue;
+    }
     let score = null;
     if (r.vec) {
-      score = cosineBlob(qv, r.vec, scratch);
-      scratch = scratch && scratch.length * 4 === r.vec.byteLength ? scratch : new Float32Array(r.vec.byteLength / 4);
+      if (r.vec.byteLength >= 4 && r.vec.byteLength % 4 === 0) {
+        if (!scratch || scratch.length * 4 !== r.vec.byteLength) {
+          scratch = new Float32Array(r.vec.byteLength / 4);
+        }
+        score = cosineBlob(qv, r.vec, scratch);
+      }
     }
     if (score === null && r.embedding) {
-      // fallback chunk cũ chưa migrate / JSON hỏng
       let ev = null;
       try {
         const parsed = JSON.parse(r.embedding);
@@ -130,30 +214,32 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
     return { status: "no_reference_found", reason: `Không đoạn nào đủ căn cứ (điểm tối đa ${hits[0].score.toFixed(2)} < ${cfg.minTopScore}).`, citations: [], truncated };
   }
 
-  // ---- Pha 2: lấy nội dung cho đúng top-K, lọc theo id (ít dòng) ----
+  // ---- Pha 2: lấy nội dung cho đúng top-K, loại bỏ chunk đã bị xóa giữa 2 pha ----
   const top = hits.slice(0, cfg.topK);
   const wanted = new Set(top.map((h) => h.id));
   const contents = new Map();
-  if (!_rows) {
+  if (_rows) {
+    for (const r of cand) if (wanted.has(r.id) && r.content !== undefined) contents.set(r.id, r.content);
+  }
+  const missingIds = top.map((h) => h.id).filter((id) => !contents.has(id));
+  if (missingIds.length) {
     const byId = db.prepare(
-      `SELECT c.id, c.content FROM chunks c WHERE c.id IN (${top.map(() => "?").join(",")})`
+      `SELECT c.id, c.content FROM chunks c WHERE c.id IN (${missingIds.map(() => "?").join(",")})`
     );
-    for (const row of byId.all(...top.map((h) => h.id))) contents.set(row.id, row.content);
-  } else {
-    for (const r of cand) if (wanted.has(r.id)) contents.set(r.id, r.content);
+    for (const row of byId.all(...missingIds)) contents.set(row.id, row.content);
+  }
+  const validTop = top.filter((h) => contents.has(h.id));
+  if (!validTop.length) {
+    return { status: "no_reference_found", reason: "Đoạn trích dẫn không còn tồn tại trong kho SGK.", citations: [], truncated };
   }
   return {
     status: "found",
     truncated,
-    citations: top.map((h) => ({
-      // id BẮT BUỘC: dùng để đối chiếu kết quả với gold-set (scripts/gold/eval-rag.mjs)
-      // và để debug. Thiếu nó thì mọi phép đo recall đều ra 0%.
+    citations: validTop.map((h) => ({
       id: h.id,
-      content: contents.get(h.id) ?? "",
+      content: contents.get(h.id),
       title: h.title, chapter: h.chapter, page: h.page,
       page_source: h.page_source,
-      // Mang theo để FE/AI hiện cảnh báo "nguồn này đến từ OCR" — không được bỏ,
-      // nếu không trích dẫn sách OCR sẽ trông y như trích dẫn bản gốc.
       text_source: h.text_source || null,
       score: Math.round(h.score * 1000) / 1000,
       textbook_id: h.textbook_id,
@@ -161,57 +247,15 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
   };
 }
 
-// Pha 1: quét vector theo khoá sách, KHÔNG đọc cột content.
-//
-// GHI CHÚ HIỆU NĂNG (đo thật 20k chunks, SQLite 3.53):
-//   SQL đọc cột vec .......................... 192ms
-//   SQL đọc vec + ORDER BY (c.vec IS NULL) .... 624ms   <- nên tránh!
-// `ORDER BY` lên biểu thức khiến SQLite sort toàn bảng, mất index. Thay bằng
-// 2 query riêng: ưu tiên `vec IS NOT NULL`, phần chunk cũ chưa migrate thì hỏi riêng.
-//
-// CẢNH BÁO `truncated`: LIMIT cắt theo thứ tự vật lý nên khi kho SGK lớn hơn
-// maxScan, một sách có thể KHÔNG được đọc tới (không phải "không có trích dẫn").
-// Vì vậy trả về `truncated` để tầng trên báo cáo trung thực thay vì im lặng.
-function scanVectors({ subject, grade, bookSeries, userId = null, maxScan }) {
-  const { where, params } = buildFilter({ subject, grade, bookSeries, userId });
-  const base = `FROM chunks c JOIN textbooks t ON t.id = c.textbook_id
-       WHERE (c.embedding IS NOT NULL OR c.vec IS NOT NULL)${where}`;
-  // Query chính: cột BLOB `vec`, KHÔNG kéo embedding TEXT.
-  const rows = db.prepare(
-    `SELECT c.id, c.chapter, c.page, c.page_source, c.vec, NULL AS embedding, c.textbook_id,
-            t.title, t.subject, t.subject_key, t.grade, t.book_series, t.text_source
-     ${base}
-     AND c.vec IS NOT NULL
-     LIMIT ?`
-  ).all(...params, maxScan);
-  // Chunk cũ chưa migrate (chỉ có embedding TEXT): hỏi riêng, chỉ khi thực sự còn.
-  // `missing === 0` là câu hỏi index nhẹ (~38ms với 20k dòng).
-  const missing = db.prepare(`SELECT COUNT(*) AS n ${base} AND c.vec IS NULL`).get(...params).n;
-  if (missing > 0) {
-    const legacy = db.prepare(
-      `SELECT c.id, c.chapter, c.page, c.page_source, NULL AS vec, c.embedding, c.textbook_id,
-              t.title, t.subject, t.subject_key, t.grade, t.book_series, t.text_source
-       ${base}
-       AND c.vec IS NULL LIMIT ?`
-    ).all(...params, maxScan);
-    return { rows: rows.concat(legacy), truncated: rows.length >= maxScan || legacy.length >= maxScan };
-  }
-  return { rows, truncated: rows.length >= maxScan };
-}
-
 export function formatCitations(citations = []) {
   return citations.map((c, i) =>
-    `[Nguồn ${i + 1}: ${c.title || "Tài liệu"}${c.chapter ? ` — ${c.chapter}` : ""}${c.page ? ` — tr.${c.page}` : ""}${c.text_source === "ocr" ? " [OCR: có thể sai chính tả, hãy đối chiếu bản gốc]" : ""}]\n${c.content}`
+    `[Nguồn ${i + 1}: ${c.title || "Tài liệu"}${c.chapter ? ` — ${c.chapter}` : ""}${c.page ? ` — tr.${c.page}${c.page_source === "real" ? "" : " (ước lượng)"}` : ""}${c.text_source === "ocr" ? " [OCR: có thể sai chính tả, hãy đối chiếu bản gốc]" : ""}]\n${c.content}`
   ).join("\n\n");
 }
 
 // ---- T17: retrieve cho N câu trong 1 lần ----
-// Vì sao không gọi retrieve() N lần: mỗi lần phải đọc lại vector từ SQLite
-// (20k chunks ~ 350ms) và gọi embedding riêng. Với 50 câu là ~17s + 50 lượt gọi.
-// Ở đây: đọc vector ĐÚNG MỘT LẦN, rồi chấm điểm mọi câu trong một lượt duyệt,
-// và nhét tất cả câu vào 1 lượt embedding (embedTexts tự batch).
 // items: [{ key, text }] -> Map<key, { status, reason?, citations[] }>
-export async function retrieveMany({ items = [], subject, grade, bookSeries, userId = null, topK, minScore, minTopScore, embedCfg } = {}) {
+export async function retrieveMany({ items = [], subject, grade, bookSeries, userId = null, topK, minScore, minTopScore, embedCfg, _rows } = {}) {
   const cfg = {
     ...ragConfig(),
     ...(topK != null ? { topK } : {}),
@@ -225,7 +269,13 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
   // Quét giới hạn thấp hơn khi nhiều câu: chấm N câu x N chunk là N lần công CPU.
   const many = list.length > 1;
   const maxScan = many ? Math.min(cfg.maxScan, cfg.maxScanMulti) : cfg.maxScan;
-  const { rows, truncated } = scanVectors({ subject, grade, bookSeries, userId, maxScan });
+  let rows = _rows;
+  let truncated = false;
+  if (!rows) {
+    const scanned = scanVectors({ subject, grade, bookSeries, userId, maxScan });
+    rows = scanned.rows;
+    truncated = scanned.truncated;
+  }
   if (!rows.length) {
     const msg = (subject || grade || bookSeries)
       ? "Không có tài liệu cùng môn/lớp/bộ sách."
@@ -234,16 +284,27 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
     return out;
   }
 
-  const { vectors } = await embedTexts(list.map((it) => String(it.text)), embedCfg);
+  const effEmbed = { ...embedConfig(), ...(embedCfg || {}) };
+  const activeProvider = String(effEmbed.provider || "hash").toLowerCase();
+  const { vectors } = await embedTexts(list.map((it) => String(it.text)), effEmbed);
   const qs = vectors || [];
 
   // Chuẩn hóa vector chunk về mảng Float32Array 1 lần, tái dùng cho mọi câu.
   const docs = [];
+  let warnedMismatch = false;
   for (const r of rows) {
+    if (r.embed_engine && engineProviderOf(r.embed_engine) !== activeProvider) {
+      if (!warnedMismatch) {
+        warnedMismatch = true;
+        console.warn(`[rag] bỏ qua chunk lệch vector space: sách dùng "${r.embed_engine}", hiện hành "${activeProvider}"`);
+      }
+      continue;
+    }
     let ev = null;
     if (r.vec) {
       ev = viewVec(r.vec);
-    } else if (r.embedding) {
+    }
+    if (!ev && r.embedding) {
       try {
         const p = JSON.parse(r.embedding);
         if (Array.isArray(p) && p.length) ev = p;
@@ -280,7 +341,6 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
       return;
     }
     hits.sort((a, b) => b.score - a.score);
-    // Sàn điểm tối đa — xem giải thích ở ragConfig().minTopScore.
     if (hits[0].score < cfg.minTopScore) {
       out.set(it.key, {
         status: "no_reference_found",
@@ -295,7 +355,7 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
     })) });
   });
 
-  // Pha 2: nạp cột content cho đúng các top-K hits (tránh quét content trên 20k dòng)
+  // Pha 2: nạp cột content cho đúng các top-K hits; lọc bỏ chunk đã bị xóa giữa Pha 1 và Pha 2.
   const allTopIds = [];
   for (const it of list) {
     const res = out.get(it.key);
@@ -308,13 +368,30 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
   if (allTopIds.length) {
     const uniqueIds = [...new Set(allTopIds)];
     const contentsMap = new Map();
-    const rows = db.prepare(`SELECT id, content FROM chunks WHERE id IN (${uniqueIds.map(() => "?").join(",")})`).all(...uniqueIds);
-    for (const r of rows) contentsMap.set(r.id, r.content);
+    if (_rows) {
+      const idSet = new Set(uniqueIds);
+      for (const r of rows) {
+        if (idSet.has(r.id) && r.content !== undefined) contentsMap.set(r.id, r.content);
+      }
+    }
+    const missingIds = uniqueIds.filter((id) => !contentsMap.has(id));
+    if (missingIds.length) {
+      const dbRows = db.prepare(`SELECT id, content FROM chunks WHERE id IN (${missingIds.map(() => "?").join(",")})`).all(...missingIds);
+      for (const r of dbRows) contentsMap.set(r.id, r.content);
+    }
     for (const it of list) {
       const res = out.get(it.key);
       if (res?.status === "found" && res.citations?.length) {
+        const valid = [];
         for (const c of res.citations) {
-          c.content = contentsMap.get(c.id) ?? "";
+          if (!contentsMap.has(c.id)) continue;
+          c.content = contentsMap.get(c.id);
+          valid.push(c);
+        }
+        if (valid.length) {
+          res.citations = valid;
+        } else {
+          out.set(it.key, { status: "no_reference_found", reason: "Đoạn trích dẫn không còn tồn tại trong kho SGK.", citations: [], truncated });
         }
       }
     }
@@ -323,16 +400,18 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
   return out;
 }
 
-// viewVec: xem Float32Array trực tiếp trên BLOB khi byteOffset chia hết 4 (không copy);
+// viewVec: xem Float32Array trực tiếp trên BLOB/ArrayBuffer khi byteOffset chia hết 4 (không copy);
 // khi lệch alignment, cấp phát Float32Array riêng để không bị ghi đè khi giữ nhiều vector trong docs[].
 function viewVec(blob) {
-  if (!blob || blob.byteLength < 4 || blob.byteLength % 4 !== 0) return null;
-  if (blob.buffer && blob.byteOffset % 4 === 0) {
-    return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4);
+  if (!blob || !blob.byteLength || blob.byteLength < 4 || blob.byteLength % 4 !== 0) return null;
+  const buf = blob.buffer ?? blob;
+  const off = blob.byteOffset ?? 0;
+  if (off % 4 === 0) {
+    return new Float32Array(buf, off, blob.byteLength / 4);
   }
   const n = blob.byteLength / 4;
   const v = new Float32Array(n);
-  new Uint8Array(v.buffer).set(new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength));
+  new Uint8Array(v.buffer).set(new Uint8Array(buf, off, blob.byteLength));
   return v;
 }
 

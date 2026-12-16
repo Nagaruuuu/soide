@@ -1,4 +1,4 @@
-// Trọng tài CHỈ chạy khi 2 solver mù bất đồng hoặc cùng lệch đáp án GV.
+// Trọng tài CHỈ chạy khi 2 solver mù bất đồng hoặc cùng lệch đáp án GV (hoặc kiểm tra khớp câu chữ SGK khi có citations).
 // Đây không phải solver mù: trọng tài được thấy đáp án GV để giải thích xung đột.
 // Đổi lại, nó chỉ được trả 1 trong 3 kết luận và bắt buộc dẫn nguồn nếu có.
 import { estimateTokens, withTimeout } from "../aiReview/provider.js";
@@ -6,11 +6,14 @@ import { referencesBlock } from "../knowledge/attach.js";
 
 export const ADJUDICATOR_SYSTEM = [
   "Bạn là trọng tài thẩm định đề thi phổ thông. Bạn nhận 2 lời giải độc lập, đáp án GV và trích dẫn SGK (nếu có).",
-  "NHIỆM VỤ: xác định bên nào đáng tin hơn, nhưng TUYỆT ĐỐI không bịa.",
+  "NHIỆM VỤ: xác định bên nào đáng tin hơn theo quy trình 3 bước, TUYỆT ĐỐI không bịa.",
   "QUY TẮC:",
   "- Chỉ trả DUY NHẤT JSON hợp lệ, không thêm chữ ngoài JSON:",
-  '  {"verdict":"teacher_correct|alternative_correct|inconclusive","suggested_answer":"A|B|C|D|","evidence_vi":"lý do ngắn, dẫn [Nguồn N] nếu có","citation":"[Nguồn N] hoặc rỗng"}',
-  "- Nếu trích dẫn SGK mâu thuẫn với đáp án GV (hoặc đúng công nghệ thực tế nhưng lệch câu chữ SGK): giải thích rõ 2 tầng (Tầng 1: Kiến thức thực tế; Tầng 2: Chuẩn câu chữ SGK — nêu 'Đúng về mặt công nghệ thực tế nhưng KHÔNG CHUẨN theo câu chữ SGK' nếu lệch), verdict tối đa là alternative_correct và evidence phải dẫn nguồn.",
+  '  {"verdict":"teacher_correct|alternative_correct|inconclusive","suggested_answer":"A|B|C|D|","evidence_vi":"lý do cụ thể, trích nguyên văn SGK và dẫn [Nguồn N] nếu có","citation":"[Nguồn N] hoặc rỗng"}',
+  "- QUY TRÌNH 3 BƯỚC KHI CÓ <references> TỪ SGK:",
+  "  1. Ground Truth First: Trích nguyên văn định nghĩa/nội dung từ <references> (kèm tên bài, số trang, [Nguồn N]) trước khi phân tích; không phán đoán theo trí nhớ đại thể.",
+  "  2. Soi vi mô từng từ khóa: So sánh từ hạn định ('qua mạng' vs 'qua Internet', 'tất cả' vs 'một số', 'tự động' vs 'thủ công'), vế điều kiện bản chất có bị cắt xén không, và bẫy kiến thức / câu hỏi thảo luận trong SGK.",
+  "  3. Tách bạch 2 tầng nhận định: Nêu rõ Tầng 1 (Kiến thức công nghệ / thực tế quốc tế) và Tầng 2 (Chuẩn thi cử & câu chữ SGK hiện hành). Nếu đáp án GV đúng công nghệ thực tế nhưng thu hẹp/cắt xén/lệch câu chữ SGK, bắt buộc ghi rõ 'Đúng về mặt công nghệ thực tế nhưng KHÔNG CHUẨN theo câu chữ SGK', chọn verdict='alternative_correct' và dẫn nguồn [Nguồn N].",
   "- Nếu không đủ căn cứ hoặc 2 bên đều có lý: verdict=inconclusive, suggested_answer rỗng.",
   "- Không tạo điểm confidence, không kết luận thay GV.",
 ].join("\n");
@@ -19,14 +22,20 @@ function parseJsonLoose(text) {
   let s = String(text ?? "").trim();
   const fence = s.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fence) s = fence[1];
+  let obj = null;
   try {
-    return JSON.parse(s);
+    obj = JSON.parse(s);
   } catch {
     const a = s.indexOf("{");
     const b = s.lastIndexOf("}");
-    if (a >= 0 && b > a) return JSON.parse(s.slice(a, b + 1));
+    if (a >= 0 && b > a) {
+      try { obj = JSON.parse(s.slice(a, b + 1)); } catch { obj = null; }
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || typeof obj.verdict !== "string") {
     throw new Error("ADJUDICATOR_BAD_JSON");
   }
+  return obj;
 }
 
 function normSuggested(v, { isEssay = false } = {}) {
@@ -43,6 +52,8 @@ export function adjudicatorPrompt({ question, primary, secondary, expectedAnswer
     question?.opt_b ? `B. ${question.opt_b}` : "",
     question?.opt_c ? `C. ${question.opt_c}` : "",
     question?.opt_d ? `D. ${question.opt_d}` : "",
+    question?.opt_e ? `E. ${question.opt_e}` : "",
+    question?.opt_f ? `F. ${question.opt_f}` : "",
   ].filter(Boolean).join("\n");
   const fmt = (s, name) => {
     if (!s) return `${name}: không có kết quả`;
@@ -65,10 +76,23 @@ export function adjudicatorPrompt({ question, primary, secondary, expectedAnswer
   };
 }
 
+async function callAttempt(provider, system, user, cfg) {
+  const { signal, done } = withTimeout(cfg?.timeoutMs || 30000);
+  try {
+    return await provider.completeJSON({
+      system,
+      user,
+      maxTokens: cfg?.maxOutputTokens || 500,
+      signal,
+    });
+  } finally {
+    done();
+  }
+}
+
 export async function adjudicate({ question, primary, secondary, expectedAnswer, citations = [], provider, cfg, isEssay = false } = {}) {
   if (!provider) return { verdict: "inconclusive", evidence_vi: "Chưa cấu hình model trọng tài.", usage: null, error_code: "NO_KEY" };
   const prompt = adjudicatorPrompt({ question, primary, secondary, expectedAnswer, citations });
-  const { signal, done } = withTimeout(cfg?.timeoutMs || 30000);
   const callUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
   const addU = (r) => {
     callUsage.inputTokens += r?.inputTokens || estimateTokens(prompt.system + prompt.user);
@@ -78,23 +102,19 @@ export async function adjudicate({ question, primary, secondary, expectedAnswer,
     callUsage.calls += 1;
   };
   try {
-    let r = await provider.completeJSON({
-      system: prompt.system,
-      user: prompt.user,
-      maxTokens: cfg?.maxOutputTokens || 500,
-      signal,
-    });
+    let r = await callAttempt(provider, prompt.system, prompt.user, cfg);
     addU(r);
     let obj;
     try {
       obj = parseJsonLoose(r.text);
     } catch {
-      r = await provider.completeJSON({
-        system: prompt.system,
-        user: prompt.user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.",
-        maxTokens: cfg?.maxOutputTokens || 500,
-        signal,
-      });
+      // Fresh timeout cho lượt retry
+      r = await callAttempt(
+        provider,
+        prompt.system,
+        prompt.user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.",
+        cfg
+      );
       addU(r);
       obj = parseJsonLoose(r.text);
     }
@@ -103,7 +123,7 @@ export async function adjudicate({ question, primary, secondary, expectedAnswer,
       : "inconclusive";
     return {
       verdict,
-      evidence_vi: String(obj?.evidence_vi || "").slice(0, 900),
+      evidence_vi: String(obj?.evidence_vi || "").slice(0, 1800),
       citation: String(obj?.citation || "").slice(0, 120),
       suggested_answer: verdict === "alternative_correct" ? normSuggested(obj?.suggested_answer, { isEssay }) : "",
       usage: callUsage,
@@ -116,7 +136,5 @@ export async function adjudicate({ question, primary, secondary, expectedAnswer,
       usage: callUsage.calls > 0 ? callUsage : null,
       error_code: e?.code || (e?.message === "ADJUDICATOR_BAD_JSON" ? "ADJUDICATOR_BAD_JSON" : "ADJUDICATOR_ERROR"),
     };
-  } finally {
-    done();
   }
 }

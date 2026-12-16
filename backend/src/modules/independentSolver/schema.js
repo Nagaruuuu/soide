@@ -13,6 +13,15 @@ function isLetter(s) {
   return typeof s === "string" && /^[A-Fa-f]$/.test(s.trim());
 }
 
+function coerceQuestionNumber(v) {
+  if (Number.isInteger(v) && v > 0) return v;
+  if (typeof v === "string" && /^\s*\d+\s*$/.test(v)) {
+    const n = Number(v.trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
 export function validateSolution(o) {
   const ok = o && typeof o === "object"
     && SOLVE_STATUS.includes(o.status)
@@ -39,6 +48,7 @@ export function validateSolution(o) {
     throw e;
   }
   if ("confidence" in o) delete o.confidence; // cấm điểm số chưa hiệu chỉnh
+  const qn = coerceQuestionNumber(o.questionNumber);
   return {
     status: o.status,
     answer: o.answer === null ? null : String(o.answer).trim().slice(0, 200),
@@ -48,17 +58,29 @@ export function validateSolution(o) {
     verificationMethod: o.verificationMethod,
     warnings: (o.warnings || []).map(String).slice(0, 5),
     ...(typeof o.isQuestion === "boolean" ? { isQuestion: o.isQuestion } : {}),
-    ...(Number.isInteger(o.questionNumber) && o.questionNumber > 0 ? { questionNumber: o.questionNumber } : {}),
+    ...(qn ? { questionNumber: qn } : {}),
   };
 }
 
 // Parse 1 object solution (solver gọi 1 câu/lượt nên không cần mảng).
 export function parseSolutionResponse(text) {
+  const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   let obj;
+  let parsedOk = false;
   try {
-    const cleaned = String(text ?? "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
     obj = JSON.parse(cleaned);
+    parsedOk = true;
   } catch {
+    const a = cleaned.indexOf("{");
+    const b = cleaned.lastIndexOf("}");
+    if (a >= 0 && b > a) {
+      try {
+        obj = JSON.parse(cleaned.slice(a, b + 1));
+        parsedOk = true;
+      } catch { /* rơi xuống báo lỗi */ }
+    }
+  }
+  if (!parsedOk) {
     const e = new Error("AI giải trả JSON sai định dạng.");
     e.code = "LLM_BAD_JSON"; e.retryable = true;
     throw e;

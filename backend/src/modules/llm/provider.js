@@ -12,7 +12,17 @@ import { referencesBlock } from "../knowledge/attach.js";
 import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup } from "./cache.js";
 import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
 import { requestProviderJSON, fullJitterBackoff, getProviderPacer } from "./transport.js";
-import { SCHEMA_SOLVER_MCQ, SCHEMA_SOLVER_TRUE_FALSE, SCHEMA_SOLVER_ESSAY, SCHEMA_ARGUE } from "./schemas.js";
+import {
+  SCHEMA_SOLVER_MCQ,
+  SCHEMA_SOLVER_TRUE_FALSE,
+  SCHEMA_SOLVER_ESSAY,
+  SCHEMA_ARGUE,
+  SCHEMA_BATCH_SOLVER_MCQ,
+  SCHEMA_BATCH_SOLVER_TRUE_FALSE,
+  SCHEMA_BATCH_SOLVER_ESSAY,
+} from "./schemas.js";
+import { getAiBatchSize, partitionIntoBatches, parseBatchItems, splitUsageProportionally } from "./batchSolver.js";
+import { mapLimit } from "../util/mapLimit.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
@@ -264,12 +274,163 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
           done();
         }
       }, 2, usageAcc, cfg.provider);
-      setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
-      return out;
-    } catch (e) {
-      return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
+    setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
+    return out;
+  } catch (e) {
+    return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
+  }
+  });
+}
+
+function buildBatchSolverSystem(kind) {
+  const base = kind === "true_false"
+    ? SYSTEM_SOLVER_TRUE_FALSE
+    : (kind === "essay" || kind === "short_answer" ? SYSTEM_SOLVER_ESSAY : SYSTEM_SOLVER);
+  return [
+    base,
+    'CHẾ ĐỘ NHIỀU CÂU: Bạn nhận nhiều câu hỏi có trường `id` riêng. Giải ĐỘC LẬP từng câu và trả về DUY NHẤT JSON dạng {"items":[{"id":"<đúng id đầu vào>","answer":"...","steps":"...","confidence":"thấp|vừa|cao","isQuestion":true}, ...]} đủ mọi id.',
+  ].join("\n");
+}
+
+// Giải mù theo batch (5-8 câu cùng loại / 1 HTTP call):
+// - Tra cứu ai_question_cache từng câu trước (dùng chung cache key với solveBlind lẻ).
+// - Câu nào bị thiếu/lỗi schema trong batch tự động fallback sang solveBlind lẻ.
+export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurrency = Number(process.env.LLM_CONCURRENCY || 4) } = {}) {
+  const outMap = new Map();
+  if (!items.length) return outMap;
+  if (!cfg.hasKey) {
+    for (const it of items) {
+      const id = String(it?.q?.id ?? "");
+      if (id) outMap.set(id, { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." });
+    }
+    return outMap;
+  }
+
+  const misses = [];
+  for (const it of items) {
+    const q = it.q;
+    const id = String(q?.id ?? "");
+    const kind = it.questionKind || (q?.question_kind || "mcq");
+    const isTrueFalse = kind === "true_false";
+    const isFreeForm = kind === "essay" || kind === "short_answer";
+    const promptHash = isTrueFalse ? SOLVER_TF_HASH : (isFreeForm ? SOLVER_ESSAY_HASH : SOLVER_HASH);
+    const cacheMode = isTrueFalse ? "solve-tf" : (isFreeForm ? (kind === "short_answer" ? "solve-short" : "solve-essay") : "solve");
+    const cacheKey = buildQuestionCacheKey({
+      mode: cacheMode,
+      provider: cfg.provider,
+      model: cfg.model,
+      promptHash,
+      question: q,
+      citations: it.citations || null,
+    });
+    const cached = getCachedAiResult(cacheKey);
+    if (cached) {
+      outMap.set(id, cached);
+    } else {
+      misses.push({ ...it, id, questionKind: kind, isTrueFalse, isFreeForm, cacheMode, cacheKey });
+    }
+  }
+  if (!misses.length) return outMap;
+
+  const batchSize = getAiBatchSize(cfg);
+  if (batchSize <= 1) {
+    await mapLimit(misses, concurrency, async (it) => {
+      const r = await solveBlind(it.q, it.citations || null, it.refsBlock || null, cfg, {
+        isEssay: it.isFreeForm,
+        questionKind: it.questionKind,
+      });
+      outMap.set(it.id, r);
+    });
+    return outMap;
+  }
+
+  const batches = partitionIntoBatches(misses, { batchSize, maxPromptChars: 10000 });
+  const fallbackList = [];
+
+  await mapLimit(batches, concurrency, async (batch) => {
+    if (batch.length === 1) {
+      const it = batch[0];
+      const r = await solveBlind(it.q, it.citations || null, it.refsBlock || null, cfg, {
+        isEssay: it.isFreeForm,
+        questionKind: it.questionKind,
+      });
+      outMap.set(it.id, r);
+      return;
+    }
+
+    const kind = batch[0].questionKind;
+    const isTrueFalse = kind === "true_false";
+    const isFreeForm = kind === "essay" || kind === "short_answer";
+    const system = buildBatchSolverSystem(kind);
+    const userBlocks = batch.map((it) => {
+      const p = solverPrompt(it.q, it.citations || null, it.refsBlock || null, { isEssay: it.isFreeForm, questionKind: it.questionKind });
+      return `=== [id: ${it.id}] ===\n${p.user}`;
+    });
+    const user = `DANH SÁCH CÂU HỎI (${batch.length} câu, trả đủ từng id):\n\n${userBlocks.join("\n\n")}`;
+    const responseSchema = isTrueFalse
+      ? SCHEMA_BATCH_SOLVER_TRUE_FALSE
+      : (isFreeForm ? SCHEMA_BATCH_SOLVER_ESSAY : SCHEMA_BATCH_SOLVER_MCQ);
+    const maxTokens = Math.min(4096, Math.max(cfg.maxTokensSolve || 800, batch.length * 280));
+    const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+    const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+
+    const usageAcc = emptyUsage();
+    try {
+      const rawMap = await withRetry(async (acc) => {
+        const { signal, done } = withTimeout(Math.max(cfg.timeoutMs || 20000, 30000));
+        try {
+          const r = await callLLM({ system, user, maxTokens, signal, cfg, responseSchema, thinkingBudget });
+          addUsage(acc, r);
+          const parsedMap = parseBatchItems(r.text, batch.map((it) => it.id));
+          if (parsedMap.size === 0) {
+            throw aiError("LLM_BAD_JSON", "Batch trả về 0 câu hợp lệ.", 502, true);
+          }
+          return parsedMap;
+        } finally {
+          done();
+        }
+      }, 1, usageAcc, cfg.provider);
+
+      const resolved = [];
+      for (const it of batch) {
+        const raw = rawMap.get(it.id);
+        if (!raw) {
+          fallbackList.push(it);
+          continue;
+        }
+        try {
+          const validated = it.isTrueFalse
+            ? validateTrueFalseSolverJSON(raw)
+            : (it.isFreeForm ? validateEssaySolverJSON(raw) : validateSolverJSON(raw));
+          resolved.push({ it, validated });
+        } catch {
+          fallbackList.push(it);
+        }
+      }
+      if (resolved.length > 0) {
+        const shares = splitUsageProportionally(usageAcc, resolved.length);
+        resolved.forEach(({ it, validated }, idx) => {
+          const full = { ...validated, usage: shares[idx] };
+          setCachedAiResult(it.cacheKey, { model: cfg.model, mode: it.cacheMode, result: full });
+          outMap.set(it.id, full);
+        });
+      }
+    } catch {
+      for (const it of batch) fallbackList.push(it);
     }
   });
+
+  if (fallbackList.length > 0) {
+    await mapLimit(fallbackList, concurrency, async (it) => {
+      const r = await solveBlind(it.q, it.citations || null, it.refsBlock || null, cfg, {
+        isEssay: it.isFreeForm,
+        questionKind: it.questionKind,
+      });
+      outMap.set(it.id, r);
+    });
+  }
+
+  return outMap;
 }
 
 export async function counterArgue(question, solverAns, citations = null, refsBlock = null, cfg = llmConfig()) {

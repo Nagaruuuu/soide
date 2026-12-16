@@ -1,9 +1,10 @@
 // Chạy 2 solver MÙ song song cho từng câu, so sánh, và chỉ gọi trọng tài khi lệch.
 // Module này không ghi DB; caller (routes/checks.js) quyết định lưu gì.
-import { solveOne } from "../independentSolver/solver.js";
+import { solveOne, solveBatch } from "../independentSolver/solver.js";
 import { mapLimit } from "../util/mapLimit.js";
 import { crossCheckSolution } from "./crossCheck.js";
 import { adjudicate } from "./adjudicate.js";
+import { getAiBatchSize } from "../llm/batchSolver.js";
 
 function normLetter(v) {
   const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
@@ -25,6 +26,10 @@ function addUsage(a, b = {}) {
   a.cachedInputTokens += b.cachedInputTokens || 0;
   a.latencyMs += b.latencyMs || 0;
   a.calls += b.calls || 0;
+  a.batchCalls = (a.batchCalls || 0) + (b.batchCalls || 0);
+  a.cacheHits = (a.cacheHits || 0) + (b.cacheHit ? 1 : 0);
+  a.retries = (a.retries || 0) + (b.retries || 0);
+  a.rateLimited = (a.rateLimited || 0) + (b.rateLimited || 0);
 }
 
 function shouldAdjudicate(cross) {
@@ -61,27 +66,21 @@ export async function runCrossCheck({
   const rows = [];
   const skipped = [];
   const usage = {
-    primary: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0 },
-    secondary: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0 },
-    adjudicator: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0 },
+    primary: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0, batchCalls: 0, cacheHits: 0, retries: 0, rateLimited: 0 },
+    secondary: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0, batchCalls: 0, cacheHits: 0, retries: 0, rateLimited: 0 },
+    adjudicator: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, costUSD: 0, batchCalls: 0, cacheHits: 0, retries: 0, rateLimited: 0 },
   };
   let adjudicated = 0;
   let stopped = false;
   let stopReason = "";
   let spentUSD = 0;
 
-  const results = await mapLimit(questions, concurrency, async (q) => {
+  const validKinds = new Set(["mcq", "true_false", "short_answer", "essay"]);
+  const prepareItem = (q) => {
     const num = q._num ?? q.ord ?? null;
-    if (stopped) return { skipped: { questionNumber: num, reason: stopReason } };
-    if (maxCostUSD > 0 && spentUSD >= maxCostUSD) {
-      stopped = true;
-      stopReason = `Chạm trần chi phí ${maxCostUSD} USD — chưa đối chiếu chéo.`;
-      return { skipped: { questionNumber: num, reason: stopReason } };
-    }
     const citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
     const codeResult = codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id];
     const hasAnyOpt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.opt_e, q.opt_f].some((o) => String(o ?? "").trim() !== "");
-    const validKinds = new Set(["mcq", "true_false", "short_answer", "essay"]);
     let qKind = validKinds.has(q.question_kind) ? q.question_kind : "";
     if (!qKind) {
       if (scope?.questionType === "essay") qKind = "essay";
@@ -90,23 +89,24 @@ export async function runCrossCheck({
     }
     const isEssay = qKind === "essay";
     const qScope = { ...scope, questionType: qKind === "mcq" ? "choice" : qKind };
-    const [p, s] = await Promise.all([
-      solveOne({ question: q, scope: qScope, provider: primaryProvider, cfg: primaryCfg, citations, codeResult }),
-      solveOne({ question: q, scope: qScope, provider: secondaryProvider, cfg: secondaryCfg, citations, codeResult }),
-    ]);
-    const pCost = costOf(p.usage, primaryCfg);
-    const sCost = costOf(s.usage, secondaryCfg);
+    return { question: q, id: String(q.id ?? num ?? ""), num, citations, codeResult, qKind, isEssay, scope: qScope };
+  };
+
+  const evaluateSolvedPair = async (item, p, s) => {
+    const { question: q, num, citations, codeResult, qKind, isEssay } = item;
+    const pCost = costOf(p?.usage, primaryCfg);
+    const sCost = costOf(s?.usage, secondaryCfg);
     spentUSD += pCost + sCost;
-    if (p.error?.code === "RATE_LIMITED" || s.error?.code === "RATE_LIMITED") {
+    if (p?.error?.code === "RATE_LIMITED" || s?.error?.code === "RATE_LIMITED") {
       stopped = true;
       stopReason = "Một model bị giới hạn tốc độ — dừng đối chiếu chéo để tránh dồn lỗi.";
     }
-    if (!p.solution && !s.solution) {
-      return { question: q, primary: p, secondary: s, pCost, sCost, skipped: p.skipped || s.skipped || { questionNumber: num, reason: "Cả 2 model đều lỗi." } };
+    if (!p?.solution && !s?.solution) {
+      return { question: q, primary: p, secondary: s, pCost, sCost, skipped: p?.skipped || s?.skipped || { questionNumber: num, reason: "Cả 2 model đều lỗi." } };
     }
     let cross = crossCheckSolution({
-      primary: p.solution,
-      secondary: s.solution,
+      primary: p?.solution,
+      secondary: s?.solution,
       expectedAnswer: q.expected_answer,
       codeResult,
       primaryModel: primaryProvider?.name || "Model 1",
@@ -120,8 +120,8 @@ export async function runCrossCheck({
       adjudicated++;
       adjudication = await adjudicate({
         question: q,
-        primary: p.solution,
-        secondary: s.solution,
+        primary: p?.solution,
+        secondary: s?.solution,
         expectedAnswer: q.expected_answer,
         citations,
         provider: adjudicatorProvider,
@@ -162,8 +162,8 @@ export async function runCrossCheck({
       if (typeof verifySgkOnMatch === "function") {
         const sgkOut = await verifySgkOnMatch({
           question: q,
-          primary: p.solution,
-          secondary: s.solution,
+          primary: p?.solution,
+          secondary: s?.solution,
           expectedAnswer: q.expected_answer,
           citations,
           isEssay,
@@ -184,8 +184,8 @@ export async function runCrossCheck({
         adjudicated++;
         adjudication = await adjudicate({
           question: q,
-          primary: p.solution,
-          secondary: s.solution,
+          primary: p?.solution,
+          secondary: s?.solution,
           expectedAnswer: q.expected_answer,
           citations,
           provider: adjudicatorProvider,
@@ -216,15 +216,15 @@ export async function runCrossCheck({
       }
     }
 
-    const pIsQ = p.solution?.isQuestion;
-    const sIsQ = s.solution?.isQuestion;
+    const pIsQ = p?.solution?.isQuestion;
+    const sIsQ = s?.solution?.isQuestion;
     let aiQuestionValid;
     if (pIsQ === false && sIsQ === false) aiQuestionValid = false;
-    else if (pIsQ === false && !s.solution && !p.error && s.error) aiQuestionValid = undefined;
-    else if (sIsQ === false && !p.solution && !s.error && p.error) aiQuestionValid = undefined;
-    else if ((pIsQ === false || sIsQ === false) && p.solution?.status !== "solved" && s.solution?.status !== "solved") aiQuestionValid = false;
+    else if (pIsQ === false && !s?.solution && !p?.error && s?.error) aiQuestionValid = undefined;
+    else if (sIsQ === false && !p?.solution && !s?.error && p?.error) aiQuestionValid = undefined;
+    else if ((pIsQ === false || sIsQ === false) && p?.solution?.status !== "solved" && s?.solution?.status !== "solved") aiQuestionValid = false;
     else if (pIsQ === true || sIsQ === true) aiQuestionValid = true;
-    else if (p.solution?.status === "solved" || s.solution?.status === "solved") aiQuestionValid = true;
+    else if (p?.solution?.status === "solved" || s?.solution?.status === "solved") aiQuestionValid = true;
 
     const skipFinding = skipFindingQuestionIds.has(q.id) || aiQuestionValid === false;
     const finding = cross.severity && !skipFinding ? {
@@ -248,9 +248,56 @@ export async function runCrossCheck({
       adjudication,
       pCost,
       sCost,
-      skipped: cross.verdict === "needs_review" ? (p.skipped || s.skipped || null) : null,
+      skipped: cross.verdict === "needs_review" ? (p?.skipped || s?.skipped || null) : null,
     };
-  });
+  };
+
+  const effBatchSize = getAiBatchSize(primaryCfg);
+  const tightBudgetSequential = concurrency === 1 && maxCostUSD > 0 && maxCostUSD < 0.01;
+  const useBatching = effBatchSize > 1 && questions.length > 1 && !tightBudgetSequential;
+
+  let results;
+  if (useBatching) {
+    results = [];
+    const prepared = questions.map(prepareItem);
+    const waveSize = Math.max(effBatchSize, effBatchSize * Math.min(2, Math.max(1, concurrency)));
+    for (let offset = 0; offset < prepared.length; offset += waveSize) {
+      const wave = prepared.slice(offset, offset + waveSize);
+      if (stopped) {
+        for (const it of wave) results.push({ skipped: { questionNumber: it.num, reason: stopReason } });
+        continue;
+      }
+      if (maxCostUSD > 0 && spentUSD >= maxCostUSD) {
+        stopped = true;
+        stopReason = `Chạm trần chi phí ${maxCostUSD} USD — chưa đối chiếu chéo.`;
+        for (const it of wave) results.push({ skipped: { questionNumber: it.num, reason: stopReason } });
+        continue;
+      }
+      const [pMap, sMap] = await Promise.all([
+        solveBatch({ items: wave, provider: primaryProvider, cfg: primaryCfg, concurrency }),
+        solveBatch({ items: wave, provider: secondaryProvider, cfg: secondaryCfg, concurrency }),
+      ]);
+      const waveRes = await mapLimit(wave, concurrency, async (it) =>
+        evaluateSolvedPair(it, pMap.get(it.id), sMap.get(it.id))
+      );
+      results.push(...waveRes);
+    }
+  } else {
+    results = await mapLimit(questions, concurrency, async (q) => {
+      const item = prepareItem(q);
+      if (stopped) return { skipped: { questionNumber: item.num, reason: stopReason } };
+      if (maxCostUSD > 0 && spentUSD >= maxCostUSD) {
+        stopped = true;
+        stopReason = `Chạm trần chi phí ${maxCostUSD} USD — chưa đối chiếu chéo.`;
+        return { skipped: { questionNumber: item.num, reason: stopReason } };
+      }
+      const [p, s] = await Promise.all([
+        solveOne({ question: q, scope: item.scope, provider: primaryProvider, cfg: primaryCfg, citations: item.citations, codeResult: item.codeResult }),
+        solveOne({ question: q, scope: item.scope, provider: secondaryProvider, cfg: secondaryCfg, citations: item.citations, codeResult: item.codeResult }),
+      ]);
+      return evaluateSolvedPair(item, p, s);
+    });
+  }
 
   for (let idx = 0; idx < results.length; idx++) {
     const r = results[idx];

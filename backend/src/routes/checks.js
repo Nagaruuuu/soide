@@ -6,7 +6,7 @@ import { parseAnswerTable } from "../modules/validator/rules/format.js";
 import { runRules, CATEGORY_TITLES } from "../modules/rules/rules.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
 import { solveNumeric } from "../modules/solver/solver.js";
-import { solveBlind, counterArgue, llmConfig } from "../modules/llm/provider.js";
+import { solveBlind, solveBlindBatch, counterArgue, llmConfig } from "../modules/llm/provider.js";
 import { createProvider } from "../modules/aiReview/provider.js";
 import { runCrossCheck } from "../modules/crossCheck/runCrossCheck.js";
 import { crossCheckConfig } from "../modules/crossCheck/crossCheck.js";
@@ -766,11 +766,23 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       stage: candidates.length ? "Đang gọi AI phản biện" : "Không câu nào cần AI",
       progress: candidates.length ? 60 : 90,
     });
+    const blindBatchMap = candidates.length > 0
+      ? await solveBlindBatch(
+          candidates.map((it) => ({
+            q: it.q,
+            questionKind: it._aiMeta?.qKind || resolveQuestionKind(it.q, check),
+            citations: it.myCitations,
+          })),
+          cfg,
+          { concurrency: llmConc }
+        )
+      : new Map();
     const phase2Res = await mapLimit(candidates, llmConc, async (it) => {
       const meta = it._aiMeta || {};
       const qKind = meta.qKind || resolveQuestionKind(it.q, check);
       const isFreeForm = qKind === "essay" || qKind === "short_answer";
-      const blind = await solveBlind(it.q, it.myCitations, null, undefined, { isEssay: isFreeForm, questionKind: qKind });
+      const blind = blindBatchMap.get(String(it.q.id))
+        || await solveBlind(it.q, it.myCitations, null, cfg, { isEssay: isFreeForm, questionKind: qKind });
       let llm = null;
       let calledArgue = false;
       if (!blind?.status) {

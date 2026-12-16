@@ -88,6 +88,7 @@ test("deep E2E: chạy 2 model, lưu ai_cross_checks, trọng tài chỉ khi l�
   process.env.CROSS_CHECK_MODE = "all";
   process.env.DEEP_MAX_QUESTIONS_PER_RUN = "2";
   process.env.AI_SOLVE_CONCURRENCY = "2";
+  process.env.AI_BATCH_SIZE = "1";
   process.env.CROSS_ADJUDICATOR_MODEL = "deepseek-v4-pro";
   process.env.CROSS_MAX_COST_USD = "0";
   process.env.LLM_PRICE_IN = "0.1";

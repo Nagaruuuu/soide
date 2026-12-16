@@ -29,6 +29,10 @@ function addUsage(acc, u) {
   acc.cachedInputTokens = (acc.cachedInputTokens || 0) + (u.cachedInputTokens || 0);
   acc.latencyMs += u.latencyMs || 0;
   acc.calls += u.calls ?? 1;
+  acc.batchCalls = (acc.batchCalls || 0) + (u.batchCalls || 0);
+  acc.cacheHits = (acc.cacheHits || 0) + (u.cacheHits || (u.cacheHit ? 1 : 0));
+  acc.retries = (acc.retries || 0) + (u.retries || 0);
+  acc.rateLimited = (acc.rateLimited || 0) + (u.rateLimited || 0);
 }
 
 function calcLlmCost(u = {}, cfg = {}) {
@@ -446,7 +450,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
   const llmConc = Number(process.env.LLM_CONCURRENCY || 4);
   const solverConc = Number(process.env.SOLVER_CONCURRENCY || 4);
   // T18 + adapter: đếm usage THẬT (input/output tokens + số lượt gọi + độ trễ).
-  const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+  const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, batchCalls: 0, cacheHits: 0, retries: 0, rateLimited: 0 };
 
   // ---- T17 + PHA 1 chạy SONG SONG: RAG retrieveMany ∥ rules + solver Python ----
   // Fail-soft: lỗi RAG KHÔNG được làm hỏng cả đợt — thiếu sách/timeout/embedding
@@ -699,17 +703,20 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
           checkId: id, userId: check.user_id, model: x.models.primary || "primary",
           inputTokens: x.usage.primary.inputTokens, outputTokens: x.usage.primary.outputTokens,
           cachedTokens: x.usage.primary.cachedInputTokens, costUSD: x.usage.primary.costUSD,
+          cacheHits: x.usage.primary.cacheHits || 0, retries: x.usage.primary.retries || 0, rateLimited: x.usage.primary.rateLimited || 0,
         });
         recordCost({
           checkId: id, userId: check.user_id, model: x.models.secondary || "secondary",
           inputTokens: x.usage.secondary.inputTokens, outputTokens: x.usage.secondary.outputTokens,
           cachedTokens: x.usage.secondary.cachedInputTokens, costUSD: x.usage.secondary.costUSD,
+          cacheHits: x.usage.secondary.cacheHits || 0, retries: x.usage.secondary.retries || 0, rateLimited: x.usage.secondary.rateLimited || 0,
         });
         if (x.usage.adjudicator.calls) {
           recordCost({
             checkId: id, userId: check.user_id, model: x.models.adjudicator || "adjudicator",
             inputTokens: x.usage.adjudicator.inputTokens, outputTokens: x.usage.adjudicator.outputTokens,
             cachedTokens: x.usage.adjudicator.cachedInputTokens, costUSD: x.usage.adjudicator.costUSD,
+            cacheHits: x.usage.adjudicator.cacheHits || 0, retries: x.usage.adjudicator.retries || 0, rateLimited: x.usage.adjudicator.rateLimited || 0,
           });
         }
         const disagreements = x.rows.filter((r) => ["mismatch", "disagree", "partial", "model_error", "sgk_mismatch"].includes(r.cross?.verdict)).length;
@@ -864,6 +871,9 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       outputTokens: usage.outputTokens,
       cachedTokens: usage.cachedInputTokens || 0,
       costUSD,
+      cacheHits: usage.cacheHits || 0,
+      retries: usage.retries || 0,
+      rateLimited: usage.rateLimited || 0,
     });
   }
   const syllabus = syllabusFor(check.subject, check.grade, check.book_series || "");

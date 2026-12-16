@@ -165,11 +165,35 @@ export function refundQuota(checkId) {
   });
 }
 
-// Ghi log chi phí AI (USD). tokens optional. Không chặn luồng chính nếu lỗi.
-export function recordCost({ checkId, userId = CURRENT_USER, model, inputTokens = 0, outputTokens = 0, cachedTokens = 0, costUSD = 0 }) {
+// Ghi log chi phí AI (USD) + telemetry (cache_hits, retries, rate_limited). Không chặn luồng chính nếu lỗi.
+export function recordCost({
+  checkId,
+  userId = CURRENT_USER,
+  model,
+  inputTokens = 0,
+  outputTokens = 0,
+  cachedTokens = 0,
+  costUSD = 0,
+  cacheHits = 0,
+  retries = 0,
+  rateLimited = 0,
+}) {
   try {
-    db.prepare("INSERT INTO ai_cost_log(check_id, user_id, model, input_tokens, output_tokens, cached_tokens, cost_usd, at) VALUES(?,?,?,?,?,?,?,?)")
-      .run(checkId || null, userId || CURRENT_USER, model || "unknown", inputTokens, outputTokens, cachedTokens, costUSD, new Date().toISOString());
+    db.prepare(
+      "INSERT INTO ai_cost_log(check_id, user_id, model, input_tokens, output_tokens, cached_tokens, cost_usd, cache_hits, retries, rate_limited, at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(
+      checkId || null,
+      userId || CURRENT_USER,
+      model || "unknown",
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      costUSD,
+      cacheHits,
+      retries,
+      rateLimited,
+      new Date().toISOString()
+    );
   } catch (e) {
     console.error("[quota] ghi ai_cost_log lỗi:", e?.message || e);
   }
@@ -178,7 +202,16 @@ export function recordCost({ checkId, userId = CURRENT_USER, model, inputTokens 
 // Tổng chi phí AI tích luỹ (để báo cáo T21: đơn giá thực/câu).
 export function totalCost(userId = null) {
   const r = userId
-    ? db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, COUNT(*) AS calls FROM ai_cost_log WHERE user_id=?").get(userId)
-    : db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, COUNT(*) AS calls FROM ai_cost_log").get();
-  return { costUSD: r?.cost || 0, inputTokens: r?.tin || 0, outputTokens: r?.tout || 0, cachedTokens: r?.tcached || 0, calls: r?.calls || 0 };
+    ? db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, SUM(COALESCE(cache_hits,0)) AS chits, SUM(COALESCE(retries,0)) AS tretries, SUM(COALESCE(rate_limited,0)) AS trl, COUNT(*) AS calls FROM ai_cost_log WHERE user_id=?").get(userId)
+    : db.prepare("SELECT SUM(cost_usd) AS cost, SUM(input_tokens) AS tin, SUM(output_tokens) AS tout, SUM(cached_tokens) AS tcached, SUM(COALESCE(cache_hits,0)) AS chits, SUM(COALESCE(retries,0)) AS tretries, SUM(COALESCE(rate_limited,0)) AS trl, COUNT(*) AS calls FROM ai_cost_log").get();
+  return {
+    costUSD: r?.cost || 0,
+    inputTokens: r?.tin || 0,
+    outputTokens: r?.tout || 0,
+    cachedTokens: r?.tcached || 0,
+    cacheHits: r?.chits || 0,
+    retries: r?.tretries || 0,
+    rateLimited: r?.trl || 0,
+    calls: r?.calls || 0,
+  };
 }

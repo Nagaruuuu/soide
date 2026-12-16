@@ -210,7 +210,100 @@ const CHAR_MAP = {
   0x2124: "ℤ",
   0x211a: "ℚ",
   0x2223: "|",
+  // Physics & Math THPT symbols
+  0x03a9: "Ω",
+  0x2126: "Ω",
+  0x03bc: "μ",
+  0x00b5: "μ",
+  0x03b5: "ε",
+  0x03f5: "ε",
+  0x03c1: "ρ",
+  0x03b7: "η",
+  0x03c4: "τ",
+  0x03a6: "Φ",
+  0x03a8: "Ψ",
+  0x03c8: "ψ",
+  0x03bd: "ν",
+  0x03ba: "κ",
+  0x03c7: "χ",
+  0x03b6: "ζ",
+  0x03be: "ξ",
+  0x03a3: "Σ",
+  0x03a0: "Π",
+  0x039b: "Λ",
+  0x0393: "Γ",
+  0x0398: "Θ",
+  0x00b0: "°",
+  0x2032: "′",
+  0x2033: "″",
+  0x2220: "∠",
+  0x22a5: "⊥",
+  0x2225: "∥",
+  0x25b3: "△",
+  0x2206: "△",
+  0x2261: "≡",
+  0x221d: "∝",
+  0x223c: "∼",
+  0x2245: "≅",
+  0x2202: "∂",
+  0x2207: "∇",
+  0x2190: "←",
+  0x2194: "↔",
+  0x21cc: "⇌",
+  0x2191: "↑",
+  0x2193: "↓",
+  0x20d7: "\u20d7",
 };
+
+function applyEmbells(base, embells) {
+  let res = base;
+  for (const emb of embells) {
+    switch (emb) {
+      case 2:
+        res = `\\dot{${res}}`;
+        break;
+      case 3:
+        res = `\\ddot{${res}}`;
+        break;
+      case 5:
+        res = `${res}'`;
+        break;
+      case 6:
+        res = `${res}''`;
+        break;
+      case 8:
+        res = `\\tilde{${res}}`;
+        break;
+      case 9:
+        res = `\\hat{${res}}`;
+        break;
+      case 11:
+        res = `\\vec{${res}}`;
+        break;
+      case 12:
+        res = `\\overleftarrow{${res}}`;
+        break;
+      case 13:
+        res = `\\overleftrightarrow{${res}}`;
+        break;
+      case 17:
+        res = `\\bar{${res}}`;
+        break;
+      case 18:
+        res = `\\underline{${res}}`;
+        break;
+      case 20:
+        res = `${res}'''`;
+        break;
+      case 21:
+        res = `\\widehat{${res}}`;
+        break;
+      default:
+        break;
+    }
+  }
+  return res;
+}
 
 function mapMathChar(code) {
   if (!code || code === 0xffff) return "";
@@ -288,6 +381,27 @@ export function parseMtefToText(eqNativeBuf) {
     }
   };
 
+  // Đọc danh sách EMBELL đính kèm một CHAR (kết thúc bởi END = 0) và trả về mảng mã embellishment.
+  const readEmbellList = () => {
+    const embells = [];
+    let guard = 0;
+    while (pos < buf.length && guard++ < 64) {
+      const tag = buf[pos++];
+      if (tag === 0) break;
+      if (tag === 6) {
+        const eOpts = buf[pos++] ?? 0;
+        if (eOpts & 0x08) readNudge();
+        if (pos >= buf.length) break;
+        embells.push(buf[pos++]);
+      } else {
+        pos--;
+        readObjectList(4, false);
+        break;
+      }
+    }
+    return embells;
+  };
+
   // Đọc một danh sách các object (kết thúc bởi END = 0).
   // Nếu collectLines=true (dùng cho TMPL), trả về mảng chuỗi ứng với từng LINE con bên trong template.
   const readObjectList = (maxDepth = 16, collectLines = false) => {
@@ -344,12 +458,13 @@ export function parseMtefToText(eqNativeBuf) {
           enc16 = buf.readUInt16LE(pos);
           pos += 2;
         }
-        if (opts & 0x01) {
-          readObjectList(maxDepth - 1, false);
-        }
+        const embells = (opts & 0x01) ? readEmbellList() : [];
         let mapped = mapMathChar(ch);
         if (!mapped && enc8 >= 0x20 && enc8 <= 0x7e) mapped = String.fromCharCode(enc8);
         if (!mapped && enc16) mapped = mapMathChar(enc16);
+        if (mapped && embells.length) {
+          mapped = applyEmbells(mapped, embells);
+        }
         if (collectLines) lines.push(mapped);
         else out += mapped;
       } else if (tagByte === 3) {
@@ -391,6 +506,14 @@ export function parseMtefToText(eqNativeBuf) {
           const nW = /[+\-\s]/.test(num) ? `(${num})` : num;
           const dW = /[+\-\s]/.test(den) ? `(${den})` : den;
           tmplOut = `${nW}/${dW}`;
+        } else if (selector === 12) {
+          // UNDERBAR
+          const body = slots[0] ?? "";
+          tmplOut = body ? `\\underline{${body}}` : "";
+        } else if (selector === 13) {
+          // OVERBAR
+          const body = slots[0] ?? "";
+          tmplOut = body ? `\\overline{${body}}` : "";
         } else if (selector === 14) {
           const sub = slots[0] ?? "";
           tmplOut = sub.length > 1 ? `_{${sub}}` : `_${sub}`;
@@ -401,9 +524,55 @@ export function parseMtefToText(eqNativeBuf) {
           const sub = slots[0] ?? "";
           const sup = slots[1] ?? "";
           tmplOut = `_{${sub}}^{${sup}}`;
+        } else if (selector === 17) {
+          // OVER/UNDER ARROW (vector or reaction arrow)
+          const body = slots.find((s) => s && !/^[→←↔⇒⇔]$/.test(s.trim())) ?? "";
+          tmplOut = body ? `\\vec{${body}}` : "→";
+        } else if (selector === 18) {
+          // INTEGRAL: slot[0] = integrand, slot[1] = lower, slot[2] = upper
+          const integrand = slots[0] ?? "";
+          const isIntSym = (s) => /^[∫∬∭∮∯∰]$/.test(s.trim());
+          const lower = slots[1] && !isIntSym(slots[1]) ? slots[1] : "";
+          const upper = slots[2] && !isIntSym(slots[2]) ? slots[2] : "";
+          tmplOut = `∫${lower ? `_{${lower}}` : ""}${upper ? `^{${upper}}` : ""}${integrand ? `(${integrand})` : ""}`;
+        } else if (selector === 19 || selector === 20) {
+          // SUM (19) / PROD (20): slot[0] = body, slot[1] = lower, slot[2] = upper
+          const sym = selector === 19 ? "∑" : "∏";
+          const body = slots[0] ?? "";
+          const lower = slots[1] && slots[1].trim() !== sym ? slots[1] : "";
+          const upper = slots[2] && slots[2].trim() !== sym ? slots[2] : "";
+          tmplOut = `${sym}${lower ? `_{${lower}}` : ""}${upper ? `^{${upper}}` : ""}${body ? `(${body})` : ""}`;
         } else if (selector >= 21 && selector <= 27) {
           const syms = { 21: "∑", 22: "∏", 23: "∐", 24: "⋃", 25: "⋂", 26: "∫", 27: "∑" };
           tmplOut = `${syms[selector] || ""}(${slots.filter(Boolean).join(", ")})`;
+        } else if (selector === 30) {
+          // PRE-SUB
+          const sub = slots[0] ?? "";
+          tmplOut = sub ? `_{${sub}}` : "";
+        } else if (selector === 31) {
+          // PRE-SUP
+          const sup = slots[0] ?? "";
+          tmplOut = sup ? `^{${sup}}` : "";
+        } else if (selector === 32) {
+          // PRE-SUB+SUP (Physics nuclear notation e.g. ^{235}_{92}U)
+          const sub = slots[0] ?? "";
+          const sup = slots[1] ?? "";
+          tmplOut = `${sup ? `^{${sup}}` : ""}${sub ? `_{${sub}}` : ""}`;
+        } else if (selector === 34) {
+          // VECTOR template
+          const body = slots[0] ?? "";
+          tmplOut = body ? `\\vec{${body}}` : "";
+        } else if (selector === 35) {
+          // HAT / ANGLE template
+          const body = slots[0] ?? "";
+          tmplOut = body ? (body.length > 1 ? `\\widehat{${body}}` : `\\hat{${body}}`) : "";
+        } else if (selector === 36) {
+          // ARC template
+          const body = slots[0] ?? "";
+          tmplOut = body ? `\\overparen{${body}}` : "";
+        } else if (selector === 38) {
+          // STRIKETHROUGH / CANCEL (keep body)
+          tmplOut = slots[0] ?? "";
         } else {
           tmplOut = slots.join("");
         }

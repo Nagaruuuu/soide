@@ -383,7 +383,7 @@ test("2d mathtypeMtef: MTEF v5 CHAR reads enc8/enc16 BEFORE CHAR_EMBELL (0x01) o
     0, // END root
   ];
   const txt = parseMtefToText(buildMtefV5(body));
-  assert.equal(txt, "x=5");
+  assert.equal(txt, "\\dot{x}=5");
 });
 
 test("2e mathtypeMtef: MTEF v5 MATRIX parses 5-byte header (valign, h_just, v_just, rows, cols) + partition bytes", () => {

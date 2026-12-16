@@ -31,7 +31,7 @@ function decodeXml(s) {
  * Tìm vị trí thẻ đóng khớp với tagName kể từ sau thẻ mở đầu tiên.
  */
 function findClosingTag(xml, tagName, fromIdx) {
-  const openRe = new RegExp(`<${tagName}(?:\\s[^>]*)?>`, "g");
+  const openRe = new RegExp(`<${tagName}(?:\\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\\/?>`, "g");
   const closeStr = `</${tagName}>`;
   let depth = 1;
   let pos = fromIdx;
@@ -53,17 +53,93 @@ function findClosingTag(xml, tagName, fromIdx) {
 }
 
 /**
- * Trích xuất nội dung của một thẻ con trực tiếp (hoặc đầu tiên) theo tên thẻ.
+ * Trích xuất nội dung tất cả các thẻ con trực tiếp có tên tagName (bỏ qua thẻ lồng sâu hơn).
+ */
+function extractDirectChildren(xml, tagName) {
+  const results = [];
+  let pos = 0;
+  const openRe = /<([a-zA-Z0-9_:-]+)(?:\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\/?>/g;
+  while (pos < xml.length) {
+    openRe.lastIndex = pos;
+    const m = openRe.exec(xml);
+    if (!m) break;
+    const tag = m[1];
+    const afterOpen = m.index + m[0].length;
+    if (m[0].endsWith("/>")) {
+      if (tag === tagName) results.push("");
+      pos = afterOpen;
+      continue;
+    }
+    const closeIdx = findClosingTag(xml, tag, afterOpen);
+    if (closeIdx === -1) {
+      pos = afterOpen;
+      continue;
+    }
+    if (tag === tagName) {
+      results.push(xml.slice(afterOpen, closeIdx));
+    }
+    pos = closeIdx + tag.length + 3;
+  }
+  return results;
+}
+
+/**
+ * Trích xuất nội dung của một thẻ con trực tiếp đầu tiên theo tên thẻ.
  */
 function extractChildInner(xml, tagName) {
-  const openRe = new RegExp(`<${tagName}(?:\\s[^>]*)?>`);
-  const m = openRe.exec(xml);
-  if (!m) return "";
-  const start = m.index + m[0].length;
-  const end = findClosingTag(xml, tagName, start);
-  if (end === -1) return "";
-  return xml.slice(start, end);
+  const kids = extractDirectChildren(xml, tagName);
+  return kids.length > 0 ? kids[0] : "";
 }
+
+/**
+ * Đọc giá trị thuộc tính m:val="..." của một thẻ con trong khối *Pr. Trả về null nếu không tồn tại.
+ */
+function readOmmlPropVal(prXml, childTag) {
+  if (!prXml) return null;
+  const re = new RegExp(`<${childTag}\\b[^>]*\\bm:val=(?:"([^"]*)"|'([^']*)')`);
+  const m = prXml.match(re);
+  return m ? decodeXml(m[1] ?? m[2] ?? "") : null;
+}
+
+function formatOmmlAccent(base, chr) {
+  if (!base) return "";
+  if (chr === "\u20d7" || chr === "\u2192" || chr === "→" || chr === "\u20d1") {
+    return `\\vec{${base}}`;
+  }
+  if (chr === "\u20d6" || chr === "\u2190" || chr === "←") {
+    return `\\overleftarrow{${base}}`;
+  }
+  if (chr === "\u20e1" || chr === "\u2194" || chr === "↔") {
+    return `\\overleftrightarrow{${base}}`;
+  }
+  if (chr === "\u0304" || chr === "\u0305" || chr === "\u00af" || chr === "¯" || chr === "_") {
+    return `\\overline{${base}}`;
+  }
+  if (chr === "\u0302" || chr === "^" || chr === "\u02c6") {
+    return base.length > 1 ? `\\widehat{${base}}` : `\\hat{${base}}`;
+  }
+  if (chr === "\u0303" || chr === "~" || chr === "\u02dc") {
+    return `\\tilde{${base}}`;
+  }
+  if (chr === "\u0307" || chr === "\u02d9") {
+    return `\\dot{${base}}`;
+  }
+  if (chr === "\u0308") {
+    return `\\ddot{${base}}`;
+  }
+  if (chr === "\u2322" || chr === "\u23dc" || chr === "\u0311" || chr === "\u0361") {
+    return `\\overparen{${base}}`;
+  }
+  return base;
+}
+
+const SKIP_OMML_PR_TAGS = new Set([
+  "m:accPr", "m:barPr", "m:eqArrPr", "m:limLowPr", "m:limUppPr",
+  "m:funcPr", "m:sPrePr", "m:sSubSupPr", "m:groupChrPr", "m:boxPr",
+  "m:borderBoxPr", "m:mPr", "m:naryPr", "m:dPr", "m:phantPr",
+  "m:rPr", "m:ctrlPr", "m:fPr", "m:radPr", "m:sSupPr", "m:sSubPr",
+  "m:oMathParaPr", "m:argPr", "m:mcPr", "m:mathPr",
+]);
 
 /**
  * Chuyển đổi một khối XML OMML (<m:oMath> hoặc phần tử con) sang chuỗi toán học đọc được.
@@ -75,13 +151,13 @@ export function ommlToText(xml) {
     const nextTag = xml.indexOf("<m:", pos);
     if (nextTag === -1) break;
 
-    const tagMatch = xml.slice(nextTag).match(/^<(m:[a-zA-Z0-9]+)(?:\s[^>]*?)?(\/?)>/);
+    const tagMatch = xml.slice(nextTag).match(/^<(m:[a-zA-Z0-9]+)(?:\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\/?>/);
     if (!tagMatch) {
       pos = nextTag + 3;
       continue;
     }
     const fullTag = tagMatch[1];
-    const selfClosing = tagMatch[2] === "/";
+    const selfClosing = tagMatch[0].endsWith("/>");
     const afterOpen = nextTag + tagMatch[0].length;
 
     if (selfClosing) {
@@ -118,36 +194,103 @@ export function ommlToText(xml) {
       const sub = ommlToText(extractChildInner(inner, "m:sub")).trim();
       const sup = ommlToText(extractChildInner(inner, "m:sup")).trim();
       out += `${base}_{${sub}}^{${sup}}`;
+    } else if (fullTag === "m:sPre") {
+      const sub = ommlToText(extractChildInner(inner, "m:sub")).trim();
+      const sup = ommlToText(extractChildInner(inner, "m:sup")).trim();
+      const base = ommlToText(extractChildInner(inner, "m:e")).trim();
+      out += `${sup ? `^{${sup}}` : ""}${sub ? `_{${sub}}` : ""}${base}`;
     } else if (fullTag === "m:rad") {
       const deg = ommlToText(extractChildInner(inner, "m:deg")).trim();
       const base = ommlToText(extractChildInner(inner, "m:e")).trim();
       out += deg ? `root(${deg})(${base})` : `sqrt(${base})`;
+    } else if (fullTag === "m:acc") {
+      const accPr = extractChildInner(inner, "m:accPr");
+      const chr = readOmmlPropVal(accPr, "m:chr") ?? "\u0302";
+      const base = ommlToText(extractChildInner(inner, "m:e")).trim();
+      out += formatOmmlAccent(base, chr);
+    } else if (fullTag === "m:bar") {
+      const barPr = extractChildInner(inner, "m:barPr");
+      const barPos = (readOmmlPropVal(barPr, "m:pos") ?? "top").toLowerCase();
+      const base = ommlToText(extractChildInner(inner, "m:e")).trim();
+      if (base) {
+        out += barPos === "bot" ? `\\underline{${base}}` : `\\overline{${base}}`;
+      }
+    } else if (fullTag === "m:limLow") {
+      const base = ommlToText(extractChildInner(inner, "m:e")).trim();
+      const lim = ommlToText(extractChildInner(inner, "m:lim")).trim();
+      out += lim ? `${base}_{${lim}}` : base;
+    } else if (fullTag === "m:limUpp") {
+      const base = ommlToText(extractChildInner(inner, "m:e")).trim();
+      const lim = ommlToText(extractChildInner(inner, "m:lim")).trim();
+      out += lim ? `${base}^{${lim}}` : base;
+    } else if (fullTag === "m:func") {
+      const fName = ommlToText(extractChildInner(inner, "m:fName")).trim();
+      const arg = ommlToText(extractChildInner(inner, "m:e")).trim();
+      if (!arg) out += fName;
+      else if (arg.startsWith("(") || arg.startsWith("[")) out += `${fName}${arg}`;
+      else out += `${fName}(${arg})`;
+    } else if (fullTag === "m:eqArr") {
+      const eqs = extractDirectChildren(inner, "m:e")
+        .map((e) => ommlToText(e).trim())
+        .filter(Boolean);
+      out += eqs.join("; ");
     } else if (fullTag === "m:d") {
       const dPr = extractChildInner(inner, "m:dPr");
-      const begMatch = dPr.match(/<m:begChr[^>]*m:val="([^"]*)"/);
-      const endMatch = dPr.match(/<m:endChr[^>]*m:val="([^"]*)"/);
-      const beg = begMatch ? decodeXml(begMatch[1]) : "(";
-      const end = endMatch ? decodeXml(endMatch[1]) : ")";
-      // Bỏ qua các thẻ m:dPr rồi nối các m:e
-      const bodyWithoutPr = inner.replace(/<m:dPr[\s\S]*?<\/m:dPr>/, "");
-      out += `${beg}${ommlToText(bodyWithoutPr)}${end}`;
+      const beg = readOmmlPropVal(dPr, "m:begChr") ?? "(";
+      const end = readOmmlPropVal(dPr, "m:endChr") ?? ")";
+      const sep = readOmmlPropVal(dPr, "m:sepChr") ?? "|";
+      const elems = extractDirectChildren(inner, "m:e");
+      let body;
+      if (elems.length > 0) {
+        body = elems.map((e) => ommlToText(e).trim()).join(sep);
+      } else {
+        const bodyWithoutPr = stripTopLevelTag(inner, "m:dPr");
+        body = ommlToText(bodyWithoutPr);
+      }
+      out += `${beg}${body}${end}`;
+    } else if (fullTag === "m:m") {
+      const rows = extractDirectChildren(inner, "m:mr")
+        .map((mr) =>
+          extractDirectChildren(mr, "m:e")
+            .map((cell) => ommlToText(cell).trim())
+            .join(", "),
+        )
+        .filter(Boolean);
+      out += rows.join("; ");
+    } else if (fullTag === "m:groupChr") {
+      const groupPr = extractChildInner(inner, "m:groupChrPr");
+      const chr = readOmmlPropVal(groupPr, "m:chr") ?? "\u23df";
+      const rawPos = readOmmlPropVal(groupPr, "m:pos");
+      const isOverbarChr = chr === "\u0304" || chr === "\u0305" || chr === "\u00af" || chr === "¯" || chr === "\u203e";
+      const gPos = (rawPos ?? (isOverbarChr ? "top" : "bot")).toLowerCase();
+      const base = ommlToText(extractChildInner(inner, "m:e")).trim();
+      if (base) {
+        if (chr === "→" || chr === "\u2192" || chr === "\u20d7" || chr === "\u20d1") {
+          out += `\\vec{${base}}`;
+        } else if (chr === "←" || chr === "\u2190" || chr === "\u20d6") {
+          out += `\\overleftarrow{${base}}`;
+        } else if (chr === "↔" || chr === "\u2194" || chr === "\u20e1") {
+          out += `\\overleftrightarrow{${base}}`;
+        } else if (isOverbarChr || chr === "_" || chr === "\u2500" || chr === "-" || chr === "—") {
+          out += gPos === "bot" ? `\\underline{${base}}` : `\\overline{${base}}`;
+        } else {
+          out += base;
+        }
+      }
     } else if (fullTag === "m:nary") {
       const naryPr = extractChildInner(inner, "m:naryPr");
-      const chrMatch = naryPr.match(/<m:chr[^>]*m:val="([^"]*)"/);
-      const chr = chrMatch ? decodeXml(chrMatch[1]) : "∑";
+      const chr = readOmmlPropVal(naryPr, "m:chr") ?? "∫";
       const sub = ommlToText(extractChildInner(inner, "m:sub")).trim();
       const sup = ommlToText(extractChildInner(inner, "m:sup")).trim();
       const body = ommlToText(extractChildInner(inner, "m:e")).trim();
       out += `${chr}${sub ? `_{${sub}}` : ""}${sup ? `^{${sup}}` : ""}(${body})`;
-    } else if (fullTag === "m:rPr" || fullTag === "m:ctrlPr" || fullTag === "m:fPr" || fullTag === "m:radPr" || fullTag === "m:sSupPr" || fullTag === "m:sSubPr" || fullTag === "m:oMathParaPr") {
-      // Bỏ qua metadata định dạng
+    } else if (SKIP_OMML_PR_TAGS.has(fullTag) || fullTag.endsWith("Pr")) {
+      // Bỏ qua metadata định dạng OMML (*Pr)
     } else {
-      // Các container khác (m:e, m:r, m:m, m:mr, m:limLow, m:func, v.v.)
+      // Các container khác (m:e, m:r, m:box, m:borderBox, m:oMath, m:oMathPara, v.v.)
       out += ommlToText(inner);
-      if (fullTag === "m:mr") out += "; ";
     }
 
-    // Tránh unused var warning
     pos = afterClose;
   }
   return out;

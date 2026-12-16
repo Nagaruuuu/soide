@@ -154,7 +154,9 @@ export default function CheckExamPage({
   const fileAbortRef = useRef(null);
   const fileReqIdRef = useRef(0);
 
-  const deepLocked = authRequired && user && !user.unlimited && user.role !== "admin";
+  const deepLocked = user?.deep_allowed !== undefined
+    ? !user.deep_allowed
+    : (authRequired && user && !user.unlimited && user.role !== "admin");
   const hasExam = mode === "file"
     ? Boolean(uploadedFileName && !extracting && fileText && fileText.trim().length > 0)
     : Boolean(examText && examText.trim().length > 0);

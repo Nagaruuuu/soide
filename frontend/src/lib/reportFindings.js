@@ -245,6 +245,48 @@ export async function copyToClipboard(text) {
   }
 }
 
+export function getScanModeMeta(resultsData, reportData = null) {
+  const check = resultsData?.check || reportData?.check || {};
+  const questions = resultsData?.questions || [];
+  const total = questions.length || reportData?.ai_coverage?.total_questions || 0;
+  const crossChecked = questions.length
+    ? questions.filter((q) => q?.ai_cross_check).length
+    : (reportData?.ai_coverage?.cross_check?.checked || 0);
+  const aiChecked = resultsData?.progress?.ai_done
+    ?? reportData?.ai_coverage?.ai_checked
+    ?? questions.filter((q) => Number(q?.ai_checked) === 1).length;
+  const isDeep = check.level_expect === "deep";
+  const deepDowngraded = Boolean(resultsData?.deep_downgraded || reportData?.ai_coverage?.deep_downgraded);
+  const sameProvider = Boolean(resultsData?.ai_same_provider || reportData?.ai_coverage?.same_provider);
+
+  let label = "Tiêu chuẩn";
+  if (isDeep) {
+    if (crossChecked > 0) {
+      label = sameProvider
+        ? `Chuyên sâu · 2 AI cùng hãng (${crossChecked}/${total})`
+        : `Chuyên sâu · Đối chiếu 2 AI (${crossChecked}/${total})`;
+    } else if (deepDowngraded) {
+      label = `Chuyên sâu (hạ cấp 1 AI · ${aiChecked}/${total})`;
+    } else {
+      label = "Chuyên sâu";
+    }
+  } else if (aiChecked > 0) {
+    label = `Tiêu chuẩn · AI kiểm ${aiChecked}/${total}`;
+  } else if (total > 0 && check.status === "done") {
+    label = "Tiêu chuẩn · Quy tắc tự động";
+  }
+
+  return {
+    level: isDeep ? "deep" : "standard",
+    crossChecked,
+    aiChecked,
+    total,
+    deepDowngraded,
+    sameProvider,
+    label,
+  };
+}
+
 export function buildReportMarkdown(data) {
   if (!data) return "";
   const c = data.check || {};
@@ -275,7 +317,11 @@ export function buildReportMarkdown(data) {
     md += `- Độ phủ phân tích AI: ${data.ai_coverage.ai_checked ?? 0}/${data.ai_coverage.total_questions ?? totalQuestions} câu\n`;
     if (data.ai_coverage.cross_check?.checked) {
       const cc = data.ai_coverage.cross_check;
-      md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${(cc.disagreements || 0) + (cc.mismatches || 0) + (cc.partial || 0) + (cc.model_errors || 0)} câu có tín hiệu lệch; ${cc.adjudicated || 0} câu được trọng tài xem.\n`;
+      const flagged = (cc.disagreements || 0) + (cc.mismatches || 0) + (cc.partial || 0) + (cc.model_errors || 0) + (cc.sgk_mismatches || 0);
+      md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${flagged} câu có tín hiệu lệch; ${cc.adjudicated || 0} câu được trọng tài xem.\n`;
+    }
+    if (data.ai_coverage.deep_downgraded) {
+      md += `- **Lưu ý hạ cấp:** Chế độ Chuyên sâu đã tự động hạ về 1 AI do hệ thống chưa cấu hình model đối chiếu thứ hai.\n`;
     }
   }
   md += "\n";

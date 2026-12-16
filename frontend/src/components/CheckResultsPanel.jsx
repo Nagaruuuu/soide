@@ -35,6 +35,7 @@ import {
   formatQuestionLabel,
   copyToClipboard,
   buildReportMarkdown,
+  getScanModeMeta,
 } from "../lib/reportFindings.js";
 
 const FORMAT_LABELS = {
@@ -187,7 +188,7 @@ export default function CheckResultsPanel({
   const check = resultsData.check || {};
   const isIncompleteCheck = Boolean(check.status && check.status !== "done");
   const statusMeta = getCheckStatusMeta(check.status);
-  const crossChecked = questions.filter((q) => q.ai_cross_check).length;
+  const scanMeta = getScanModeMeta(resultsData, activeReport);
   const skipBanners = summarizeAiSkipReasons(questions);
   const filteredQuestions = questions.filter(
     (q) => matchesSeverityFilter(q, severityFilter) && matchesQuestionSearch(q, questionQuery)
@@ -272,12 +273,8 @@ export default function CheckResultsPanel({
                 <span>{FORMAT_LABELS[check.question_format]}</span>
               </>
             )}
-            {crossChecked > 0 && (
-              <>
-                <span>·</span>
-                <span>Đối chiếu 2 AI ({crossChecked}/{questions.length})</span>
-              </>
-            )}
+            <span>·</span>
+            <span>{scanMeta.label}</span>
           </div>
         </div>
 
@@ -359,11 +356,16 @@ export default function CheckResultsPanel({
         </div>
       )}
 
-      {skipBanners.length > 0 && (
+      {(skipBanners.length > 0 || scanMeta.deepDowngraded) && (
         <div className="notice-banner notice-warning no-print">
           <IconAlertTriangle size={16} />
           <div>
             <div style={{ fontWeight: 700, marginBottom: 2 }}>Lưu ý phạm vi phân tích AI</div>
+            {scanMeta.deepDowngraded && (
+              <div>
+                Chế độ Chuyên sâu đã tự động hạ về 1 AI do hệ thống chưa cấu hình model đối chiếu thứ hai; kết quả hiện tại là phân tích từ 1 mô hình AI độc lập.
+              </div>
+            )}
             {skipBanners.map((item) => (
               <div key={item.code}>
                 <strong>{item.count} câu:</strong> {item.message}
@@ -555,7 +557,8 @@ export default function CheckResultsPanel({
           ) : (
             filteredQuestions.map((q) => {
               const bucket = getQuestionBucket(q);
-              const isCleanOk = bucket === "ok" && !isIncompleteCheck;
+              const keepOpenForNoAnsCross = Number(check.has_answer) === 0 && Boolean(q.ai_cross_check);
+              const isCleanOk = bucket === "ok" && !isIncompleteCheck && !keepOpenForNoAnsCross;
               const { qLabel, qContent } = parseQuestionLabelAndContent(q);
               const isExpanded = !isCleanOk || Boolean(expandedOkIds[q.id]);
 

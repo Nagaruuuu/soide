@@ -17,7 +17,9 @@ const SYSTEM_PARSE = [
   "- Bỏ phần tiêu đề chung của đề/phần thi ở đầu nếu không thuộc câu hỏi (vd: 'PHẦN I: SOẠN THẢO VĂN BẢN MS WORD (30 điểm)'), nhưng giữ lại tên/yêu cầu câu hỏi.",
   "- Nối lại các từ/câu bị PDF ngắt dòng sai (vd: 'Phầ\\nn' -> 'Phần', 'N\\nguyễn' -> 'Nguyễn', '“\\nĐẠI HỌC”' -> '“ĐẠI HỌC”', 'Dãn dòng\\ndưới' -> 'Dãn dòng dưới').",
   "- GIỮ NGUYÊN xuống dòng giữa các ý khác nhau và giữ thụt lề cấu trúc (vd: dòng ý chính bắt đầu bằng '- ...', ý con thụt 2 khoảng trắng '  o ...').",
-  "- Nếu câu là trắc nghiệm có A/B/C/D: tách vào opt_a, opt_b, opt_c, opt_d và expected_answer (nếu có). Nếu là tự luận/thực hành: để opt_a..d rỗng.",
+  "- GIỮ NGUYÊN toàn bộ ký hiệu toán học/vật lý/hóa học trong đề (vd: \\frac{...}{...}, \\vec{...}, ^{...}, _{...}, sqrt(...), °, Ω, π, ≤, ≥), tuyệt đối không làm mất hay sửa công thức.",
+  "- Nếu cuối đề có bảng đáp án (vd: 'ĐÁP ÁN: 1A 2B...'), hãy gắn đáp án tương ứng vào trường `expected_answer` của từng câu và KHÔNG tách bảng đáp án thành câu hỏi mới.",
+  "- Nếu câu là trắc nghiệm có A/B/C/D: tách vào opt_a, opt_b, opt_c, opt_d và expected_answer (nếu có). Nếu là tự luận/thực hành/trả lời ngắn: để opt_a..d rỗng.",
   '- Trả về DUY NHẤT JSON hợp lệ: {"questions":[{"content":"...","opt_a":"","opt_b":"","opt_c":"","opt_d":"","expected_answer":"","explanation":"","question_kind":"mcq|true_false|short_answer|essay"}]}',
 ].join("\n");
 

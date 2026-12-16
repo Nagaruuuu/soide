@@ -3,13 +3,14 @@
 // Đổi lại, nó chỉ được trả 1 trong 3 kết luận và bắt buộc dẫn nguồn nếu có.
 import { estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
 
 export const ADJUDICATOR_SYSTEM = [
   "Bạn là trọng tài thẩm định đề thi phổ thông. Bạn nhận 2 lời giải độc lập, đáp án GV và trích dẫn SGK (nếu có).",
   "NHIỆM VỤ: xác định bên nào đáng tin hơn theo quy trình 3 bước, TUYỆT ĐỐI không bịa.",
   "QUY TẮC:",
   "- Chỉ trả DUY NHẤT JSON hợp lệ, không thêm chữ ngoài JSON:",
-  '  {"verdict":"teacher_correct|alternative_correct|inconclusive","suggested_answer":"A|B|C|D|","evidence_vi":"lý do cụ thể, trích nguyên văn SGK và dẫn [Nguồn N] nếu có","citation":"[Nguồn N] hoặc rỗng"}',
+  '  {"verdict":"teacher_correct|alternative_correct|inconclusive","suggested_answer":"A|B|C|D|Đ, S, Đ, S|giá trị ngắn|","evidence_vi":"lý do cụ thể, trích nguyên văn SGK và dẫn [Nguồn N] nếu có","citation":"[Nguồn N] hoặc rỗng"}',
   "- QUY TRÌNH 3 BƯỚC KHI CÓ <references> TỪ SGK:",
   "  1. Ground Truth First: Trích nguyên văn định nghĩa/nội dung từ <references> (kèm tên bài, số trang, [Nguồn N]) trước khi phân tích; không phán đoán theo trí nhớ đại thể.",
   "  2. Soi vi mô từng từ khóa: So sánh từ hạn định ('qua mạng' vs 'qua Internet', 'tất cả' vs 'một số', 'tự động' vs 'thủ công'), vế điều kiện bản chất có bị cắt xén không, và bẫy kiến thức / câu hỏi thảo luận trong SGK.",
@@ -92,6 +93,18 @@ async function callAttempt(provider, system, user, cfg) {
 
 export async function adjudicate({ question, primary, secondary, expectedAnswer, citations = [], provider, cfg, isEssay = false } = {}) {
   if (!provider) return { verdict: "inconclusive", evidence_vi: "Chưa cấu hình model trọng tài.", usage: null, error_code: "NO_KEY" };
+  const cacheModel = cfg?.model || provider?.name || "";
+  const cacheKey = buildQuestionCacheKey({
+    mode: "argue",
+    provider: `adj:${cfg?.provider || provider?.name || ""}`,
+    model: cacheModel,
+    promptHash: hashPromptTemplate(ADJUDICATOR_SYSTEM),
+    question: { ...(question || {}), expected_answer: expectedAnswer ?? question?.expected_answer ?? "" },
+    solverAns: `${primary?.answer ?? ""}|${secondary?.answer ?? ""}`,
+    citations,
+  });
+  const cached = getCachedAiResult(cacheKey);
+  if (cached) return cached;
   const prompt = adjudicatorPrompt({ question, primary, secondary, expectedAnswer, citations });
   const callUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
   const addU = (r) => {
@@ -121,13 +134,15 @@ export async function adjudicate({ question, primary, secondary, expectedAnswer,
     const verdict = ["teacher_correct", "alternative_correct", "inconclusive"].includes(obj?.verdict)
       ? obj.verdict
       : "inconclusive";
-    return {
+    const resultObj = {
       verdict,
       evidence_vi: String(obj?.evidence_vi || "").slice(0, 1800),
       citation: String(obj?.citation || "").slice(0, 120),
       suggested_answer: verdict === "alternative_correct" ? normSuggested(obj?.suggested_answer, { isEssay }) : "",
       usage: callUsage,
     };
+    setCachedAiResult(cacheKey, { model: cacheModel, mode: "adjudicate", result: resultObj });
+    return resultObj;
   } catch (e) {
     return {
       verdict: "inconclusive",

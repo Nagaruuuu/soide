@@ -321,3 +321,21 @@ test("buildReportDocx achieves full data parity: suggested_answer without expect
   // When data.rag is absent, do NOT fabricate "0 câu có nguồn, 0 câu chưa có nguồn"
   assert.doesNotMatch(xml, /0 câu có nguồn, 0 câu chưa có nguồn/);
 });
+
+test("buildReportDocx renders deep_downgraded warning and counts sgk_mismatches in cross-check flagged total", async () => {
+  const blob = await buildReportDocx({
+    check: { title: "Đề Deep", subject: "Tin học", grade: "10", level_expect: "deep", status: "done" },
+    summary: { total_questions: 4, question_stats: { total: 4, ok: 3, warnings: 1, errors: 0 } },
+    ai_coverage: {
+      total_questions: 4,
+      ai_checked: 4,
+      deep_downgraded: true,
+      cross_check: { checked: 4, mismatches: 0, disagreements: 0, partial: 0, model_errors: 0, sgk_mismatches: 1, adjudicated: 1 },
+    },
+    findings: [],
+    citations: [],
+  });
+  const xml = await extractDocumentXml(blob);
+  assert.match(xml, /1 câu có tín hiệu lệch/);
+  assert.match(xml, /Lưu ý hạ cấp: Chế độ Chuyên sâu đã tự động hạ về 1 AI/);
+});

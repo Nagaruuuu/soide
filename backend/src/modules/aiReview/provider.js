@@ -8,7 +8,7 @@ export function aiConfig() {
   const isDeepSeek = String(provider).toLowerCase() === "deepseek";
   return {
     provider,
-    model: process.env.LLM_MODEL || (isDeepSeek ? "deepseek-chat" : "gemini-2.5-flash-lite"),
+    model: process.env.LLM_MODEL || (isDeepSeek ? "deepseek-flash" : "gemini-2.5-flash-lite"),
     apiKey: process.env.LLM_API_KEY || "",
     baseUrl: process.env.LLM_BASE_URL || (isDeepSeek ? "https://api.deepseek.com" : "https://generativelanguage.googleapis.com"),
     timeoutMs: Number(process.env.LLM_TIMEOUT_MS || 20000),

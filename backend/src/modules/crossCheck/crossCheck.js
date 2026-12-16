@@ -8,13 +8,45 @@
 // - Code solver (nhóm T) là bằng chứng độc lập miễn phí, dùng để hạ/giữ đúng mức.
 import { deepseekConfig } from "../aiReview/provider.js";
 import { solveConfig } from "../independentSolver/solver.js";
+import { normLetter, normText, normalizeTrueFalseAnswer, shortAnswerMatches, answersMatch } from "../util/answerMatch.js";
 
 export function crossCheckConfig() {
   const primary = solveConfig();
-  const secondary = {
+  const deepseek = {
     ...deepseekConfig(),
     maxOutputTokens: Number(process.env.DEEPSEEK_MAX_OUTPUT_TOKENS || 500),
   };
+  const strongModel = String(process.env.LLM_MODEL_STRONG || "").trim();
+  const useStrongFallback = !deepseek.hasKey
+    && Boolean(strongModel)
+    && strongModel !== primary.model
+    && Boolean(primary.apiKey || primary.provider === "mock");
+
+  const secondary = useStrongFallback
+    ? {
+      ...primary,
+      model: strongModel,
+      hasKey: Boolean(primary.apiKey || primary.provider === "mock"),
+      maxOutputTokens: Number(process.env.LLM_STRONG_MAX_OUTPUT_TOKENS || primary.maxOutputTokens || 800),
+    }
+    : deepseek;
+
+  const adjudicator = useStrongFallback
+    ? {
+      ...secondary,
+      model: process.env.CROSS_ADJUDICATOR_MODEL || strongModel,
+      maxOutputTokens: Number(process.env.CROSS_ADJUDICATOR_MAX_OUTPUT_TOKENS || 800),
+    }
+    : {
+      ...deepseek,
+      model: process.env.CROSS_ADJUDICATOR_MODEL || "deepseek-v4-pro",
+      maxOutputTokens: Number(process.env.CROSS_ADJUDICATOR_MAX_OUTPUT_TOKENS || 500),
+    };
+
+  const secondarySource = deepseek.hasKey
+    ? "deepseek"
+    : (useStrongFallback ? "strong-same-provider" : "none");
+
   const rawMaxCost = process.env.CROSS_MAX_COST_USD;
   const maxCostUSD = rawMaxCost != null && String(rawMaxCost).trim() !== ""
     ? Number(rawMaxCost)
@@ -22,27 +54,15 @@ export function crossCheckConfig() {
   return {
     primary,
     secondary,
+    secondarySource,
     concurrency: Number(process.env.AI_SOLVE_CONCURRENCY || 3),
     mode: String(process.env.CROSS_CHECK_MODE || "all").toLowerCase(),
     deepMaxQuestions: Number(process.env.DEEP_MAX_QUESTIONS_PER_RUN || 50),
     adjudicatorMax: Number(process.env.CROSS_ADJUDICATOR_MAX || 20),
     // Mặc định có trần để không "cháy ví" nếu 2 model lệch nhiều; đặt 0 để tắt trần.
     maxCostUSD,
-    adjudicator: {
-      ...deepseekConfig(),
-      model: process.env.CROSS_ADJUDICATOR_MODEL || "deepseek-v4-pro",
-      maxOutputTokens: Number(process.env.CROSS_ADJUDICATOR_MAX_OUTPUT_TOKENS || 500),
-    },
+    adjudicator,
   };
-}
-
-function normLetter(v) {
-  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
-  return m ? m[1].toUpperCase() : null;
-}
-
-function normText(v) {
-  return String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 function solved(s) {
@@ -101,15 +121,22 @@ export function crossCheckSolution({
   primaryModel = "Gemini",
   secondaryModel = "DeepSeek",
   isEssay = false,
+  questionKind = "",
 } = {}) {
+  const kind = ["mcq", "true_false", "short_answer", "essay"].includes(questionKind)
+    ? questionKind
+    : (isEssay ? "essay" : "mcq");
+  const effectiveIsEssay = kind === "essay";
   const expRaw = String(expectedAnswer ?? "").trim();
-  const exp = normLetter(expRaw);
+  const exp = kind === "mcq" ? normLetter(expRaw) : null;
   const pa = answerOf(primary);
   const sa = answerOf(secondary);
-  const pLetter = normLetter(pa);
-  const sLetter = normLetter(sa);
-  const codeAnswer = normLetter(codeResult?.matchLetter) || null;
-  const evidenceBase = { primary, secondary, expectedAnswer: expRaw, codeAnswer, primaryModel, secondaryModel, isEssay };
+  const pLetter = kind === "mcq" ? normLetter(pa) : null;
+  const sLetter = kind === "mcq" ? normLetter(sa) : null;
+  const pCanonical = kind === "true_false" ? (normalizeTrueFalseAnswer(pa) || pa) : (exp ? pLetter : pa);
+  const sCanonical = kind === "true_false" ? (normalizeTrueFalseAnswer(sa) || sa) : (exp ? sLetter : sa);
+  const codeAnswer = kind === "mcq" ? (normLetter(codeResult?.matchLetter) || null) : null;
+  const evidenceBase = { primary, secondary, expectedAnswer: expRaw, codeAnswer, primaryModel, secondaryModel, isEssay: effectiveIsEssay };
 
   // ---------- Có đáp án GV ----------
   if (expRaw) {
@@ -125,7 +152,7 @@ export function crossCheckSolution({
       });
     }
 
-    if (isEssay) {
+    if (effectiveIsEssay) {
       const bothSolved = pa != null && sa != null;
       return result({
         verdict: bothSolved ? "match" : "partial",
@@ -140,8 +167,8 @@ export function crossCheckSolution({
       });
     }
 
-    const pMatches = exp ? pLetter === exp : pa != null && normText(pa) === normText(expRaw);
-    const sMatches = exp ? sLetter === exp : sa != null && normText(sa) === normText(expRaw);
+    const pMatches = pa != null && answersMatch(pa, expRaw, kind);
+    const sMatches = sa != null && answersMatch(sa, expRaw, kind);
 
     if (pMatches && sMatches) {
       return result({
@@ -154,11 +181,13 @@ export function crossCheckSolution({
 
     if (pa != null && sa != null) {
       // 2 model cùng chọn một đáp án khác GV.
-      const same = exp
-        ? pLetter && sLetter && pLetter === sLetter
-        : normText(pa) === normText(sa);
+      const same = kind === "short_answer"
+        ? shortAnswerMatches(pa, sa)
+        : (kind === "true_false"
+          ? answersMatch(pa, sa, "true_false")
+          : (exp ? Boolean(pLetter && sLetter && pLetter === sLetter) : normText(pa) === normText(sa)));
       if (same) {
-        const alt = exp ? pLetter : pa;
+        const alt = pCanonical || pa;
         if (codeAnswer && codeAnswer === exp) {
           return result({
             verdict: "model_error",
@@ -296,7 +325,7 @@ export function crossCheckSolution({
     });
   }
   if (pa != null && sa != null) {
-    if (isEssay) {
+    if (effectiveIsEssay) {
       return result({
         verdict: "match",
         severity: null,
@@ -307,9 +336,13 @@ export function crossCheckSolution({
         }),
       });
     }
-    const same = (pLetter && sLetter) ? pLetter === sLetter : normText(pa) === normText(sa);
+    const same = kind === "short_answer"
+      ? shortAnswerMatches(pa, sa)
+      : (kind === "true_false"
+        ? answersMatch(pa, sa, "true_false")
+        : ((pLetter && sLetter) ? pLetter === sLetter : normText(pa) === normText(sa)));
     if (same) {
-      const alt = pLetter || pa;
+      const alt = pCanonical || pLetter || pa;
       return result({
         verdict: "suggest",
         severity: "hint",

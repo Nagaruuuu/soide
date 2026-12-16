@@ -81,9 +81,15 @@ export async function runCrossCheck({
     const citations = citationsByQuestion.get?.(q.id) ?? citationsByQuestion[q.id] ?? null;
     const codeResult = codeResultByQuestion.get?.(q.id) ?? codeResultByQuestion[q.id];
     const hasAnyOpt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.opt_e, q.opt_f].some((o) => String(o ?? "").trim() !== "");
-    const isEssay = scope?.questionType === "essay"
-      || (!hasAnyOpt && (scope?.questionType === "mixed" || !normLetter(q.expected_answer)));
-    const qScope = { ...scope, questionType: isEssay ? "essay" : "choice" };
+    const validKinds = new Set(["mcq", "true_false", "short_answer", "essay"]);
+    let qKind = validKinds.has(q.question_kind) ? q.question_kind : "";
+    if (!qKind) {
+      if (scope?.questionType === "essay") qKind = "essay";
+      else if (!hasAnyOpt && (scope?.questionType === "mixed" || !normLetter(q.expected_answer))) qKind = "essay";
+      else qKind = "mcq";
+    }
+    const isEssay = qKind === "essay";
+    const qScope = { ...scope, questionType: qKind === "mcq" ? "choice" : qKind };
     const [p, s] = await Promise.all([
       solveOne({ question: q, scope: qScope, provider: primaryProvider, cfg: primaryCfg, citations, codeResult }),
       solveOne({ question: q, scope: qScope, provider: secondaryProvider, cfg: secondaryCfg, citations, codeResult }),
@@ -106,6 +112,7 @@ export async function runCrossCheck({
       primaryModel: primaryProvider?.name || "Model 1",
       secondaryModel: secondaryProvider?.name || "Model 2",
       isEssay,
+      questionKind: qKind,
     });
 
     let adjudication = null;
@@ -164,6 +171,7 @@ export async function runCrossCheck({
         if (sgkOut && sgkOut.severity && sgkOut.severity !== "ok") {
           cross = {
             ...cross,
+            verdict: "sgk_mismatch",
             severity: sgkOut.severity,
             category: sgkOut.category || "thuat_ngu_khong_chuan_sgk",
             evidence: `${cross.evidence}\nĐối chiếu SGK: ${sgkOut.evidence || ""}`.slice(0, 2400),
@@ -172,7 +180,7 @@ export async function runCrossCheck({
             confidence: sgkOut.confidence || "vừa",
           };
         }
-      } else if (verifySgk && adjudicatorProvider && adjudicated < adjudicatorMax && !isEssay) {
+      } else if (verifySgk && adjudicatorProvider && adjudicated < adjudicatorMax) {
         adjudicated++;
         adjudication = await adjudicate({
           question: q,
@@ -196,6 +204,7 @@ export async function runCrossCheck({
           const citeSuffix = formatCitationSuffix(adjudication.evidence_vi, adjudication.citation);
           cross = {
             ...cross,
+            verdict: "sgk_mismatch",
             severity: "review",
             category: "thuat_ngu_khong_chuan_sgk",
             suggested_answer: adjudication.suggested_answer || "",

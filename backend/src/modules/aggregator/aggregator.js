@@ -1,3 +1,6 @@
+import { normLetter as normAnsLetter, shortAnswerMatches } from "../util/answerMatch.js";
+import { optNumber } from "../solver/solver.js";
+
 // T17: chỉ dán nguồn SGK cho cảnh báo về KIẾN THỨC/ĐÁP ÁN.
 // Lỗi hình thức (thiếu A-D, thiếu đáp án, trùng câu...) không dán — nguồn SGK
 // không liên quan và sẽ làm GV mất niềm tin vào trích dẫn.
@@ -14,11 +17,6 @@ const KNOWLEDGE_CATEGORIES = new Set([
 // Gộp findings rules + solver sandbox + LLM, xếp severity, gắn nhãn trung thực.
 const ORDER = { blocker: 0, error: 0, review: 1, warning: 1, hint: 2, info: 2, ok: 3 };
 const ANSWER_SUGGEST_CATS = new Set(["dap_an_sai", "dap_an_khong_chuan_sgk", "goi_y_dap_an", "thieu_dap_an", "khong_kem_dap_an", "ai_solution_mismatch"]);
-
-function normAnsLetter(v) {
-  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
-  return m ? m[1].toUpperCase() : null;
-}
 
 // T17: rút 1 dòng trích dẫn SGK từ citations để dán vào finding.
 // Ghi rõ trang là "thật" hay "ước lượng" và cảnh báo nếu nguồn là OCR.
@@ -93,33 +91,59 @@ export function aggregate(q, check = {}, ruleFindings = [], extra = {}) {
 
   // Nhóm T: đáp án số không khớp solver -> blocker computed kèm phép tính
   if (group === "T" && extra.solver && typeof extra.solver.value === "number" && !extra.solver.unavailable) {
+    const hasChoices = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => String(o ?? "").trim() !== "");
     const m = extra.solver.matchLetter;
     const expNorm = normAnsLetter(q.expected_answer);
-    if (m && q.expected_answer && expNorm && m !== expNorm) {
-      out.push({
-        severity: "blocker", category: "dap_an_sai",
-        evidence: `Máy tính lại: ${extra.solver.steps} → ${m}, khác đáp án GV (${q.expected_answer}).`,
-        fix_suggestion: `Đổi đáp án sang ${m} hoặc kiểm tra lại phép tính.`,
-        verification_method: "computed", confidence: "cao",
-        expected_answer: q.expected_answer, suggested_answer: m,
-      });
-    } else if (m && !q.expected_answer) {
-      // Đề không kèm đáp án: gợi ý đáp án từ solver (hint, GV chốt)
-      out.push({
-        severity: "hint", category: "goi_y_dap_an",
-        evidence: `Máy tính ra ${extra.solver.steps} → gợi ý đáp án ${m}.`,
-        fix_suggestion: `Cân nhắc chọn ${m} làm đáp án — kiểm tra lại trước khi chốt.`,
-        verification_method: "computed", confidence: "vừa",
-        expected_answer: "", suggested_answer: m,
-      });
-    } else if (!m && q.expected_answer) {
-      out.push({
-        severity: "review", category: "solver_khong_khop",
-        evidence: `Máy tính ra ${extra.solver.value} (${extra.solver.steps}) nhưng không khớp A/B/C/D.`,
-        fix_suggestion: "Kiểm tra lại số liệu và các phương án.",
-        verification_method: "computed", confidence: "vừa",
-        expected_answer: q.expected_answer, suggested_answer: "",
-      });
+    if (hasChoices || m) {
+      if (m && q.expected_answer && expNorm && m !== expNorm) {
+        out.push({
+          severity: "blocker", category: "dap_an_sai",
+          evidence: `Máy tính lại: ${extra.solver.steps} → ${m}, khác đáp án GV (${q.expected_answer}).`,
+          fix_suggestion: `Đổi đáp án sang ${m} hoặc kiểm tra lại phép tính.`,
+          verification_method: "computed", confidence: "cao",
+          expected_answer: q.expected_answer, suggested_answer: m,
+        });
+      } else if (m && !q.expected_answer) {
+        // Đề không kèm đáp án: gợi ý đáp án từ solver (hint, GV chốt)
+        out.push({
+          severity: "hint", category: "goi_y_dap_an",
+          evidence: `Máy tính ra ${extra.solver.steps} → gợi ý đáp án ${m}.`,
+          fix_suggestion: `Cân nhắc chọn ${m} làm đáp án — kiểm tra lại trước khi chốt.`,
+          verification_method: "computed", confidence: "vừa",
+          expected_answer: "", suggested_answer: m,
+        });
+      } else if (!m && q.expected_answer) {
+        out.push({
+          severity: "review", category: "solver_khong_khop",
+          evidence: `Máy tính ra ${extra.solver.value} (${extra.solver.steps}) nhưng không khớp A/B/C/D.`,
+          fix_suggestion: "Kiểm tra lại số liệu và các phương án.",
+          verification_method: "computed", confidence: "vừa",
+          expected_answer: q.expected_answer, suggested_answer: "",
+        });
+      }
+    } else if (q.question_kind === "short_answer") {
+      // Trả lời ngắn (không có A/B/C/D): đối chiếu trực tiếp giá trị số với đáp án GV
+      const valStr = String(extra.solver.value);
+      if (q.expected_answer) {
+        const expNum = optNumber(q.expected_answer);
+        if (expNum != null && !shortAnswerMatches(valStr, q.expected_answer)) {
+          out.push({
+            severity: "blocker", category: "dap_an_sai",
+            evidence: `Máy tính lại: ${extra.solver.steps} → ${valStr}, khác đáp án GV (${q.expected_answer}).`,
+            fix_suggestion: `Đổi đáp án sang ${valStr} hoặc kiểm tra lại phép tính.`,
+            verification_method: "computed", confidence: "cao",
+            expected_answer: q.expected_answer, suggested_answer: valStr,
+          });
+        }
+      } else {
+        out.push({
+          severity: "hint", category: "goi_y_dap_an",
+          evidence: `Máy tính ra ${extra.solver.steps} → gợi ý đáp án ${valStr}.`,
+          fix_suggestion: `Cân nhắc chọn ${valStr} làm đáp án — kiểm tra lại trước khi chốt.`,
+          verification_method: "computed", confidence: "vừa",
+          expected_answer: "", suggested_answer: valStr,
+        });
+      }
     }
   }
 

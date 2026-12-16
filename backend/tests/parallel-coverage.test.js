@@ -134,14 +134,19 @@ test("A E2E: ngân sách câu AI giới hạn đúng, phần bỏ qua ĐƯỢC G
   }
 });
 
-test("A E2E: câu KHÔNG cần AI được đánh dấu 'không cần AI' (không gọi API vô ích)", async (t) => {
+test("A E2E: câu KHÔNG cần AI (nhóm T đã kiểm chứng khớp bằng solver Python) được đánh dấu 'không cần AI'", async (t) => {
   initDb();
   const keep = { ...process.env };
   t.after(() => { for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep); });
   process.env.LLM_API_KEY = "test-key";
   process.env.AI_MAX_QUESTIONS_PER_RUN = "50";
-  // đề sạch, chuẩn, không lỗi -> không câu nào cần AI
-  const cid = seedCheck("standard", makeQuestions(3));
+  process.env.RAG_IN_PIPELINE = "0";
+  // Đề số học nhóm T khớp tuyệt đối với solver Python -> không cần gọi AI vô ích
+  const cid = seedCheck("standard", [
+    { content: "Giá trị của 2 + 3 * 4 bằng bao nhiêu?", opt_a: "14", opt_b: "20", opt_c: "12", opt_d: "24", expected_answer: "A" },
+    { content: "Giá trị của 10 + 5 * 2 bằng bao nhiêu?", opt_a: "20", opt_b: "30", opt_c: "25", opt_d: "15", expected_answer: "A" },
+    { content: "Giá trị của 8 * 7 - 6 bằng bao nhiêu?", opt_a: "50", opt_b: "56", opt_c: "48", opt_d: "62", expected_answer: "A" },
+  ], { subject: "Toán", grade: "10", group: "T" });
   t.after(() => cleanup(cid));
 
   let calls = 0;
@@ -155,7 +160,8 @@ test("A E2E: câu KHÔNG cần AI được đánh dấu 'không cần AI' (khôn
     await runCheck({ params: { id: cid }, body: {} }, res, (e) => { throw e; });
     const rep = fakeRes();
     getReport({ params: { id: cid } }, rep, (e) => { throw e; });
-    assert.equal(rep.body.ai_coverage.ai_checked, 0, "đề sạch thì không cần gọi AI");
+    assert.equal(calls, 0, "không được gọi AI cho bài số học đã được Python solver chứng minh khớp GV");
+    assert.equal(rep.body.ai_coverage.ai_checked, 0, "câu đã xác minh bằng solver Python thì không cần gọi AI");
     assert.equal(rep.body.ai_coverage.skip_reasons.khong_can_ai, 3);
   } finally {
     globalThis.fetch = orig;

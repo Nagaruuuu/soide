@@ -211,6 +211,7 @@ export default function HistoryPage({ onNewCheck, onSelectCheck, onCheckDeleted,
                       <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 2 }}>
                         {c.subject || "Đề thi"}{c.grade ? ` · Lớp ${c.grade}` : ""} ·{" "}
                         <span className="tabular-nums">{c.question_count ?? "?"} câu</span> ·{" "}
+                        <span>{c.level_expect === "deep" ? "Chuyên sâu" : "Tiêu chuẩn"}</span> ·{" "}
                         {new Date(c.created_at).toLocaleString("vi-VN", {
                           hour: "2-digit",
                           minute: "2-digit",

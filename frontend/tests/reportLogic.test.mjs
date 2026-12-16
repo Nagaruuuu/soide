@@ -17,6 +17,7 @@ import {
   isLlmVerificationMethod,
   formatQuestionLabel,
   copyToClipboard,
+  getScanModeMeta,
 } from "../src/lib/reportFindings.js";
 import { MOCK_SAMPLE_REPORT } from "../src/lib/sampleReport.js";
 
@@ -226,4 +227,52 @@ test("matchesQuestionSearch matches by question number, 'câu N', content, optio
   assert.equal(matchesQuestionSearch(q12, "rơi tự do"), true);
   assert.equal(matchesQuestionSearch(q12, "gia tốc"), true);
   assert.equal(matchesQuestionSearch(q3, "gia tốc"), false);
+});
+
+test("getScanModeMeta distinguishes standard, deep 2-AI, deep same-provider, and deep downgraded", () => {
+  const std = getScanModeMeta({
+    check: { level_expect: "standard", status: "done" },
+    questions: [{ id: "1", ai_checked: 1 }, { id: "2", ai_checked: 1 }],
+    progress: { ai_done: 2, total: 2 },
+  });
+  assert.equal(std.level, "standard");
+  assert.equal(std.deepDowngraded, false);
+  assert.match(std.label, /Tiêu chuẩn.*2\/2/);
+
+  const deepCross = getScanModeMeta({
+    check: { level_expect: "deep", status: "done" },
+    questions: [{ id: "1", ai_cross_check: { verdict: "match" } }],
+    ai_same_provider: false,
+    deep_downgraded: false,
+  });
+  assert.match(deepCross.label, /Đối chiếu 2 AI \(1\/1\)/);
+
+  const deepSame = getScanModeMeta({
+    check: { level_expect: "deep", status: "done" },
+    questions: [{ id: "1", ai_cross_check: { verdict: "match" } }],
+    ai_same_provider: true,
+    deep_downgraded: false,
+  });
+  assert.match(deepSame.label, /2 AI cùng hãng \(1\/1\)/);
+
+  const deepDown = getScanModeMeta({
+    check: { level_expect: "deep", status: "done" },
+    questions: [{ id: "1", ai_checked: 1 }],
+    progress: { ai_done: 1, total: 1 },
+    deep_downgraded: true,
+  });
+  assert.equal(deepDown.deepDowngraded, true);
+  assert.match(deepDown.label, /hạ cấp 1 AI/);
+
+  const md = buildReportMarkdown({
+    ...MOCK_SAMPLE_REPORT,
+    ai_coverage: {
+      total_questions: 5,
+      ai_checked: 5,
+      deep_downgraded: true,
+      cross_check: { checked: 5, mismatches: 0, disagreements: 0, partial: 0, model_errors: 0, sgk_mismatches: 2, adjudicated: 2 },
+    },
+  });
+  assert.match(md, /2 câu có tín hiệu lệch/);
+  assert.match(md, /hạ về 1 AI/);
 });

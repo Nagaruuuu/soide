@@ -249,10 +249,16 @@ export async function buildReportDocx(data) {
     ));
     if (cov.cross_check?.checked > 0) {
       const cc = cov.cross_check;
-      const flagged = (cc.disagreements || 0) + (cc.mismatches || 0) + (cc.partial || 0) + (cc.model_errors || 0);
+      const flagged = (cc.disagreements || 0) + (cc.mismatches || 0) + (cc.partial || 0) + (cc.model_errors || 0) + (cc.sgk_mismatches || 0);
       children.push(p(
         `- Đối chiếu chéo 2 AI: ${cc.checked}/${covTotal} câu; ${flagged} câu có tín hiệu lệch; ${cc.adjudicated ?? 0} câu được trọng tài xem.`,
         { after: 60 }
+      ));
+    }
+    if (cov.deep_downgraded) {
+      children.push(p(
+        "  • Lưu ý hạ cấp: Chế độ Chuyên sâu đã tự động hạ về 1 AI do hệ thống chưa cấu hình model đối chiếu thứ hai.",
+        { italics: true, color: "B45309", size: 11.5, after: 40 }
       ));
     }
     const skipItems = summarizeAiSkipReasonsMap(cov.skip_reasons);

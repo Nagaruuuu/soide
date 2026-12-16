@@ -10,22 +10,18 @@
 import { aiError, estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
 import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "./cache.js";
+import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
 const VER = ["rule", "computed", "llm-suggest"];
-
-function normLetter(v) {
-  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
-  return m ? m[1].toUpperCase() : null;
-}
 
 export function llmConfig() {
   const provider = process.env.LLM_PROVIDER || "gemini";
   const isDeepSeek = String(provider).toLowerCase() === "deepseek";
   return {
     provider,
-    model: process.env.LLM_MODEL || (isDeepSeek ? "deepseek-chat" : "gemini-2.5-flash-lite"),
+    model: process.env.LLM_MODEL || (isDeepSeek ? "deepseek-flash" : "gemini-2.5-flash-lite"),
     apiKey: process.env.LLM_API_KEY || "",
     hasKey: !!process.env.LLM_API_KEY,
     baseUrl: process.env.LLM_BASE_URL || (isDeepSeek ? "https://api.deepseek.com" : "https://generativelanguage.googleapis.com"),
@@ -57,12 +53,23 @@ export const SYSTEM_SOLVER = [
 ].join("\n");
 
 export const SYSTEM_SOLVER_ESSAY = [
-  "Bạn là giáo viên ra đề, giải câu hỏi tự luận / thực hành độc lập.",
+  "Bạn là giáo viên ra đề, giải câu hỏi tự luận / trả lời ngắn độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
-  '  {"answer":"tóm tắt kết quả hoặc hướng dẫn giải chính","steps":"các bước giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
-  "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập tự luận có yêu cầu rõ ràng; false nếu chỉ là danh sách/bảng hành chính/đoạn văn thiếu yêu cầu.",
+  '  {"answer":"kết quả cuối cùng ngắn gọn (với trả lời ngắn chỉ ghi giá trị/số) hoặc tóm tắt hướng dẫn giải chính","steps":"các bước giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
+  "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là danh sách/bảng hành chính/đoạn văn thiếu yêu cầu.",
+].join("\n");
+
+export const SYSTEM_SOLVER_TRUE_FALSE = [
+  "Bạn là giáo viên ra đề, giải câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý (a, b, c, d) độc lập.",
+  "QUY TẮC:",
+  "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Đánh giá Đúng (Đ) hoặc Sai (S) cho từng ý a, b, c, d theo đúng thứ tự.",
+  "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
+  '  {"answer":"Đ, S, Đ, S","steps":"giải thích ngắn gọn cho từng ý a, b, c, d","confidence":"thấp|vừa|cao","isQuestion":true}',
+  "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là đoạn văn thiếu câu hỏi.",
+  '- Nếu đề thiếu dữ kiện để giải: đặt answer là "" (chuỗi rỗng), confidence "thấp", steps ghi rõ "thiếu dữ kiện" — KHÔNG được bịa đáp án.',
 ].join("\n");
 
 export const SYSTEM_ARGUE = [
@@ -86,6 +93,7 @@ export const SYSTEM_ARGUE = [
 
 const SOLVER_HASH = hashPromptTemplate(SYSTEM_SOLVER);
 const SOLVER_ESSAY_HASH = hashPromptTemplate(SYSTEM_SOLVER_ESSAY);
+const SOLVER_TF_HASH = hashPromptTemplate(SYSTEM_SOLVER_TRUE_FALSE);
 const ARGUE_HASH = hashPromptTemplate(SYSTEM_ARGUE);
 
 // T17: citations = trích dẫn SGK thật do RAG lấy. `refsBlock` cho phép bên gọi
@@ -97,14 +105,23 @@ function refsOf(citations, refsBlock) {
   return referencesBlock(citations || []);
 }
 
-export function solverPrompt(q, citations = null, refsBlock = null, { isEssay = false } = {}) {
+export function solverPrompt(q, citations = null, refsBlock = null, { isEssay = false, questionKind = "" } = {}) {
   const refs = refsOf(citations, refsBlock);
-  const opts = isEssay
+  const kind = questionKind || (isEssay ? "essay" : "mcq");
+  if (kind === "true_false") {
+    const opts = `\na) ${q.opt_a || ""}\nb) ${q.opt_b || ""}\nc) ${q.opt_c || ""}\nd) ${q.opt_d || ""}`;
+    return {
+      system: SYSTEM_SOLVER_TRUE_FALSE,
+      user: `Đề (Trắc nghiệm Đúng/Sai 4 ý): ${q.content}${opts}${refs ? `\n${refs}` : ""}`,
+    };
+  }
+  const freeForm = isEssay || kind === "essay" || kind === "short_answer";
+  const opts = freeForm
     ? ""
     : `\nA. ${q.opt_a}\nB. ${q.opt_b}\nC. ${q.opt_c}\nD. ${q.opt_d}${q.opt_e ? `\nE. ${q.opt_e}` : ""}${q.opt_f ? `\nF. ${q.opt_f}` : ""}`;
   return {
-    system: isEssay ? SYSTEM_SOLVER_ESSAY : SYSTEM_SOLVER,
-    user: `Đề: ${q.content}${opts}${refs ? `\n${refs}` : ""}`,
+    system: freeForm ? SYSTEM_SOLVER_ESSAY : SYSTEM_SOLVER,
+    user: `Đề${kind === "short_answer" ? " (Trả lời ngắn)" : ""}: ${q.content}${opts}${refs ? `\n${refs}` : ""}`,
   };
 }
 
@@ -149,7 +166,7 @@ export async function callLLM({ system = "", user = "", maxTokens = 800, signal,
         },
         signal,
         body: JSON.stringify({
-          model: cfg.model || "deepseek-chat",
+          model: cfg.model || "deepseek-flash",
           messages: [
             { role: "system", content: system },
             { role: "user", content: user },
@@ -283,11 +300,15 @@ async function withRetry(fn, tries = 2, usageAcc = emptyUsage()) {
   throw last;
 }
 
-export async function solveBlind(question, citations = null, refsBlock = null, cfg = llmConfig(), { isEssay = false } = {}) {
+export async function solveBlind(question, citations = null, refsBlock = null, cfg = llmConfig(), { isEssay = false, questionKind = "" } = {}) {
   if (!cfg.hasKey) return { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." };
-  const promptHash = isEssay ? SOLVER_ESSAY_HASH : SOLVER_HASH;
+  const kind = questionKind || (isEssay ? "essay" : (question?.question_kind || "mcq"));
+  const isTrueFalse = kind === "true_false";
+  const isFreeForm = isEssay || kind === "essay" || kind === "short_answer";
+  const promptHash = isTrueFalse ? SOLVER_TF_HASH : (isFreeForm ? SOLVER_ESSAY_HASH : SOLVER_HASH);
+  const cacheMode = isTrueFalse ? "solve-tf" : (isFreeForm ? (kind === "short_answer" ? "solve-short" : "solve-essay") : "solve");
   const cacheKey = buildQuestionCacheKey({
-    mode: isEssay ? "solve-essay" : "solve",
+    mode: cacheMode,
     provider: cfg.provider,
     model: cfg.model,
     promptHash,
@@ -299,12 +320,14 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
   const usageAcc = emptyUsage();
   try {
     const out = await withRetry(async (acc) => {
-      const p = solverPrompt(question, citations, refsBlock, { isEssay });
+      const p = solverPrompt(question, citations, refsBlock, { isEssay: isFreeForm, questionKind: kind });
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
         const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg });
         addUsage(acc, r);
-        const validated = isEssay ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text);
+        const validated = isTrueFalse
+          ? validateTrueFalseSolverJSON(r.text)
+          : (isFreeForm ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text));
         return {
           ...validated,
           usage: { ...acc },
@@ -313,7 +336,7 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
         done();
       }
     }, 2, usageAcc);
-    setCachedAiResult(cacheKey, { model: cfg.model, mode: isEssay ? "solve-essay" : "solve", result: out });
+    setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
     return out;
   } catch (e) {
     return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
@@ -347,7 +370,9 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
         const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();
         let suggestedAnswer = "";
         if (rawSa !== "") {
-          if (hasOpts) {
+          if (question?.question_kind === "true_false") {
+            suggestedAnswer = normalizeTrueFalseAnswer(rawSa) || rawSa.slice(0, 400);
+          } else if (hasOpts) {
             suggestedAnswer = normLetter(rawSa) || "";
           } else {
             suggestedAnswer = rawSa.slice(0, 400);
@@ -425,6 +450,36 @@ export function validateSolverJSON(o) {
   }
   return {
     answer: upper,
+    steps: obj.steps,
+    confidence: obj.confidence,
+    ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
+  };
+}
+
+export function validateTrueFalseSolverJSON(o) {
+  const obj = (o && typeof o === "object" && !Array.isArray(o)) ? o : parseJsonLoose(o);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || typeof obj.steps !== "string" || !CONF.includes(obj.confidence)) {
+    throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
+  }
+  const rawAns = obj.answer === null || obj.answer === undefined ? "" : String(obj.answer).trim();
+  const isEmptyOrNone = rawAns === "" || rawAns.toUpperCase() === "NONE";
+  if (isEmptyOrNone) {
+    if (obj.confidence !== "thấp") {
+      throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema.", 502, true);
+    }
+    return {
+      answer: "",
+      steps: obj.steps,
+      confidence: obj.confidence,
+      ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),
+    };
+  }
+  const normTf = normalizeTrueFalseAnswer(rawAns);
+  if (!normTf) {
+    throw aiError("LLM_BAD_JSON", "LLM trả JSON sai schema Đúng/Sai.", 502, true);
+  }
+  return {
+    answer: normTf,
     steps: obj.steps,
     confidence: obj.confidence,
     ...(typeof obj.isQuestion === "boolean" ? { isQuestion: obj.isQuestion } : {}),

@@ -70,7 +70,7 @@ export const SOLVER_SYSTEM = `Bạn là giáo viên giải đề thi. NHIỆM V�
 NGUYÊN TẮC BẮT BUỘC:
 - Bạn KHÔNG được biết đáp án: không đoán đáp án theo trí nhớ đề, chỉ suy từ nội dung đã cho.
 - Khi có trích dẫn SGK (<references>): ƯU TIÊN TUYỆT ĐỐI chuẩn câu chữ và định nghĩa trong SGK hơn là kiến thức công nghệ chung bên ngoài. Nếu đề thi kiểm tra định nghĩa SGK mà đáp án dùng từ thu hẹp khác SGK, hãy giải thích rõ trong reasoningSummary.
-- Trắc nghiệm: chọn 1 lựa chọn (A/B/C/D). Tự luận: đưa kết quả + lời giải tóm tắt.
+- Trắc nghiệm 4 lựa chọn: chọn 1 lựa chọn (A/B/C/D). Đúng/Sai 4 ý (true_false): kết luận cả 4 ý theo đúng định dạng "Đ, S, Đ, S". Trả lời ngắn (short_answer): ghi duy nhất giá trị/kết quả cuối cùng ngắn gọn. Tự luận (essay): đưa kết quả + lời giải tóm tắt.
 - Thiếu dữ kiện / mơ hồ / ngoài khả năng: trả đúng status (insufficient_information / ambiguous / unsupported), answer=null. TUYỆT ĐỐI không đoán mò.
 - reasoningSummary ngắn gọn, đủ để giáo viên hiểu cách giải (tối đa ~5 dòng).
 - alternativeAnswers: chỉ ghi đáp án khác KHI có căn cứ cụ thể (kèm điều kiện trong assumptions).
@@ -82,10 +82,21 @@ CHỈ trả JSON: {"questionNumber": <số câu>, "isQuestion": true, "status": 
 export function buildSolverUser(sanitized) {
   const { question, scope } = sanitized;
   const hasOpts = [question.opt_a, question.opt_b, question.opt_c, question.opt_d, question.opt_e, question.opt_f].some((o) => String(o || "").trim() !== "");
+  const qType = scope?.questionType || "";
   const lines = [
     `Câu ${question._num ?? question.ord ?? "?"}: ${question.content || ""}`,
   ];
-  if (hasOpts) {
+  if (qType === "true_false") {
+    if (hasOpts) {
+      lines.push(
+        `a) ${question.opt_a || ""}`,
+        `b) ${question.opt_b || ""}`,
+        `c) ${question.opt_c || ""}`,
+        `d) ${question.opt_d || ""}`
+      );
+    }
+    lines.push("(Dạng trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d — hãy kết luận Đ hoặc S cho từng ý theo đúng thứ tự và ghi vào trường answer đúng định dạng: Đ, S, Đ, S)");
+  } else if (hasOpts) {
     lines.push(
       `A. ${question.opt_a || ""}`,
       `B. ${question.opt_b || ""}`,
@@ -94,6 +105,8 @@ export function buildSolverUser(sanitized) {
     );
     if (question.opt_e) lines.push(`E. ${question.opt_e}`);
     if (question.opt_f) lines.push(`F. ${question.opt_f}`);
+  } else if (qType === "short_answer") {
+    lines.push("(Dạng trả lời ngắn — không có phương án A/B/C/D; hãy tính/giải đầy đủ và ghi duy nhất giá trị kết quả cuối cùng ngắn gọn vào trường answer)");
   } else {
     lines.push("(Dạng tự luận / trả lời ngắn — không có phương án A/B/C/D; hãy giải đầy đủ và ghi kết quả cuối cùng ngắn gọn vào trường answer)");
   }

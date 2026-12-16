@@ -17,6 +17,7 @@ import { syllabusFor } from "../modules/knowledge/syllabus.js";
 import { classifyCognitiveLevel, matchQuestionChapter, analyzeExamMatrix } from "../modules/matrix/cv7991.js";
 import { questionTextOf } from "../modules/knowledge/attach.js";
 import { mapLimit } from "../modules/util/mapLimit.js";
+import { normLetter as normAnsLetter, answersMatch } from "../modules/util/answerMatch.js";
 import { CURRENT_USER, authRequired, freeQuota, quotaUnlimited } from "../config.js";
 import { hasValidAdminKey, reqUserId } from "../modules/auth/auth.js";
 
@@ -40,9 +41,26 @@ function calcLlmCost(u = {}, cfg = {}) {
     + ((u.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
 }
 
-function normAnsLetter(v) {
-  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
-  return m ? m[1].toUpperCase() : null;
+function extractProviderPrefix(modelStr = "") {
+  const s = String(modelStr || "").trim().toLowerCase();
+  const idx = s.indexOf("/");
+  return idx > 0 ? s.slice(0, idx) : "";
+}
+
+function isSameProviderPair(primaryModel = "", secondaryModel = "") {
+  const p = extractProviderPrefix(primaryModel);
+  const s = extractProviderPrefix(secondaryModel);
+  return Boolean(p && s && p === s);
+}
+
+function resolveQuestionKind(q, check) {
+  const validKinds = new Set(["mcq", "true_false", "short_answer", "essay"]);
+  const hasOpts = [q?.opt_a, q?.opt_b, q?.opt_c, q?.opt_d].some((o) => String(o ?? "").trim() !== "");
+  if (validKinds.has(q?.question_kind)) return q.question_kind;
+  if (check?.question_format === "essay") return "essay";
+  const detected = detectQuestionKind(q || {});
+  if (check?.question_format === "mixed" && !hasOpts && detected === "mcq") return "essay";
+  return detected;
 }
 
 function isAdminRequest(req) {
@@ -151,8 +169,11 @@ export function createCheck(req, res, next) {
     let parsed = questions;
     if (exam_text && (!questions || questions.length === 0)) {
       parsed = parseExamText(exam_text);
+    }
+    // Bổ sung đáp án từ bảng đáp án cuối đề cho cả parser thường lẫn aiParser (chỉ điền vào câu đang trống).
+    if (exam_text && Array.isArray(parsed) && parsed.length > 0) {
       const ansKey = parseAnswerTable(exam_text);
-      if (ansKey && Object.keys(ansKey).length > 0 && Array.isArray(parsed)) {
+      if (ansKey && Object.keys(ansKey).length > 0) {
         parsed.forEach((q, idx) => {
           if (String(q.expected_answer ?? "").trim()) return;
           const k = q.ord != null ? String(q.ord) : String(idx + 1);
@@ -481,6 +502,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       q,
       ruleFindings,
       missingAnswer: ruleFindings.some((f) => f.category === "thieu_dap_an"),
+      noAnswer: ruleFindings.some((f) => f.category === "khong_kem_dap_an"),
       myCitations: citationsByQ.get(q.id) || null,
       isInsufficient: ruleFindings.some((f) => f.category === "noi_dung_chua_du" || f.category === "khong_phai_cau_hoi"),
       solver: null,
@@ -502,6 +524,19 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       }
       for (let i = 1; i < matched.length; i++) {
         matched[i].ruleFindings = matched[i].ruleFindings.filter((f) => f.category !== cat);
+        if (matched[i].ruleFindings.length === 0) {
+          matched[i].ruleFindings.push({
+            severity: "ok",
+            category: "on",
+            title: CATEGORY_TITLES.on,
+            evidence: "Chưa phát hiện vấn đề trong phạm vi rules lõi chung.",
+            fix_suggestion: "",
+            verification_method: "rule",
+            confidence: "vừa",
+            expected_answer: matched[i].q.expected_answer,
+            suggested_answer: "",
+          });
+        }
       }
     }
   }
@@ -530,6 +565,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
   let candidates = [];
   let deepSummary = null;
   let deepCrossUsed = false;
+  let sgkVerifyCostUSD = 0;
 
   // Chế độ Chuyên sâu: 2 model KHÁC NHAU giải MÙ cho mọi câu (trừ câu thiếu dữ liệu).
   // Nếu chỉ cấu hình cùng 1 model (VD cả primary và secondary đều là deepseek-chat), hạ về 1 model để tránh gọi lặp vô ích.
@@ -643,10 +679,11 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
         addUsage(usage, x.usage.adjudicator);
         if (sgkVerifyUsage.calls > 0) {
           addUsage(usage, sgkVerifyUsage);
+          sgkVerifyCostUSD = calcLlmCost(sgkVerifyUsage, cfg);
           recordCost({
             checkId: id, userId: check.user_id, model: `${cfg.provider}/${cfg.model}`,
             inputTokens: sgkVerifyUsage.inputTokens, outputTokens: sgkVerifyUsage.outputTokens,
-            cachedTokens: sgkVerifyUsage.cachedInputTokens, costUSD: calcLlmCost(sgkVerifyUsage, cfg),
+            cachedTokens: sgkVerifyUsage.cachedInputTokens, costUSD: sgkVerifyCostUSD,
           });
         }
         recordCost({
@@ -666,9 +703,11 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
             cachedTokens: x.usage.adjudicator.cachedInputTokens, costUSD: x.usage.adjudicator.costUSD,
           });
         }
-        const disagreements = x.rows.filter((r) => ["mismatch", "disagree", "partial", "model_error"].includes(r.cross?.verdict)).length;
+        const disagreements = x.rows.filter((r) => ["mismatch", "disagree", "partial", "model_error", "sgk_mismatch"].includes(r.cross?.verdict)).length;
         deepSummary = {
           mode: "cross-check",
+          same_provider: isSameProviderPair(x.models.primary, x.models.secondary),
+          secondary_source: deepCfg?.secondarySource || "deepseek",
           checked: selected.length,
           cross_checked: x.rows.length,
           disagreements,
@@ -690,22 +729,36 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
   }
 
   // Chế độ Tiêu chuẩn, hoặc Chuyên sâu bị hạ cấp do thiếu model thứ hai:
-  // giữ pipeline 1 model cũ, nhưng ngân sách câu của Chuyên sâu vẫn phủ tối đa.
+  // Khi có LLM_API_KEY, giải mù mọi câu đủ điều kiện trong ngân sách (trừ bài số học nhóm T
+  // đã được Python solver chứng minh khớp đáp án GV và không có nguồn SGK/cảnh báo cần đối chiếu).
+  // Trong chế độ Tiêu chuẩn, chỉ gọi lượt 2 counterArgue khi lời giải mù lệch GV, đề có trích dẫn SGK,
+  // tự luận hoặc có dấu hiệu mơ hồ/solver lệch (tiết kiệm ~50% lượt gọi ở các câu đúng).
   if (!deepCrossUsed) {
     let aiLeft = cfg.hasKey ? effectiveAiBudget : 0;
     for (const it of phase1Items) {
       const q = it.q;
       if (it.isInsufficient) { setAi.run(0, "khong_du_du_lieu", q.id); continue; }
       if (!cfg.hasKey) { setAi.run(0, (deep && !deepCfg?.secondary?.hasKey) ? "thieu_model_doi_chieu" : "chua_cau_hinh_key", q.id); continue; }
+      const qKind = resolveQuestionKind(q, check);
       const expNorm = normAnsLetter(q.expected_answer);
       const needArgue = Boolean(it.solver?.matchLetter && expNorm && it.solver.matchLetter !== expNorm);
       const needQuestionCheck = it.ruleFindings.some((f) => f.category === "cau_chu");
       const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an")) || (hasAns && it.missingAnswer);
       const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
-      const wantDeep = deep && aiLeft > 0;
-      if (!(needArgue || needQuestionCheck || lowConf || wantDeep || hasCitations)) { setAi.run(0, "khong_can_ai", q.id); continue; }
+      const solverVerifiedExact = !deep
+        && check.group_kind === "T"
+        && qKind === "mcq"
+        && it.solver
+        && typeof it.solver.value === "number"
+        && !it.solver.unavailable
+        && Boolean(it.solver.matchLetter && expNorm && it.solver.matchLetter === expNorm);
+      if (solverVerifiedExact && !hasCitations && !needQuestionCheck && !lowConf && !it.noAnswer) {
+        setAi.run(0, "khong_can_ai", q.id);
+        continue;
+      }
       if (aiLeft <= 0) { setAi.run(0, "het_ngan_sach_ai", q.id); continue; }
       aiLeft--;
+      it._aiMeta = { qKind, needArgue, needQuestionCheck, lowConf, hasCitations };
       candidates.push(it);
     }
 
@@ -714,15 +767,33 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       progress: candidates.length ? 60 : 90,
     });
     const phase2Res = await mapLimit(candidates, llmConc, async (it) => {
-      const hasOpts = [it.q.opt_a, it.q.opt_b, it.q.opt_c, it.q.opt_d].some((o) => String(o ?? "").trim() !== "");
-      const isEssayQ = check.question_format === "essay" || (check.question_format === "mixed" && !hasOpts);
-      const blind = await solveBlind(it.q, it.myCitations, null, undefined, { isEssay: isEssayQ });
+      const meta = it._aiMeta || {};
+      const qKind = meta.qKind || resolveQuestionKind(it.q, check);
+      const isFreeForm = qKind === "essay" || qKind === "short_answer";
+      const blind = await solveBlind(it.q, it.myCitations, null, undefined, { isEssay: isFreeForm, questionKind: qKind });
       let llm = null;
+      let calledArgue = false;
       if (!blind?.status) {
         if (it.q.expected_answer) {
-          llm = await counterArgue(it.q, blind.answer || "", it.myCitations);
-          if (llm && typeof llm === "object" && llm.isQuestion === undefined && typeof blind?.isQuestion === "boolean") {
-            llm.isQuestion = blind.isQuestion;
+          const blindMatchesTeacher = qKind !== "essay"
+            && Boolean(blind.answer)
+            && answersMatch(blind.answer, it.q.expected_answer, qKind);
+          const shouldArgue = deep
+            || !blindMatchesTeacher
+            || meta.hasCitations
+            || meta.needArgue
+            || meta.needQuestionCheck
+            || meta.lowConf
+            || qKind === "essay";
+          if (shouldArgue) {
+            calledArgue = true;
+            llm = await counterArgue(it.q, blind.answer || "", it.myCitations);
+            if (llm && typeof llm === "object" && llm.isQuestion === undefined && typeof blind?.isQuestion === "boolean") {
+              llm.isQuestion = blind.isQuestion;
+            }
+          } else if (typeof blind?.isQuestion === "boolean") {
+            // Đáp án mù khớp GV và không có nguồn SGK/cảnh báo cần phản biện -> giữ nguyên ok nhưng truyền isQuestion.
+            llm = { isQuestion: blind.isQuestion };
           }
         } else {
           llm = blind;
@@ -736,7 +807,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       delFins.run(it.q.id);
       writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, { solver: it.solver, llm, citations: it.myCitations }));
       const blindOk = Boolean(blind && !blind.status);
-      const argueOk = !it.q.expected_answer || Boolean(llm && !llm.status);
+      const argueOk = !calledArgue || Boolean(llm && !llm.status);
       if (blindOk && argueOk) {
         setAi.run(1, null, it.q.id);
       } else {
@@ -758,7 +829,10 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
   const aiSkipped = allQuestions.length - aiCheckedCount;
   // Ghi log chi phí AI (T18). costUSD = 0 nếu chưa điền giá.
   const costUSD = deepCrossUsed
-    ? (deepSummary?.usage_by_model?.primary?.costUSD || 0) + (deepSummary?.usage_by_model?.secondary?.costUSD || 0) + (deepSummary?.usage_by_model?.adjudicator?.costUSD || 0)
+    ? (deepSummary?.usage_by_model?.primary?.costUSD || 0)
+      + (deepSummary?.usage_by_model?.secondary?.costUSD || 0)
+      + (deepSummary?.usage_by_model?.adjudicator?.costUSD || 0)
+      + sgkVerifyCostUSD
     : calcLlmCost(usage, cfg);
   if (!deepCrossUsed) {
     recordCost({
@@ -1064,9 +1138,10 @@ export function getResults(req, res, next) {
       byQ.get(c.question_id)?.citations.push(c);
     }
     // Đối chiếu chéo: chỉ trả dữ liệu thật đã lưu, không suy diễn thêm.
-    for (const c of db.prepare(
+    const crossRows = db.prepare(
       "SELECT question_id, primary_model, secondary_model, primary_status, primary_answer, primary_reasoning, secondary_status, secondary_answer, secondary_reasoning, expected_answer, code_answer, verdict, severity, evidence, adjudicator_model, adjudicator_verdict FROM ai_cross_checks WHERE check_id=?"
-    ).all(id)) {
+    ).all(id);
+    for (const c of crossRows) {
       const q = byQ.get(c.question_id);
       if (q) q.ai_cross_check = c;
     }
@@ -1084,6 +1159,12 @@ export function getResults(req, res, next) {
         q.rag_reason = "Không tìm thấy đoạn SGK đủ tin cậy cho câu này — KHÔNG có trích dẫn.";
       }
     }
+    const isDeep = check.level_expect === "deep";
+    const deepDowngraded = Boolean(isDeep && check.status === "done" && crossRows.length === 0 && stats.ai_checked > 0);
+    const aiSameProvider = crossRows.length > 0 && isSameProviderPair(crossRows[0].primary_model, crossRows[0].secondary_model);
+    const aiMode = isDeep
+      ? (crossRows.length > 0 ? "cross-check" : (stats.ai_checked > 0 ? "deep-single-model" : "rules-only"))
+      : (stats.ai_checked > 0 ? "standard" : "rules-only");
     res.json({
       check,
       questions: [...byQ.values()],
@@ -1091,6 +1172,9 @@ export function getResults(req, res, next) {
       question_stats: stats,
       progress: { done, total: questions.length, ai_done: stats.ai_checked, ai_total: questions.length },
       rag_enabled: ragOn,
+      ai_mode: aiMode,
+      deep_downgraded: deepDowngraded,
+      ai_same_provider: aiSameProvider,
     });
   } catch (e) { next(e); }
 }
@@ -1163,11 +1247,19 @@ export function getReport(req, res, next) {
       disagreements: crossRows.filter((r) => r.verdict === "disagree").length,
       partial: crossRows.filter((r) => r.verdict === "partial").length,
       model_errors: crossRows.filter((r) => r.verdict === "model_error").length,
+      sgk_mismatches: crossRows.filter((r) => r.verdict === "sgk_mismatch").length,
       adjudicated: crossRows.filter((r) => r.adjudicator_verdict).length,
     };
+    const aiCheckedN = questions.filter((q) => Number(q.ai_checked ?? 0) === 1).length;
+    const isDeepCheck = check.level_expect === "deep";
+    const deepDowngraded = Boolean(isDeepCheck && check.status === "done" && crossRows.length === 0 && aiCheckedN > 0);
+    const aiSameProvider = crossRows.length > 0 && isSameProviderPair(crossRows[0].primary_model, crossRows[0].secondary_model);
+    const reportAiMode = isDeepCheck
+      ? (crossRows.length > 0 ? "cross-check" : (aiCheckedN > 0 ? "deep-single-model" : "rules-only"))
+      : (aiCheckedN > 0 ? "standard" : "rules-only");
     const reportModel = crossRows.length > 0 && (crossRows[0].primary_model || crossRows[0].secondary_model)
       ? `${crossRows[0].primary_model || "model-1"} + ${crossRows[0].secondary_model || "model-2"}`
-      : (cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only");
+      : (aiCheckedN > 0 && cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only");
     let matrixSummary = null;
     if (check.matrix_summary) {
       try { matrixSummary = JSON.parse(check.matrix_summary); } catch { matrixSummary = null; }
@@ -1190,12 +1282,22 @@ export function getReport(req, res, next) {
       // Phủ kín AI — báo cáo E in để GV biết đề đã kiểm tới đâu.
       ai_coverage: {
         total_questions: nQ,
-        ai_checked: questions.filter((q) => Number(q.ai_checked ?? 0) === 1).length,
-        ai_skipped: questions.filter((q) => Number(q.ai_checked ?? 0) !== 1).length,
+        ai_checked: aiCheckedN,
+        ai_skipped: nQ - aiCheckedN,
+        ai_mode: reportAiMode,
+        deep_downgraded: deepDowngraded,
+        ...(deepDowngraded ? { downgrade_reason: "thieu_model_doi_chieu" } : {}),
+        same_provider: aiSameProvider,
         skip_reasons: skipReasons,
         cross_check: crossCoverage,
       },
-      scope_note: scopeNote(check),
+      scope_note: scopeNote(check, {
+        crossChecked: crossRows.length,
+        aiChecked: aiCheckedN,
+        sameProvider: aiSameProvider,
+        primaryModel: crossRows[0]?.primary_model || "",
+        secondaryModel: crossRows[0]?.secondary_model || "",
+      }),
       model: reportModel,
       generated_at: new Date().toISOString(),
     });
@@ -1252,8 +1354,10 @@ export function getMe(req, res, next) {
           used_this_month: 0,
           quota_left: null,
           unlimited: true,
+          deep_allowed: true,
           byod_count: 0,
         },
+        deep_free_allowed: process.env.DEEP_FREE_ALLOWED === "1",
         ai_cost: totalCost(null),
       });
     }
@@ -1262,10 +1366,13 @@ export function getMe(req, res, next) {
     const quota = Number(u.monthly_quota ?? freeQuota());
     const used = Number(u.used_this_month ?? 0);
     const premium = String(u.plan || "free").toLowerCase() === "premium" || quotaUnlimited();
+    const deepFreeAllowed = process.env.DEEP_FREE_ALLOWED === "1";
+    const deepAllowed = !authRequired() || premium || (u.role || "teacher") === "admin" || req?.user?.role === "admin" || deepFreeAllowed;
     const byodCount = db.prepare("SELECT COUNT(*) AS c FROM textbooks WHERE user_id=?").get(u.id).c || 0;
     res.json({
       authenticated: isAuth,
       auth_required: authRequired(),
+      deep_free_allowed: deepFreeAllowed,
       user: {
         id: u.id,
         email: u.email || null,
@@ -1277,6 +1384,7 @@ export function getMe(req, res, next) {
         // FE dùng để hiện banner upsell + chặn sớm trước khi gọi API.
         quota_left: premium ? null : Math.max(0, quota - used),
         unlimited: premium,
+        deep_allowed: deepAllowed,
         byod_count: byodCount,
       },
       ai_cost: totalCost(req?.user?.role === "admin" ? null : userId), // T18: chi phí AI của user (admin xem toàn hệ thống)
@@ -1292,11 +1400,34 @@ function guessGroup(subject = "") {
   return "H";
 }
 
-function scopeNote(check) {
+function scopeNote(check, meta = {}) {
   if (!check) return "";
-  if (check.level_expect === "deep") return "Chuyên sâu: 2 model giải mù độc lập từng câu, đối chiếu chéo với đáp án GV; lệch chỉ là cảnh báo review kèm bằng chứng, giáo viên quyết định cuối cùng.";
-  if (check.group_kind === "T") return "Nhóm tính toán: đáp án số đã đối chiếu bằng solver sandbox (computed) + rules; LLM chỉ phản biện khi lệch.";
-  if (check.group_kind === "N") return "Nhóm ngôn ngữ/quy tắc: chỉ kiểm cấu trúc và lỗi cơ bản (rule), tối đa Nên xem — không kết luận nghĩa văn chương.";
-  return "Nhóm hiểu/nhận định: AI chỉ gợi ý (llm-suggest), CHƯA thể kết luận — giáo viên quyết định cuối cùng.";
+  const { crossChecked = 0, aiChecked = 0, sameProvider = false, primaryModel = "", secondaryModel = "" } = meta;
+  if (check.level_expect === "deep") {
+    if (crossChecked > 0) {
+      if (sameProvider) {
+        const pair = [primaryModel, secondaryModel].filter(Boolean).join(" + ");
+        return `Chuyên sâu (đối chiếu 2 model cùng hãng${pair ? `: ${pair}` : ""}): 2 model giải mù độc lập từng câu, đối chiếu chéo với đáp án GV; lệch chỉ là cảnh báo review kèm bằng chứng, giáo viên quyết định cuối cùng.`;
+      }
+      return "Chuyên sâu: 2 model giải mù độc lập từng câu, đối chiếu chéo với đáp án GV; lệch chỉ là cảnh báo review kèm bằng chứng, giáo viên quyết định cuối cùng.";
+    }
+    if (aiChecked > 0) {
+      return "Chuyên sâu (hạ cấp 1 AI do chưa cấu hình model đối chiếu thứ hai): 1 model AI giải mù và phản biện từng câu; kết quả chỉ mang tính gợi ý để giáo viên quyết định cuối cùng.";
+    }
+    return "Chuyên sâu (chỉ chạy quy tắc tự động — chưa có kết quả AI): hệ thống chỉ kiểm tra cấu trúc và tính toán cục bộ, chưa đối chiếu bằng AI.";
+  }
+  if (check.group_kind === "T") {
+    return aiChecked > 0
+      ? "Tiêu chuẩn (Nhóm tính toán): đối chiếu đáp án số bằng solver sandbox (computed) + rules; câu lý thuyết/bài toán lời văn được AI giải mù và phản biện khi lệch hoặc có nguồn SGK."
+      : "Nhóm tính toán: đáp án số đã đối chiếu bằng solver sandbox (computed) + rules; chưa chạy phân tích AI.";
+  }
+  if (check.group_kind === "N") {
+    return aiChecked > 0
+      ? "Tiêu chuẩn (Nhóm ngôn ngữ/quy tắc): kiểm tra cấu trúc (rule) kết hợp 1 model AI giải mù và phản biện khi phát hiện lệch đáp án hoặc có nguồn SGK — tối đa Nên xem, giáo viên quyết định cuối cùng."
+      : "Nhóm ngôn ngữ/quy tắc: chỉ kiểm cấu trúc và lỗi cơ bản (rule), tối đa Nên xem — không kết luận nghĩa văn chương.";
+  }
+  return aiChecked > 0
+    ? "Tiêu chuẩn (Nhóm hiểu/nhận định): kiểm tra cấu trúc (rule) kết hợp 1 model AI giải mù (llm-suggest), CHƯA thể kết luận — giáo viên quyết định cuối cùng."
+    : "Nhóm hiểu/nhận định: chỉ kiểm tra quy tắc cấu trúc (rule) — giáo viên quyết định cuối cùng.";
 }
 

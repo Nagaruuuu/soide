@@ -6,6 +6,9 @@ import { sanitizeForSolving, assertBlind, buildSolverUser, SOLVER_SYSTEM } from 
 import { referencesBlock, questionTextOf } from "../knowledge/attach.js";
 import { solveNumeric, optNumber } from "../solver/solver.js";
 import { mapLimit } from "../util/mapLimit.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
+
+const DEEP_SOLVER_HASH = hashPromptTemplate(SOLVER_SYSTEM);
 
 export function solveConfig() {
   const base = aiConfig();
@@ -88,6 +91,27 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
   if (Math.ceil((SOLVER_SYSTEM.length + user.length) / 4) > cfg.maxInputTokens) {
     return { error: aiError("INPUT_TOO_LONG", "Prompt vượt giới hạn token.", 413, false), usage, skipped: { questionNumber: num, reason: "Prompt vượt LLM_MAX_INPUT_TOKENS." } };
   }
+  const cacheMode = `deep-solve:${sanitized.scope?.questionType || "choice"}`;
+  const cacheModel = cfg?.model || provider?.name || "";
+  const cacheKey = buildQuestionCacheKey({
+    mode: cacheMode,
+    provider: cfg?.provider || provider?.name || "",
+    model: cacheModel,
+    promptHash: DEEP_SOLVER_HASH,
+    question: sanitized.question,
+    citations,
+  });
+  const cached = getCachedAiResult(cacheKey);
+  if (cached) {
+    const parsedCached = { ...cached };
+    delete parsedCached.usage;
+    if (num != null) parsedCached.questionNumber = num;
+    const { solution, codeChecked } = await codeVerify(parsedCached, sanitized.question, codeResult);
+    return {
+      solution: { ...solution, questionNumber: num ?? solution.questionNumber, codeChecked },
+      usage: cached.usage || { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, cacheHit: true },
+    };
+  }
   try {
     const res = await callAttempt(provider, user, cfg);
     addUsage(usage, res);
@@ -101,6 +125,9 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
         addUsage(usage, retry);
         parsed = parseSolutionResponse(retry.text);
       } else throw e;
+    }
+    if (parsed.status !== "failed") {
+      setCachedAiResult(cacheKey, { model: cacheModel, mode: cacheMode, result: parsed });
     }
     if (num != null) parsed.questionNumber = num;
     const { solution, codeChecked } = await codeVerify(parsed, sanitized.question, codeResult);

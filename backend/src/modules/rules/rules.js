@@ -130,7 +130,7 @@ export const CATEGORY_TITLES = {
   ai_cross_disagree: "2 AI cho kết quả khác nhau — cần GV xem lại",
   ai_cross_partial: "1 AI giải khác đáp án GV — cần đối chiếu thêm",
   ai_cross_suggest: "Gợi ý đáp án từ đối chiếu 2 AI",
-  ai_cross_model_error: "Lỗi kết nối mô hình AI khi đối chiếu chéo",
+  ai_cross_model_error: "AI lệch nhưng solver code khớp GV",
   ai_cross_needs_review: "Đối chiếu 2 AI chưa đủ chắc chắn — cần GV xem lại",
   ai_cross_essay_ok: "2 AI đã xác nhận câu tự luận hợp lệ",
   ai_solution_mismatch: "Lời giải độc lập khác đáp án dự kiến",

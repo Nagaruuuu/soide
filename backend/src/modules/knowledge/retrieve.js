@@ -150,15 +150,10 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
   const q = String(query ?? "").trim();
   if (!q) return { status: "no_reference_found", reason: "Câu truy vấn rỗng.", citations: [] };
 
-  const effEmbed = { ...embedConfig(), ...(embedCfg || {}) };
+  const effEmbed = { ...embedConfig(), ...(embedCfg || {}), useCache: true };
   const activeProvider = String(effEmbed.provider || "hash").toLowerCase();
-  const { vectors } = await embedTexts([q], effEmbed);
-  const qv = vectors[0];
-  if (!qv || !qv.length) {
-    return { status: "no_reference_found", reason: "Không lấy được vector câu hỏi.", citations: [] };
-  }
 
-  // ---- Pha 1: chấm điểm CHỈ trên vector, KHÔNG kéo cột content ----
+  // ---- Pha 1: kiểm tra xem có sách khớp môn/lớp/bộ TRƯỚC khi gọi embedding API ----
   let cand = _rows;
   let truncated = false;
   if (!cand) {
@@ -171,6 +166,12 @@ export async function retrieve({ query = "", subject, grade, bookSeries, userId 
       ? "Không có tài liệu cùng môn/lớp/bộ sách."
       : "Chưa nạp tài liệu nào vào kho SGK.";
     return { status: "no_reference_found", reason: msg, citations: [] };
+  }
+
+  const { vectors } = await embedTexts([q], effEmbed);
+  const qv = vectors[0];
+  if (!qv || !qv.length) {
+    return { status: "no_reference_found", reason: "Không lấy được vector câu hỏi.", citations: [] };
   }
   const hits = [];
   let scratch = null;
@@ -284,7 +285,7 @@ export async function retrieveMany({ items = [], subject, grade, bookSeries, use
     return out;
   }
 
-  const effEmbed = { ...embedConfig(), ...(embedCfg || {}) };
+  const effEmbed = { ...embedConfig(), ...(embedCfg || {}), useCache: true };
   const activeProvider = String(effEmbed.provider || "hash").toLowerCase();
   const { vectors } = await embedTexts(list.map((it) => String(it.text)), effEmbed);
   const qs = vectors || [];

@@ -3,7 +3,7 @@
 // Đổi lại, nó chỉ được trả 1 trong 3 kết luận và bắt buộc dẫn nguồn nếu có.
 import { estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup } from "../llm/cache.js";
 import { SCHEMA_ADJUDICATOR } from "../llm/schemas.js";
 
 export const ADJUDICATOR_SYSTEM = [
@@ -112,51 +112,55 @@ export async function adjudicate({ question, primary, secondary, expectedAnswer,
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  const prompt = adjudicatorPrompt({ question, primary, secondary, expectedAnswer, citations });
-  const callUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
-  const addU = (r) => {
-    callUsage.inputTokens += r?.inputTokens || estimateTokens(prompt.system + prompt.user);
-    callUsage.outputTokens += r?.outputTokens || 0;
-    callUsage.cachedInputTokens += r?.cachedInputTokens || 0;
-    callUsage.latencyMs += r?.latencyMs || 0;
-    callUsage.calls += 1;
-  };
-  try {
-    let r = await callAttempt(provider, prompt.system, prompt.user, cfg);
-    addU(r);
-    let obj;
+  return withInflightDedup(cacheKey, async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) return cachedAgain;
+    const prompt = adjudicatorPrompt({ question, primary, secondary, expectedAnswer, citations });
+    const callUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+    const addU = (r) => {
+      callUsage.inputTokens += r?.inputTokens || estimateTokens(prompt.system + prompt.user);
+      callUsage.outputTokens += r?.outputTokens || 0;
+      callUsage.cachedInputTokens += r?.cachedInputTokens || 0;
+      callUsage.latencyMs += r?.latencyMs || 0;
+      callUsage.calls += r?.calls ?? 1;
+    };
     try {
-      obj = parseJsonLoose(r.text);
-    } catch {
-      // Fresh timeout cho lượt retry
-      r = await callAttempt(
-        provider,
-        prompt.system,
-        prompt.user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.",
-        cfg
-      );
+      let r = await callAttempt(provider, prompt.system, prompt.user, cfg);
       addU(r);
-      obj = parseJsonLoose(r.text);
+      let obj;
+      try {
+        obj = parseJsonLoose(r.text);
+      } catch {
+        // Fresh timeout cho lượt retry
+        r = await callAttempt(
+          provider,
+          prompt.system,
+          prompt.user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.",
+          cfg
+        );
+        addU(r);
+        obj = parseJsonLoose(r.text);
+      }
+      const verdict = ["teacher_correct", "alternative_correct", "inconclusive"].includes(obj?.verdict)
+        ? obj.verdict
+        : "inconclusive";
+      const resultObj = {
+        verdict,
+        evidence_vi: String(obj?.evidence_vi || "").slice(0, 1800),
+        citation: String(obj?.citation || "").slice(0, 120),
+        suggested_answer: verdict === "alternative_correct" ? normSuggested(obj?.suggested_answer, { isEssay }) : "",
+        usage: callUsage,
+      };
+      setCachedAiResult(cacheKey, { model: cacheModel, mode: "adjudicate", result: resultObj });
+      return resultObj;
+    } catch (e) {
+      return {
+        verdict: "inconclusive",
+        evidence_vi: "Trọng tài không đưa ra được kết luận.",
+        suggested_answer: "",
+        usage: callUsage.calls > 0 ? callUsage : null,
+        error_code: e?.code || (e?.message === "ADJUDICATOR_BAD_JSON" ? "ADJUDICATOR_BAD_JSON" : "ADJUDICATOR_ERROR"),
+      };
     }
-    const verdict = ["teacher_correct", "alternative_correct", "inconclusive"].includes(obj?.verdict)
-      ? obj.verdict
-      : "inconclusive";
-    const resultObj = {
-      verdict,
-      evidence_vi: String(obj?.evidence_vi || "").slice(0, 1800),
-      citation: String(obj?.citation || "").slice(0, 120),
-      suggested_answer: verdict === "alternative_correct" ? normSuggested(obj?.suggested_answer, { isEssay }) : "",
-      usage: callUsage,
-    };
-    setCachedAiResult(cacheKey, { model: cacheModel, mode: "adjudicate", result: resultObj });
-    return resultObj;
-  } catch (e) {
-    return {
-      verdict: "inconclusive",
-      evidence_vi: "Trọng tài không đưa ra được kết luận.",
-      suggested_answer: "",
-      usage: callUsage.calls > 0 ? callUsage : null,
-      error_code: e?.code || (e?.message === "ADJUDICATOR_BAD_JSON" ? "ADJUDICATOR_BAD_JSON" : "ADJUDICATOR_ERROR"),
-    };
-  }
+  });
 }

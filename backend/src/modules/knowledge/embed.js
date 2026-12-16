@@ -2,6 +2,7 @@
 // 0đ, đủ cho pilot; "gemini": ngữ nghĩa thật, tốn phí; "mock": test.
 // Không lộ key ra frontend — mọi gọi ở server.
 import { aiError, withTimeout } from "../aiReview/provider.js";
+import { buildEmbedCacheKey, getCachedEmbedding, setCachedEmbedding } from "../llm/cache.js";
 
 export const EMBED_DIM = 512;
 
@@ -202,8 +203,47 @@ export async function embedTexts(texts = [], cfg = embedConfig()) {
     return { vectors: texts.map((t) => hashEmbed(t)), costUSD: 0, chars: totalChars, engine: "hash" };
   }
   if (cfg.provider === "gemini") {
+    if (cfg.useCache && texts.length) {
+      const vectors = new Array(texts.length);
+      const missMap = new Map(); // cacheKey -> { text, indices: number[] }
+      let cacheHits = 0;
+      for (let i = 0; i < texts.length; i++) {
+        const t = String(texts[i] ?? "");
+        const ck = buildEmbedCacheKey({ provider: "gemini", model: cfg.model, dim: EMBED_DIM, text: t });
+        const hit = getCachedEmbedding(ck);
+        if (hit) {
+          vectors[i] = hit;
+          cacheHits++;
+        } else {
+          let entry = missMap.get(ck);
+          if (!entry) {
+            entry = { key: ck, text: t, indices: [] };
+            missMap.set(ck, entry);
+          }
+          entry.indices.push(i);
+        }
+      }
+      const misses = [...missMap.values()];
+      let billedChars = 0;
+      if (misses.length) {
+        const r = await geminiEmbed(misses.map((m) => m.text), cfg);
+        billedChars = r.chars;
+        misses.forEach((m, idx) => {
+          const vec = r.vectors[idx];
+          setCachedEmbedding(m.key, { model: cfg.model, vector: vec });
+          for (const origIdx of m.indices) vectors[origIdx] = vec;
+        });
+      }
+      return {
+        vectors,
+        chars: billedChars,
+        costUSD: (billedChars / 1000) * cfg.pricePer1kChars,
+        engine: `gemini/${cfg.model}`,
+        cacheHits,
+      };
+    }
     const r = await geminiEmbed(texts, cfg);
-    return { ...r, costUSD: (r.chars / 1000) * cfg.pricePer1kChars, engine: `gemini/${cfg.model}` };
+    return { ...r, costUSD: (r.chars / 1000) * cfg.pricePer1kChars, engine: `gemini/${cfg.model}`, cacheHits: 0 };
   }
   throw aiError("BAD_CONFIG", `EMBED_PROVIDER "${cfg.provider}" không hỗ trợ (hash|gemini|mock).`, 400, false);
 }

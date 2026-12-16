@@ -9,7 +9,7 @@
 //    kèm mã lỗi để GV biết là "chưa thể kết luận" chứ không phải "đã kiểm".
 import { aiError, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "./cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup } from "./cache.js";
 import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
 import { requestProviderJSON, fullJitterBackoff, getProviderPacer } from "./transport.js";
 import { SCHEMA_SOLVER_MCQ, SCHEMA_SOLVER_TRUE_FALSE, SCHEMA_SOLVER_ESSAY, SCHEMA_ARGUE } from "./schemas.js";
@@ -237,35 +237,39 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  const usageAcc = emptyUsage();
-  try {
-    const out = await withRetry(async (acc) => {
-      const p = solverPrompt(question, citations, refsBlock, { isEssay: isFreeForm, questionKind: kind });
-      const { signal, done } = withTimeout(cfg.timeoutMs);
-      try {
-        const responseSchema = isTrueFalse
-          ? SCHEMA_SOLVER_TRUE_FALSE
-          : (isFreeForm ? SCHEMA_SOLVER_ESSAY : SCHEMA_SOLVER_MCQ);
-        const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
-        const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
-        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg, responseSchema, thinkingBudget });
-        addUsage(acc, r);
-        const validated = isTrueFalse
-          ? validateTrueFalseSolverJSON(r.text)
-          : (isFreeForm ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text));
-        return {
-          ...validated,
-          usage: { ...acc },
-        };
-      } finally {
-        done();
-      }
-    }, 2, usageAcc, cfg.provider);
-    setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
-    return out;
-  } catch (e) {
-    return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
-  }
+  return withInflightDedup(cacheKey, async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) return cachedAgain;
+    const usageAcc = emptyUsage();
+    try {
+      const out = await withRetry(async (acc) => {
+        const p = solverPrompt(question, citations, refsBlock, { isEssay: isFreeForm, questionKind: kind });
+        const { signal, done } = withTimeout(cfg.timeoutMs);
+        try {
+          const responseSchema = isTrueFalse
+            ? SCHEMA_SOLVER_TRUE_FALSE
+            : (isFreeForm ? SCHEMA_SOLVER_ESSAY : SCHEMA_SOLVER_MCQ);
+          const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+          const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+          const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg, responseSchema, thinkingBudget });
+          addUsage(acc, r);
+          const validated = isTrueFalse
+            ? validateTrueFalseSolverJSON(r.text)
+            : (isFreeForm ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text));
+          return {
+            ...validated,
+            usage: { ...acc },
+          };
+        } finally {
+          done();
+        }
+      }, 2, usageAcc, cfg.provider);
+      setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
+      return out;
+    } catch (e) {
+      return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
+    }
+  });
 }
 
 export async function counterArgue(question, solverAns, citations = null, refsBlock = null, cfg = llmConfig()) {
@@ -281,44 +285,48 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  const usageAcc = emptyUsage();
-  const hasOpts = [question?.opt_a, question?.opt_b, question?.opt_c, question?.opt_d, question?.opt_e, question?.opt_f]
-    .some((o) => String(o ?? "").trim() !== "");
-  try {
-    const out = await withRetry(async (acc) => {
-      const p = arguePrompt(question, solverAns, citations, refsBlock);
-      const { signal, done } = withTimeout(cfg.timeoutMs);
-      try {
-        const thinkEnv = process.env.GEMINI_ARGUE_THINKING_BUDGET;
-        const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
-        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg, responseSchema: SCHEMA_ARGUE, thinkingBudget });
-        addUsage(acc, r);
-        const finding = validateFindingJSON(r.text);
-        const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();
-        let suggestedAnswer = "";
-        if (rawSa !== "") {
-          if (question?.question_kind === "true_false") {
-            suggestedAnswer = normalizeTrueFalseAnswer(rawSa) || rawSa.slice(0, 400);
-          } else if (hasOpts) {
-            suggestedAnswer = normLetter(rawSa) || "";
-          } else {
-            suggestedAnswer = rawSa.slice(0, 400);
+  return withInflightDedup(cacheKey, async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) return cachedAgain;
+    const usageAcc = emptyUsage();
+    const hasOpts = [question?.opt_a, question?.opt_b, question?.opt_c, question?.opt_d, question?.opt_e, question?.opt_f]
+      .some((o) => String(o ?? "").trim() !== "");
+    try {
+      const out = await withRetry(async (acc) => {
+        const p = arguePrompt(question, solverAns, citations, refsBlock);
+        const { signal, done } = withTimeout(cfg.timeoutMs);
+        try {
+          const thinkEnv = process.env.GEMINI_ARGUE_THINKING_BUDGET;
+          const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+          const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg, responseSchema: SCHEMA_ARGUE, thinkingBudget });
+          addUsage(acc, r);
+          const finding = validateFindingJSON(r.text);
+          const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();
+          let suggestedAnswer = "";
+          if (rawSa !== "") {
+            if (question?.question_kind === "true_false") {
+              suggestedAnswer = normalizeTrueFalseAnswer(rawSa) || rawSa.slice(0, 400);
+            } else if (hasOpts) {
+              suggestedAnswer = normLetter(rawSa) || "";
+            } else {
+              suggestedAnswer = rawSa.slice(0, 400);
+            }
           }
+          return {
+            ...finding,
+            suggested_answer: suggestedAnswer,
+            usage: { ...acc },
+          };
+        } finally {
+          done();
         }
-        return {
-          ...finding,
-          suggested_answer: suggestedAnswer,
-          usage: { ...acc },
-        };
-      } finally {
-        done();
-      }
-    }, 2, usageAcc, cfg.provider);
-    setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
-    return out;
-  } catch (e) {
-    return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
-  }
+      }, 2, usageAcc, cfg.provider);
+      setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
+      return out;
+    } catch (e) {
+      return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
+    }
+  });
 }
 
 function fallbackResult(e, note) {

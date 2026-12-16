@@ -6,7 +6,7 @@ import { sanitizeForSolving, assertBlind, buildSolverUser, SOLVER_SYSTEM } from 
 import { referencesBlock, questionTextOf } from "../knowledge/attach.js";
 import { solveNumeric, optNumber } from "../solver/solver.js";
 import { mapLimit } from "../util/mapLimit.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup } from "../llm/cache.js";
 import { SCHEMA_INDEPENDENT_SOLVER } from "../llm/schemas.js";
 
 const DEEP_SOLVER_HASH = hashPromptTemplate(SOLVER_SYSTEM);
@@ -124,32 +124,45 @@ export async function solveOne({ question, scope = {}, provider, cfg = solveConf
       usage: cached.usage || { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, cacheHit: true },
     };
   }
-  try {
-    const res = await callAttempt(provider, user, cfg);
-    addUsage(usage, res);
-    let parsed;
+  return withInflightDedup(cacheKey, async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) {
+      const parsedCached = { ...cachedAgain };
+      delete parsedCached.usage;
+      if (num != null) parsedCached.questionNumber = num;
+      const { solution, codeChecked } = await codeVerify(parsedCached, sanitized.question, codeResult);
+      return {
+        solution: { ...solution, questionNumber: num ?? solution.questionNumber, codeChecked },
+        usage: cachedAgain.usage || { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, cacheHit: true },
+      };
+    }
     try {
-      parsed = parseSolutionResponse(res.text);
+      const res = await callAttempt(provider, user, cfg);
+      addUsage(usage, res);
+      let parsed;
+      try {
+        parsed = parseSolutionResponse(res.text);
+      } catch (e) {
+        if (e.code === "LLM_BAD_JSON") {
+          // Fresh timeout cho lượt retry
+          const retry = await callAttempt(provider, user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.", cfg);
+          addUsage(usage, retry);
+          parsed = parseSolutionResponse(retry.text);
+        } else throw e;
+      }
+      if (parsed.status !== "failed") {
+        setCachedAiResult(cacheKey, { model: cacheModel, mode: cacheMode, result: parsed });
+      }
+      if (num != null) parsed.questionNumber = num;
+      const { solution, codeChecked } = await codeVerify(parsed, sanitized.question, codeResult);
+      return {
+        solution: { ...solution, questionNumber: num ?? solution.questionNumber, codeChecked },
+        usage,
+      };
     } catch (e) {
-      if (e.code === "LLM_BAD_JSON") {
-        // Fresh timeout cho lượt retry
-        const retry = await callAttempt(provider, user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.", cfg);
-        addUsage(usage, retry);
-        parsed = parseSolutionResponse(retry.text);
-      } else throw e;
+      return { error: e, usage };
     }
-    if (parsed.status !== "failed") {
-      setCachedAiResult(cacheKey, { model: cacheModel, mode: cacheMode, result: parsed });
-    }
-    if (num != null) parsed.questionNumber = num;
-    const { solution, codeChecked } = await codeVerify(parsed, sanitized.question, codeResult);
-    return {
-      solution: { ...solution, questionNumber: num ?? solution.questionNumber, codeChecked },
-      usage,
-    };
-  } catch (e) {
-    return { error: e, usage };
-  }
+  });
 }
 
 function addUsage(acc, res = {}) {

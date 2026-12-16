@@ -7,10 +7,11 @@
 //    trong ai_cost_log là con số thật — T21 dùng nó để chốt giá.
 // 3. Fail-soft: lỗi AI không được làm sập cả đợt, chỉ trả `status:"fallback"`
 //    kèm mã lỗi để GV biết là "chưa thể kết luận" chứ không phải "đã kiểm".
-import { aiError, estimateTokens, withTimeout } from "../aiReview/provider.js";
+import { aiError, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
 import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "./cache.js";
 import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
+import { requestProviderJSON, fullJitterBackoff, getProviderPacer } from "./transport.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
@@ -143,129 +144,37 @@ export function arguePrompt(q, solverAns, citations = null, refsBlock = null) {
   };
 }
 
-// ---- Gọi Gemini hoặc DeepSeek thật ----
-export async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig() } = {}) {
+// ---- Gọi Gemini hoặc DeepSeek thật qua lớp transport thống nhất ----
+export async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig(), responseSchema = null, thinkingBudget = undefined, thinkingLevel = undefined } = {}) {
   if (!cfg.hasKey) {
     throw aiError("NO_KEY", "Chưa cấu hình LLM_API_KEY — chỉ dùng rules.", 400, false);
   }
-  const doFetch = cfg.fetch || globalThis.fetch;
-  if (typeof doFetch !== "function") {
-    throw aiError("LLM_API_ERROR", "Môi trường không có fetch.", 500, false);
-  }
-  const started = Date.now();
-  if (String(cfg.provider || "").toLowerCase() === "deepseek") {
-    const base = String(cfg.baseUrl || "https://api.deepseek.com").replace(/\/$/, "");
-    const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
-    let res;
-    try {
-      res = await doFetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`,
-        },
-        signal,
-        body: JSON.stringify({
-          model: cfg.model || "deepseek-flash",
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-          response_format: { type: "json_object" },
-          temperature: 0.2,
-          max_tokens: maxTokens,
-          thinking: { type: "disabled" },
-        }),
-      });
-      if (res.status === 429) {
-        const ra = Number(res.headers?.get?.("retry-after") || 0);
-        const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-        e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
-        throw e;
-      }
-      const data = await (typeof res.json === "function"
-        ? res.json().catch((err) => {
-            if (err?.name === "AbortError") throw err;
-            return {};
-          })
-        : Promise.resolve({}));
-      if (!res.ok) {
-        const msg = data?.error?.message;
-        throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
-      }
-      const text = String(data?.choices?.[0]?.message?.content || "");
-      if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-      const u = data?.usage || {};
-      return {
-        text,
-        inputTokens: u.prompt_tokens ?? estimateTokens(system + user),
-        outputTokens: u.completion_tokens ?? estimateTokens(text),
-        cachedInputTokens: u.prompt_cache_hit_tokens ?? 0,
-        latencyMs: Date.now() - started,
-      };
-    } catch (e) {
-      if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
-      if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
-      throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ DeepSeek.", 502, true);
-    }
-  }
-
-  // Key nằm ở HEADER, không nhét vào URL: tránh lọt vào access log/proxy history.
-  const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
-  let res;
-  try {
-    res = await doFetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
-      signal,
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: {
-          response_mime_type: "application/json",
-          temperature: 0.2,
-          maxOutputTokens: maxTokens,
-        },
-      }),
-    });
-    if (res.status === 429) {
-      const ra = Number(res.headers?.get?.("retry-after") || 0);
-      const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-      e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
-      throw e;
-    }
-    const data = await (typeof res.json === "function"
-      ? res.json().catch((err) => {
-          if (err?.name === "AbortError") throw err;
-          return {};
-        })
-      : Promise.resolve({}));
-    if (!res.ok) {
-      const msg = data?.error?.message;
-      // 4xx = lỗi cấu hình/prompt -> không retry. 5xx = lỗi phía hãng -> retry.
-      throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
-    }
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map((p) => p.text || "").join("");
-    if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-    const u = data?.usageMetadata || {};
-    return {
-      text,
-      inputTokens: u.promptTokenCount ?? estimateTokens(system + user),
-      outputTokens: u.candidatesTokenCount ?? estimateTokens(text),
-      cachedInputTokens: u.cachedContentTokenCount ?? 0,
-      latencyMs: Date.now() - started,
-    };
-  } catch (e) {
-    // KHÔNG log nội dung câu hỏi (chỉ mã lỗi) — đề thi có thể chứa dữ liệu GV.
-    if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
-    if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
-    throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
-  }
+  const envThink = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+  const effThinkingBudget = thinkingBudget !== undefined
+    ? thinkingBudget
+    : (envThink != null && envThink !== "" ? envThink : undefined);
+  return requestProviderJSON({
+    provider: cfg.provider,
+    model: cfg.model,
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+    system,
+    user,
+    maxTokens,
+    temperature: 0.2,
+    timeoutMs: cfg.timeoutMs,
+    signal,
+    fetch: cfg.fetch,
+    responseSchema,
+    thinkingBudget: effThinkingBudget,
+    thinkingLevel,
+    deepseekThinking: String(process.env.DEEPSEEK_THINKING || "disabled").toLowerCase(),
+    maxRetries: Number(cfg.maxRetries ?? 0),
+  });
 }
 
 function emptyUsage() {
-  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, retries: 0, rateLimited: 0 };
 }
 
 function addUsage(acc, r = {}) {
@@ -273,13 +182,15 @@ function addUsage(acc, r = {}) {
   acc.outputTokens += r.outputTokens || 0;
   acc.cachedInputTokens += r.cachedInputTokens || 0;
   acc.latencyMs += r.latencyMs || 0;
-  acc.calls += 1;
+  acc.calls += r.calls ?? 1;
+  acc.retries = (acc.retries || 0) + (r.retries || 0);
+  acc.rateLimited = (acc.rateLimited || 0) + (r.rateLimited || 0);
 }
 
 // Retry THEO CHÍNH SÁCH: chỉ lỗi đánh dấu retryable (TIMEOUT/RATE_LIMITED/5xx/BAD_JSON).
 // Lỗi cấu hình (NO_KEY) hoặc 4xx fail ngay — retry 3 lần chỉ tốn thêm thời gian chờ.
 // Cộng dồn usage xuyên suốt các lần retry để không bị mất dấu chi phí đã tiêu.
-async function withRetry(fn, tries = 2, usageAcc = emptyUsage()) {
+async function withRetry(fn, tries = 2, usageAcc = emptyUsage(), provider = "gemini") {
   let last;
   for (let i = 0; i <= tries; i++) {
     try {
@@ -290,9 +201,14 @@ async function withRetry(fn, tries = 2, usageAcc = emptyUsage()) {
         if (usageAcc.calls > 0) e._spentUsage = { ...usageAcc };
         throw e;
       }
+      usageAcc.retries = (usageAcc.retries || 0) + 1;
       if (e.code === "RATE_LIMITED") {
-        const waitMs = Math.min(5000, e.retryAfterMs || (400 * (i + 1)));
+        usageAcc.rateLimited = (usageAcc.rateLimited || 0) + 1;
+        const waitMs = Math.min(8000, e.retryAfterMs || fullJitterBackoff(i, 400, 5000));
+        getProviderPacer(provider).cooldown(waitMs);
         await new Promise((r) => setTimeout(r, waitMs));
+      } else if (e.code === "LLM_API_ERROR") {
+        await new Promise((r) => setTimeout(r, fullJitterBackoff(i, 200, 2000)));
       }
     }
   }
@@ -335,7 +251,7 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
       } finally {
         done();
       }
-    }, 2, usageAcc);
+    }, 2, usageAcc, cfg.provider);
     setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
     return out;
   } catch (e) {
@@ -386,7 +302,7 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
       } finally {
         done();
       }
-    }, 2, usageAcc);
+    }, 2, usageAcc, cfg.provider);
     setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
     return out;
   } catch (e) {

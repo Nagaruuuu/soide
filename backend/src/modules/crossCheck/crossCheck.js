@@ -22,12 +22,25 @@ export function crossCheckConfig() {
     && strongModel !== primary.model
     && Boolean(primary.apiKey || primary.provider === "mock");
 
+  const strongPriceIn = process.env.LLM_STRONG_PRICE_IN != null && String(process.env.LLM_STRONG_PRICE_IN).trim() !== ""
+    ? Number(process.env.LLM_STRONG_PRICE_IN)
+    : primary.priceIn;
+  const strongPriceOut = process.env.LLM_STRONG_PRICE_OUT != null && String(process.env.LLM_STRONG_PRICE_OUT).trim() !== ""
+    ? Number(process.env.LLM_STRONG_PRICE_OUT)
+    : primary.priceOut;
+  const strongCacheIn = process.env.LLM_STRONG_CACHE_HIT_PRICE_IN != null && String(process.env.LLM_STRONG_CACHE_HIT_PRICE_IN).trim() !== ""
+    ? Number(process.env.LLM_STRONG_CACHE_HIT_PRICE_IN)
+    : primary.cacheHitPriceIn;
+
   const secondary = useStrongFallback
     ? {
       ...primary,
       model: strongModel,
       hasKey: Boolean(primary.apiKey || primary.provider === "mock"),
       maxOutputTokens: Number(process.env.LLM_STRONG_MAX_OUTPUT_TOKENS || primary.maxOutputTokens || 800),
+      priceIn: strongPriceIn,
+      priceOut: strongPriceOut,
+      cacheHitPriceIn: strongCacheIn,
     }
     : deepseek;
 

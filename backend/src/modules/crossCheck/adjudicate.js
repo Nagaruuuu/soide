@@ -80,11 +80,16 @@ export function adjudicatorPrompt({ question, primary, secondary, expectedAnswer
 async function callAttempt(provider, system, user, cfg) {
   const { signal, done } = withTimeout(cfg?.timeoutMs || 30000);
   try {
+    const thinkEnv = process.env.GEMINI_ARGUE_THINKING_BUDGET;
+    const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+    const maxRetries = Number(cfg?.maxRetries ?? process.env.AI_HTTP_MAX_RETRIES ?? 2);
     return await provider.completeJSON({
       system,
       user,
       maxTokens: cfg?.maxOutputTokens || 500,
       signal,
+      thinkingBudget,
+      maxRetries,
     });
   } finally {
     done();

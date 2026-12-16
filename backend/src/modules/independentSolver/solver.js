@@ -54,7 +54,17 @@ export async function codeVerify(solution, cleanQuestion, precomputed = undefine
 async function callAttempt(provider, user, cfg) {
   const { signal, done } = withTimeout(cfg.timeoutMs);
   try {
-    return await provider.completeJSON({ system: SOLVER_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
+    const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+    const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+    const maxRetries = Number(cfg.maxRetries ?? process.env.AI_HTTP_MAX_RETRIES ?? 2);
+    return await provider.completeJSON({
+      system: SOLVER_SYSTEM,
+      user,
+      maxTokens: cfg.maxOutputTokens,
+      signal,
+      thinkingBudget,
+      maxRetries,
+    });
   } finally {
     done();
   }

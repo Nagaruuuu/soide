@@ -2,7 +2,6 @@
 // - Tách đúng các câu hỏi thực sự (không tách nhầm mục con / bảng biểu / văn bản mẫu bên trong đề).
 // - Nối lại các từ/dòng bị pdf-parse ngắt sai, đồng thời giữ nguyên cấu trúc xuống dòng & thụt lề (- / o).
 import { llmConfig, callLLM, parseJsonLoose } from "../llm/provider.js";
-import { withTimeout } from "../aiReview/provider.js";
 import { detectQuestionKind } from "./parser.js";
 
 const VALID_QUESTION_KINDS = new Set(["mcq", "true_false", "short_answer", "essay"]);
@@ -23,11 +22,62 @@ const SYSTEM_PARSE = [
   '- Trả về DUY NHẤT JSON hợp lệ: {"questions":[{"content":"...","opt_a":"","opt_b":"","opt_c":"","opt_d":"","expected_answer":"","explanation":"","question_kind":"mcq|true_false|short_answer|essay"}]}',
 ].join("\n");
 
+// Đánh giá xem đề thô có thực sự cần gọi AI phân tích lại cấu trúc hay không.
+// Tránh tốn 5-12s + 2k-6k token ở chế độ Deep khi regex parser đã tách sạch đẹp.
+export function needsAiStructureParse(examText, roughParsed, { mode = process.env.AI_PARSER_MODE || "auto" } = {}) {
+  const m = String(mode || "auto").trim().toLowerCase();
+  if (m === "off" || m === "0" || m === "false") return { needed: false, reason: "disabled" };
+  if (m === "always" || m === "1" || m === "true") return { needed: true, reason: "forced" };
+
+  const text = String(examText || "").replace(/\r\n?/g, "\n").normalize("NFC");
+  if (!Array.isArray(roughParsed) || roughParsed.length === 0) {
+    return { needed: true, reason: "empty_parse" };
+  }
+  if (Array.isArray(roughParsed.warnings) && roughParsed.warnings.length > 0) {
+    return { needed: true, reason: "parser_warnings" };
+  }
+
+  // 1. Dấu hiệu PDF ngắt dòng giữa từ tiếng Việt (vd "Phầ\nn", "thiế\nt", "Chuộ\nt")
+  const midWordBreaks = (text.match(/[a-zà-ỹđ]\n[a-zà-ỹđ]/gu) || []).length;
+  if (midWordBreaks >= 2) {
+    return { needed: true, reason: "broken_pdf_wraps" };
+  }
+
+  // 2. Câu trắc nghiệm bị thiếu phương án (1..3 phương án), phương án bị dính vào content, hoặc khối gộp quá dài (>2200 ký tự)
+  let tinyContentCount = 0;
+  for (const q of roughParsed) {
+    const content = String(q?.content || "").trim();
+    const optCount = [q?.opt_a, q?.opt_b, q?.opt_c, q?.opt_d].filter((o) => String(o ?? "").trim() !== "").length;
+    if (optCount > 0 && optCount < 4) {
+      return { needed: true, reason: "partial_options" };
+    }
+    if (optCount === 0 && /(?:^|[\s\n])A[.)]\s+\S[\s\S]{1,300}(?:^|[\s\n])B[.)]\s+\S/.test(content)) {
+      return { needed: true, reason: "embedded_options" };
+    }
+    if (content.length > 2200) {
+      return { needed: true, reason: "oversized_block" };
+    }
+    if (content.length < 12) tinyContentCount++;
+    if (/(?:số\s*tt|stt)\s+họ\s*(?:và\s*)?tên/i.test(content)) {
+      return { needed: true, reason: "admin_roster_detected" };
+    }
+  }
+  if (tinyContentCount / roughParsed.length > 0.3) {
+    return { needed: true, reason: "tiny_questions" };
+  }
+
+  return { needed: false, reason: "clean_structure" };
+}
+
 export async function parseExamWithAI(examText, { subject = "", questionFormat = "auto", cfg = llmConfig(), onUsage = null } = {}) {
   const text = String(examText || "").trim();
   if (!text || !cfg?.hasKey) return null;
 
-  const { signal, done } = withTimeout(Math.max(cfg.timeoutMs || 20000, 45000));
+  const parseCfg = {
+    ...cfg,
+    timeoutMs: Math.max(cfg.timeoutMs || 20000, 45000),
+    maxRetries: Number(cfg.maxRetries ?? process.env.AI_HTTP_MAX_RETRIES ?? 2),
+  };
   try {
     const user = [
       subject ? `Môn: ${subject}` : "",
@@ -40,14 +90,15 @@ export async function parseExamWithAI(examText, { subject = "", questionFormat =
       system: SYSTEM_PARSE,
       user,
       maxTokens: Math.max(cfg.maxTokensArgue || 800, 8192),
-      signal,
-      cfg,
+      cfg: parseCfg,
     });
     onUsage?.(res.usage || {
       inputTokens: res.inputTokens,
       outputTokens: res.outputTokens,
       cachedInputTokens: res.cachedInputTokens,
       latencyMs: res.latencyMs,
+      retries: res.retries || 0,
+      rateLimited: res.rateLimited || 0,
     }, cfg);
     const parsed = parseJsonLoose(res.text);
     const list = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : null);
@@ -82,7 +133,5 @@ export async function parseExamWithAI(examText, { subject = "", questionFormat =
   } catch (e) {
     console.error("[aiParser] lỗi phân tích cấu trúc đề, fallback về parser thường:", e?.code || e?.message || e);
     return null;
-  } finally {
-    done();
   }
 }

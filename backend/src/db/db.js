@@ -119,8 +119,11 @@ export function initDb() {
   // Migration T17: findings.source_reference — trích dẫn SGK ngắn gắn vào cảnh báo
   // để báo cáo E in được "Nguồn đối chiếu" mà không cần sửa FE.
   addColumn("findings", "source_reference", "ALTER TABLE findings ADD COLUMN source_reference TEXT");
-  // Migration: token cache-hit của DeepSeek (giá rẻ hơn input thường ~98%).
+  // Migration: token cache-hit của DeepSeek (giá rẻ hơn input thường ~98%) + telemetry tối ưu AI.
   addColumn("ai_cost_log", "cached_tokens", "ALTER TABLE ai_cost_log ADD COLUMN cached_tokens INTEGER DEFAULT 0");
+  addColumn("ai_cost_log", "cache_hits", "ALTER TABLE ai_cost_log ADD COLUMN cache_hits INTEGER DEFAULT 0");
+  addColumn("ai_cost_log", "retries", "ALTER TABLE ai_cost_log ADD COLUMN retries INTEGER DEFAULT 0");
+  addColumn("ai_cost_log", "rate_limited", "ALTER TABLE ai_cost_log ADD COLUMN rate_limited INTEGER DEFAULT 0");
   // Migration T18: cột tháng để reset quota.
   if (addColumn("users", "quota_month", "ALTER TABLE users ADD COLUMN quota_month TEXT")) {
     db.prepare("UPDATE users SET quota_month=? WHERE quota_month IS NULL").run(new Date().toISOString().slice(0, 7));

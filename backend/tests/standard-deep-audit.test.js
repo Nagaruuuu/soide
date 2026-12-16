@@ -63,7 +63,22 @@ test("1. Standard mode catches wrong MCQ answer via solveBlind + counterArgue an
       const user = body.contents?.[0]?.parts?.[0]?.text || "";
       if (sys.includes("ra đề")) {
         calls.solve++;
-        // Both Q1 (Pháp -> B) and Q2 (Vào -> A) solve to B and A respectively
+        if (user.includes("DANH SÁCH CÂU HỎI")) {
+          const ids = [...user.matchAll(/=== \[id: ([^\]]+)\] ===/g)].map((m) => m[1]);
+          const blocks = user.split(/=== \[id: [^\]]+\] ===/).slice(1);
+          const items = ids.map((id, idx) => {
+            const ans = (blocks[idx] || "").includes("Pháp") ? "B" : "A";
+            return { id, answer: ans, steps: `Chọn ${ans}`, confidence: "cao", isQuestion: true };
+          });
+          return {
+            status: 200, ok: true,
+            json: async () => ({
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }],
+              usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 40 },
+            }),
+          };
+        }
+        // Single-question fallback
         const ans = user.includes("Pháp") ? "B" : "A";
         return {
           status: 200, ok: true,
@@ -107,7 +122,7 @@ test("1. Standard mode catches wrong MCQ answer via solveBlind + counterArgue an
 
     const rRes = fakeRes();
     await runCheck({ params: { id: cRes.body.check_id }, body: {} }, rRes, (e) => { throw e; });
-    assert.equal(calls.solve, 2, "Standard mode must blind-solve both MCQs");
+    assert.equal(calls.solve, 1, "Standard mode must batch-solve both MCQs in 1 HTTP call");
     assert.equal(calls.argue, 1, "Standard mode must only call counterArgue when blind answer disagrees (saving 50% calls on correct Q2)");
 
     const resOut = fakeRes();

@@ -3,7 +3,8 @@
 // Đổi lại, nó chỉ được trả 1 trong 3 kết luận và bắt buộc dẫn nguồn nếu có.
 import { estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup, inflightKeyFor } from "../llm/cache.js";
+import { SCHEMA_ADJUDICATOR } from "../llm/schemas.js";
 
 export const ADJUDICATOR_SYSTEM = [
   "Bạn là trọng tài thẩm định đề thi phổ thông. Bạn nhận 2 lời giải độc lập, đáp án GV và trích dẫn SGK (nếu có).",
@@ -78,13 +79,31 @@ export function adjudicatorPrompt({ question, primary, secondary, expectedAnswer
 }
 
 async function callAttempt(provider, system, user, cfg) {
-  const { signal, done } = withTimeout(cfg?.timeoutMs || 30000);
+  const thinkEnv = process.env.GEMINI_ARGUE_THINKING_BUDGET;
+  const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+  const maxRetries = Number(cfg?.maxRetries ?? process.env.AI_HTTP_MAX_RETRIES ?? 2);
+  const timeoutMs = cfg?.timeoutMs || 30000;
+  if (provider?.managesPerAttemptTimeout) {
+    return provider.completeJSON({
+      system,
+      user,
+      maxTokens: cfg?.maxOutputTokens || 500,
+      timeoutMs,
+      responseSchema: SCHEMA_ADJUDICATOR,
+      thinkingBudget,
+      maxRetries,
+    });
+  }
+  const { signal, done } = withTimeout(timeoutMs);
   try {
     return await provider.completeJSON({
       system,
       user,
       maxTokens: cfg?.maxOutputTokens || 500,
       signal,
+      responseSchema: SCHEMA_ADJUDICATOR,
+      thinkingBudget,
+      maxRetries,
     });
   } finally {
     done();
@@ -105,51 +124,61 @@ export async function adjudicate({ question, primary, secondary, expectedAnswer,
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  const prompt = adjudicatorPrompt({ question, primary, secondary, expectedAnswer, citations });
-  const callUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
-  const addU = (r) => {
-    callUsage.inputTokens += r?.inputTokens || estimateTokens(prompt.system + prompt.user);
-    callUsage.outputTokens += r?.outputTokens || 0;
-    callUsage.cachedInputTokens += r?.cachedInputTokens || 0;
-    callUsage.latencyMs += r?.latencyMs || 0;
-    callUsage.calls += 1;
-  };
-  try {
-    let r = await callAttempt(provider, prompt.system, prompt.user, cfg);
-    addU(r);
-    let obj;
+  return withInflightDedup(inflightKeyFor(cacheKey, { provider, baseUrl: cfg?.baseUrl }), async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) return cachedAgain;
+    const prompt = adjudicatorPrompt({ question, primary, secondary, expectedAnswer, citations });
+    const callUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, retries: 0, rateLimited: 0 };
+    const addU = (r) => {
+      callUsage.inputTokens += r?.inputTokens || estimateTokens(prompt.system + prompt.user);
+      callUsage.outputTokens += r?.outputTokens || 0;
+      callUsage.cachedInputTokens += r?.cachedInputTokens || 0;
+      callUsage.latencyMs += r?.latencyMs || 0;
+      callUsage.calls += r?.calls ?? 1;
+      callUsage.retries += r?.retries || 0;
+      callUsage.rateLimited += r?.rateLimited || 0;
+    };
     try {
-      obj = parseJsonLoose(r.text);
-    } catch {
-      // Fresh timeout cho lượt retry
-      r = await callAttempt(
-        provider,
-        prompt.system,
-        prompt.user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.",
-        cfg
-      );
+      let r = await callAttempt(provider, prompt.system, prompt.user, cfg);
       addU(r);
-      obj = parseJsonLoose(r.text);
+      let obj;
+      try {
+        obj = parseJsonLoose(r.text);
+      } catch {
+        // Fresh timeout cho lượt retry
+        r = await callAttempt(
+          provider,
+          prompt.system,
+          prompt.user + "\nCHỈ trả JSON hợp lệ, không thêm chữ ngoài JSON.",
+          cfg
+        );
+        addU(r);
+        obj = parseJsonLoose(r.text);
+      }
+      const verdict = ["teacher_correct", "alternative_correct", "inconclusive"].includes(obj?.verdict)
+        ? obj.verdict
+        : "inconclusive";
+      const resultObj = {
+        verdict,
+        evidence_vi: String(obj?.evidence_vi || "").slice(0, 1800),
+        citation: String(obj?.citation || "").slice(0, 120),
+        suggested_answer: verdict === "alternative_correct" ? normSuggested(obj?.suggested_answer, { isEssay }) : "",
+        usage: callUsage,
+      };
+      setCachedAiResult(cacheKey, { model: cacheModel, mode: "adjudicate", result: resultObj });
+      return resultObj;
+    } catch (e) {
+      if (e?.calls) callUsage.calls += e.calls;
+      if (e?.retries) callUsage.retries += e.retries;
+      if (e?.rateLimited) callUsage.rateLimited += e.rateLimited;
+      else if (e?.code === "RATE_LIMITED") callUsage.rateLimited += 1;
+      return {
+        verdict: "inconclusive",
+        evidence_vi: "Trọng tài không đưa ra được kết luận.",
+        suggested_answer: "",
+        usage: (callUsage.calls > 0 || callUsage.retries > 0 || callUsage.rateLimited > 0) ? callUsage : null,
+        error_code: e?.code || (e?.message === "ADJUDICATOR_BAD_JSON" ? "ADJUDICATOR_BAD_JSON" : "ADJUDICATOR_ERROR"),
+      };
     }
-    const verdict = ["teacher_correct", "alternative_correct", "inconclusive"].includes(obj?.verdict)
-      ? obj.verdict
-      : "inconclusive";
-    const resultObj = {
-      verdict,
-      evidence_vi: String(obj?.evidence_vi || "").slice(0, 1800),
-      citation: String(obj?.citation || "").slice(0, 120),
-      suggested_answer: verdict === "alternative_correct" ? normSuggested(obj?.suggested_answer, { isEssay }) : "",
-      usage: callUsage,
-    };
-    setCachedAiResult(cacheKey, { model: cacheModel, mode: "adjudicate", result: resultObj });
-    return resultObj;
-  } catch (e) {
-    return {
-      verdict: "inconclusive",
-      evidence_vi: "Trọng tài không đưa ra được kết luận.",
-      suggested_answer: "",
-      usage: callUsage.calls > 0 ? callUsage : null,
-      error_code: e?.code || (e?.message === "ADJUDICATOR_BAD_JSON" ? "ADJUDICATOR_BAD_JSON" : "ADJUDICATOR_ERROR"),
-    };
-  }
+  });
 }

@@ -1,7 +1,8 @@
 // AIProvider interface: đổi model/hãng bằng cấu hình, không sửa logic nghiệp vụ.
-// - completeJSON({system, user, maxTokens, signal}) -> { text, inputTokens, outputTokens }
-// - MockAdapter: kịch bản có sẵn cho test/eval, 0 phí. GeminiAdapter: gọi thật.
-// - Key chỉ ở server, không log nội dung đề. Retry tối đa 1 lần do caller quyết.
+// - completeJSON({system, user, maxTokens, signal, responseSchema, thinkingBudget, maxRetries}) -> { text, inputTokens, outputTokens }
+// - MockAdapter: kịch bản có sẵn cho test/eval, 0 phí. Gemini/DeepSeek dùng chung transport.js.
+// - Key chỉ ở server, không log nội dung đề.
+import { requestProviderJSON } from "../llm/transport.js";
 
 export function aiConfig() {
   const provider = process.env.LLM_PROVIDER || "gemini";
@@ -108,64 +109,37 @@ export function createMockProvider(responses = {}) {
   };
 }
 
-// GeminiAdapter: gọi thật generativelanguage generateContent (response JSON).
+// GeminiAdapter: gọi thật generativelanguage generateContent qua lớp transport thống nhất.
 export function createGeminiProvider(cfg = aiConfig()) {
   if (!cfg.apiKey) {
     throw aiError("NO_KEY", "Chưa cấu hình LLM_API_KEY nên không gọi AI thật.", 400, false);
   }
-  const doFetch = cfg.fetch || globalThis.fetch;
   return {
     name: `gemini/${cfg.model}`,
-    async completeJSON({ system = "", user = "", maxTokens = 800, signal } = {}) {
-      const url = `${cfg.baseUrl.replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
-      const started = Date.now();
-      let res;
-      try {
-        res = await doFetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
-          signal,
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: system }] },
-            contents: [{ parts: [{ text: user }] }],
-            generationConfig: { response_mime_type: "application/json", maxOutputTokens: maxTokens, temperature: 0.2 },
-          }),
-        });
-        const data = await res.json().catch((err) => {
-          if (err?.name === "AbortError") throw err;
-          return {};
-        });
-        if (res.status === 429) {
-          const retryAfter = Number(res.headers?.get?.("retry-after") || 0);
-          const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
-          e.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 0;
-          throw e;
-        }
-        if (!res.ok) {
-          const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
-          throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
-        }
-        const parts = data?.candidates?.[0]?.content?.parts || [];
-        const text = parts.map((p) => p.text || "").join("");
-        if (!String(text).trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-        const usage = data?.usageMetadata || {};
-        return {
-          text,
-          inputTokens: usage.promptTokenCount ?? estimateTokens(system + user),
-          outputTokens: usage.candidatesTokenCount ?? estimateTokens(text),
-          cachedInputTokens: usage.cachedContentTokenCount ?? 0,
-          latencyMs: Date.now() - started,
-        };
-      } catch (e) {
-        if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
-        if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
-        throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
-      }
+    managesPerAttemptTimeout: true,
+    async completeJSON({ system = "", user = "", maxTokens = 800, timeoutMs = undefined, signal, responseSchema = null, thinkingBudget = undefined, thinkingLevel = undefined, maxRetries = undefined } = {}) {
+      return requestProviderJSON({
+        provider: "gemini",
+        model: cfg.model,
+        apiKey: cfg.apiKey,
+        baseUrl: cfg.baseUrl,
+        system,
+        user,
+        maxTokens,
+        temperature: 0.2,
+        timeoutMs: timeoutMs ?? cfg.timeoutMs,
+        signal,
+        fetch: cfg.fetch,
+        responseSchema,
+        thinkingBudget,
+        thinkingLevel,
+        maxRetries: maxRetries ?? cfg.maxRetries ?? 0,
+      });
     },
   };
 }
 
-// DeepSeekAdapter: POST /chat/completions (OpenAI-compatible).
+// DeepSeekAdapter: POST /chat/completions qua lớp transport thống nhất.
 // - `thinking.type=disabled` để không tốn token suy luận ẩn (V4 bật mặc định).
 // - `response_format=json_object` + system prompt đã có chữ "JSON".
 // - Dùng `prompt_cache_hit_tokens` để tính đúng giá cache-hit.
@@ -173,66 +147,25 @@ export function createDeepSeekProvider(cfg = deepseekConfig()) {
   if (!cfg.apiKey) {
     throw aiError("NO_KEY", "Chưa cấu hình DEEPSEEK_API_KEY nên không gọi được model đối chiếu.", 400, false);
   }
-  const doFetch = cfg.fetch || globalThis.fetch;
   return {
     name: `deepseek/${cfg.model}`,
-    async completeJSON({ system = "", user = "", maxTokens = 800, signal } = {}) {
-      if (typeof doFetch !== "function") {
-        throw aiError("LLM_API_ERROR", "Môi trường không có fetch.", 500, false);
-      }
-      const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/chat/completions`;
-      const started = Date.now();
-      let res;
-      try {
-        res = await doFetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${cfg.apiKey}`,
-          },
-          signal,
-          body: JSON.stringify({
-            model: cfg.model,
-            messages: [
-              { role: "system", content: system },
-              { role: "user", content: user },
-            ],
-            response_format: { type: "json_object" },
-            max_tokens: maxTokens,
-            temperature: 0.2,
-            thinking: { type: cfg.thinking === "enabled" ? "enabled" : "disabled" },
-            stream: false,
-          }),
-        });
-        const data = await res.json().catch((err) => {
-          if (err?.name === "AbortError") throw err;
-          return {};
-        });
-        if (res.status === 429) {
-          const retryAfter = Number(res.headers?.get?.("retry-after") || 0);
-          const e = aiError("RATE_LIMITED", "Dịch vụ AI giới hạn tốc độ, thử lại sau.", 429, true);
-          e.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 0;
-          throw e;
-        }
-        if (!res.ok) {
-          const msg = data?.error?.message || `Dịch vụ AI lỗi HTTP ${res.status}.`;
-          throw aiError("LLM_API_ERROR", `AI lỗi: ${String(msg).slice(0, 200)}`, 502, res.status >= 500);
-        }
-        const text = data?.choices?.[0]?.message?.content || "";
-        if (!String(text).trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-        const usage = data?.usage || {};
-        return {
-          text,
-          inputTokens: usage.prompt_tokens ?? estimateTokens(system + user),
-          outputTokens: usage.completion_tokens ?? estimateTokens(text),
-          cachedInputTokens: usage.prompt_cache_hit_tokens ?? 0,
-          latencyMs: Date.now() - started,
-        };
-      } catch (e) {
-        if (e?.name === "AbortError") throw aiError("TIMEOUT", `AI quá thời gian (${cfg.timeoutMs}ms).`, 504, true);
-        if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
-        throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
-      }
+    managesPerAttemptTimeout: true,
+    async completeJSON({ system = "", user = "", maxTokens = 800, timeoutMs = undefined, signal, maxRetries = undefined } = {}) {
+      return requestProviderJSON({
+        provider: "deepseek",
+        model: cfg.model,
+        apiKey: cfg.apiKey,
+        baseUrl: cfg.baseUrl,
+        system,
+        user,
+        maxTokens,
+        temperature: 0.2,
+        timeoutMs: timeoutMs ?? cfg.timeoutMs,
+        signal,
+        fetch: cfg.fetch,
+        deepseekThinking: cfg.thinking,
+        maxRetries: maxRetries ?? cfg.maxRetries ?? 0,
+      });
     },
   };
 }

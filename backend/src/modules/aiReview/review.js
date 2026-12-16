@@ -22,9 +22,13 @@ export function costOf(usage, cfg = aiConfig()) {
 }
 
 async function callAttempt(provider, user, cfg) {
+  const maxRetries = Number(cfg.maxRetries ?? process.env.AI_HTTP_MAX_RETRIES ?? 2);
+  if (provider?.managesPerAttemptTimeout) {
+    return provider.completeJSON({ system: REVIEW_SYSTEM, user, maxTokens: cfg.maxOutputTokens, timeoutMs: cfg.timeoutMs, maxRetries });
+  }
   const { signal, done } = withTimeout(cfg.timeoutMs);
   try {
-    return await provider.completeJSON({ system: REVIEW_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal });
+    return await provider.completeJSON({ system: REVIEW_SYSTEM, user, maxTokens: cfg.maxOutputTokens, signal, maxRetries });
   } finally {
     done();
   }

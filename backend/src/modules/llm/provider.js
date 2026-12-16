@@ -7,10 +7,23 @@
 //    trong ai_cost_log là con số thật — T21 dùng nó để chốt giá.
 // 3. Fail-soft: lỗi AI không được làm sập cả đợt, chỉ trả `status:"fallback"`
 //    kèm mã lỗi để GV biết là "chưa thể kết luận" chứ không phải "đã kiểm".
-import { aiError, estimateTokens, withTimeout } from "../aiReview/provider.js";
+import { aiError, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
-import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "./cache.js";
+import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate, withInflightDedup, inflightKeyFor } from "./cache.js";
 import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
+import { requestProviderJSON, fullJitterBackoff, getProviderPacer } from "./transport.js";
+import { assertBlind } from "../independentSolver/prompt.js";
+import {
+  SCHEMA_SOLVER_MCQ,
+  SCHEMA_SOLVER_TRUE_FALSE,
+  SCHEMA_SOLVER_ESSAY,
+  SCHEMA_ARGUE,
+  SCHEMA_BATCH_SOLVER_MCQ,
+  SCHEMA_BATCH_SOLVER_TRUE_FALSE,
+  SCHEMA_BATCH_SOLVER_ESSAY,
+} from "./schemas.js";
+import { getAiBatchSize, partitionIntoBatches, parseBatchItems, splitUsageProportionally, computeBatchMaxTokens } from "./batchSolver.js";
+import { mapLimit } from "../util/mapLimit.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
@@ -45,6 +58,7 @@ export const SYSTEM_SOLVER = [
   "Bạn là giáo viên ra đề, giải bài toán trắc nghiệm độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Nếu có trích dẫn SGK đính kèm: ưu tiên tuyệt đối nguyên văn định nghĩa, từ hạn định và vế điều kiện trong SGK hơn kiến thức bên ngoài.",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"A|B|C|D","steps":"lời giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
   "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là đoạn văn thiếu câu hỏi.",
@@ -56,6 +70,7 @@ export const SYSTEM_SOLVER_ESSAY = [
   "Bạn là giáo viên ra đề, giải câu hỏi tự luận / trả lời ngắn độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Nếu có trích dẫn SGK đính kèm: ưu tiên tuyệt đối nguyên văn định nghĩa và từ khóa trong SGK.",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"kết quả cuối cùng ngắn gọn (với trả lời ngắn chỉ ghi giá trị/số) hoặc tóm tắt hướng dẫn giải chính","steps":"các bước giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
   "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là danh sách/bảng hành chính/đoạn văn thiếu yêu cầu.",
@@ -65,6 +80,7 @@ export const SYSTEM_SOLVER_TRUE_FALSE = [
   "Bạn là giáo viên ra đề, giải câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý (a, b, c, d) độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Nếu có trích dẫn SGK đính kèm: ưu tiên tuyệt đối nguyên văn định nghĩa, từ hạn định và vế điều kiện trong SGK.",
   "- Đánh giá Đúng (Đ) hoặc Sai (S) cho từng ý a, b, c, d theo đúng thứ tự.",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"Đ, S, Đ, S","steps":"giải thích ngắn gọn cho từng ý a, b, c, d","confidence":"thấp|vừa|cao","isQuestion":true}',
@@ -143,129 +159,37 @@ export function arguePrompt(q, solverAns, citations = null, refsBlock = null) {
   };
 }
 
-// ---- Gọi Gemini hoặc DeepSeek thật ----
-export async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig() } = {}) {
+// ---- Gọi Gemini hoặc DeepSeek thật qua lớp transport thống nhất ----
+export async function callLLM({ system = "", user = "", maxTokens = 800, signal, cfg = llmConfig(), responseSchema = null, thinkingBudget = undefined, thinkingLevel = undefined } = {}) {
   if (!cfg.hasKey) {
     throw aiError("NO_KEY", "Chưa cấu hình LLM_API_KEY — chỉ dùng rules.", 400, false);
   }
-  const doFetch = cfg.fetch || globalThis.fetch;
-  if (typeof doFetch !== "function") {
-    throw aiError("LLM_API_ERROR", "Môi trường không có fetch.", 500, false);
-  }
-  const started = Date.now();
-  if (String(cfg.provider || "").toLowerCase() === "deepseek") {
-    const base = String(cfg.baseUrl || "https://api.deepseek.com").replace(/\/$/, "");
-    const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
-    let res;
-    try {
-      res = await doFetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`,
-        },
-        signal,
-        body: JSON.stringify({
-          model: cfg.model || "deepseek-flash",
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-          response_format: { type: "json_object" },
-          temperature: 0.2,
-          max_tokens: maxTokens,
-          thinking: { type: "disabled" },
-        }),
-      });
-      if (res.status === 429) {
-        const ra = Number(res.headers?.get?.("retry-after") || 0);
-        const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-        e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
-        throw e;
-      }
-      const data = await (typeof res.json === "function"
-        ? res.json().catch((err) => {
-            if (err?.name === "AbortError") throw err;
-            return {};
-          })
-        : Promise.resolve({}));
-      if (!res.ok) {
-        const msg = data?.error?.message;
-        throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
-      }
-      const text = String(data?.choices?.[0]?.message?.content || "");
-      if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-      const u = data?.usage || {};
-      return {
-        text,
-        inputTokens: u.prompt_tokens ?? estimateTokens(system + user),
-        outputTokens: u.completion_tokens ?? estimateTokens(text),
-        cachedInputTokens: u.prompt_cache_hit_tokens ?? 0,
-        latencyMs: Date.now() - started,
-      };
-    } catch (e) {
-      if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
-      if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
-      throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ DeepSeek.", 502, true);
-    }
-  }
-
-  // Key nằm ở HEADER, không nhét vào URL: tránh lọt vào access log/proxy history.
-  const url = `${String(cfg.baseUrl).replace(/\/$/, "")}/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
-  let res;
-  try {
-    res = await doFetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey },
-      signal,
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: {
-          response_mime_type: "application/json",
-          temperature: 0.2,
-          maxOutputTokens: maxTokens,
-        },
-      }),
-    });
-    if (res.status === 429) {
-      const ra = Number(res.headers?.get?.("retry-after") || 0);
-      const e = aiError("RATE_LIMITED", "AI giới hạn tốc độ, thử lại sau.", 429, true);
-      e.retryAfterMs = ra > 0 ? ra * 1000 : 0;
-      throw e;
-    }
-    const data = await (typeof res.json === "function"
-      ? res.json().catch((err) => {
-          if (err?.name === "AbortError") throw err;
-          return {};
-        })
-      : Promise.resolve({}));
-    if (!res.ok) {
-      const msg = data?.error?.message;
-      // 4xx = lỗi cấu hình/prompt -> không retry. 5xx = lỗi phía hãng -> retry.
-      throw aiError("LLM_API_ERROR", `AI lỗi HTTP ${res.status}${msg ? `: ${String(msg).slice(0, 160)}` : ""}`, 502, res.status >= 500);
-    }
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map((p) => p.text || "").join("");
-    if (!text.trim()) throw aiError("LLM_BAD_JSON", "AI trả về nội dung rỗng.", 502, true);
-    const u = data?.usageMetadata || {};
-    return {
-      text,
-      inputTokens: u.promptTokenCount ?? estimateTokens(system + user),
-      outputTokens: u.candidatesTokenCount ?? estimateTokens(text),
-      cachedInputTokens: u.cachedContentTokenCount ?? 0,
-      latencyMs: Date.now() - started,
-    };
-  } catch (e) {
-    // KHÔNG log nội dung câu hỏi (chỉ mã lỗi) — đề thi có thể chứa dữ liệu GV.
-    if (e?.name === "AbortError") throw aiError("TIMEOUT", "AI quá thời gian.", 504, true);
-    if (e?.isAiError || (typeof e?.code === "string" && e.status)) throw e;
-    throw aiError("LLM_API_ERROR", "Không kết nối được dịch vụ AI.", 502, true);
-  }
+  const envThink = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+  const effThinkingBudget = thinkingBudget !== undefined
+    ? thinkingBudget
+    : (envThink != null && envThink !== "" ? envThink : undefined);
+  return requestProviderJSON({
+    provider: cfg.provider,
+    model: cfg.model,
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+    system,
+    user,
+    maxTokens,
+    temperature: 0.2,
+    timeoutMs: cfg.timeoutMs,
+    signal,
+    fetch: cfg.fetch,
+    responseSchema,
+    thinkingBudget: effThinkingBudget,
+    thinkingLevel,
+    deepseekThinking: String(process.env.DEEPSEEK_THINKING || "disabled").toLowerCase(),
+    maxRetries: Number(cfg.maxRetries ?? 0),
+  });
 }
 
 function emptyUsage() {
-  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0, retries: 0, rateLimited: 0 };
 }
 
 function addUsage(acc, r = {}) {
@@ -273,30 +197,62 @@ function addUsage(acc, r = {}) {
   acc.outputTokens += r.outputTokens || 0;
   acc.cachedInputTokens += r.cachedInputTokens || 0;
   acc.latencyMs += r.latencyMs || 0;
-  acc.calls += 1;
+  acc.calls += r.calls ?? 1;
+  acc.retries = (acc.retries || 0) + (r.retries || 0);
+  acc.rateLimited = (acc.rateLimited || 0) + (r.rateLimited || 0);
+}
+
+function mergeUsage(base = {}, extra = null) {
+  if (!extra) return base;
+  return {
+    inputTokens: (base.inputTokens || 0) + (extra.inputTokens || 0),
+    outputTokens: (base.outputTokens || 0) + (extra.outputTokens || 0),
+    cachedInputTokens: (base.cachedInputTokens || 0) + (extra.cachedInputTokens || 0),
+    latencyMs: (base.latencyMs || 0) + (extra.latencyMs || 0),
+    calls: (base.calls || 0) + (extra.calls || 0),
+    batchCalls: (base.batchCalls || 0) + (extra.batchCalls || 0),
+    retries: (base.retries || 0) + (extra.retries || 0),
+    rateLimited: (base.rateLimited || 0) + (extra.rateLimited || 0),
+    ...(base.cacheHit && !(extra.calls > 0) ? { cacheHit: true } : {}),
+  };
 }
 
 // Retry THEO CHÍNH SÁCH: chỉ lỗi đánh dấu retryable (TIMEOUT/RATE_LIMITED/5xx/BAD_JSON).
 // Lỗi cấu hình (NO_KEY) hoặc 4xx fail ngay — retry 3 lần chỉ tốn thêm thời gian chờ.
 // Cộng dồn usage xuyên suốt các lần retry để không bị mất dấu chi phí đã tiêu.
-async function withRetry(fn, tries = 2, usageAcc = emptyUsage()) {
+async function withRetry(fn, tries = 2, usageAcc = emptyUsage(), provider = "gemini") {
   let last;
   for (let i = 0; i <= tries; i++) {
     try {
       return await fn(usageAcc);
     } catch (e) {
       last = e;
+      if (e?.calls) usageAcc.calls += e.calls;
+      if (e?.retries) usageAcc.retries = (usageAcc.retries || 0) + e.retries;
+      if (e?.rateLimited) {
+        usageAcc.rateLimited = (usageAcc.rateLimited || 0) + e.rateLimited;
+      } else if (e?.code === "RATE_LIMITED") {
+        usageAcc.rateLimited = (usageAcc.rateLimited || 0) + 1;
+      }
       if (!e?.retryable || i >= tries) {
-        if (usageAcc.calls > 0) e._spentUsage = { ...usageAcc };
+        if (usageAcc.calls > 0 || usageAcc.retries > 0 || usageAcc.rateLimited > 0) {
+          e._spentUsage = { ...usageAcc };
+        }
         throw e;
       }
+      usageAcc.retries = (usageAcc.retries || 0) + 1;
       if (e.code === "RATE_LIMITED") {
-        const waitMs = Math.min(5000, e.retryAfterMs || (400 * (i + 1)));
+        const waitMs = Math.min(8000, e.retryAfterMs || fullJitterBackoff(i, 400, 5000));
+        getProviderPacer(provider).cooldown(waitMs);
         await new Promise((r) => setTimeout(r, waitMs));
+      } else if (e.code === "LLM_API_ERROR") {
+        await new Promise((r) => setTimeout(r, fullJitterBackoff(i, 200, 2000)));
       }
     }
   }
-  if (last && usageAcc.calls > 0) last._spentUsage = { ...usageAcc };
+  if (last && (usageAcc.calls > 0 || usageAcc.retries > 0 || usageAcc.rateLimited > 0)) {
+    last._spentUsage = { ...usageAcc };
+  }
   throw last;
 }
 
@@ -317,30 +273,268 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  const usageAcc = emptyUsage();
-  try {
-    const out = await withRetry(async (acc) => {
-      const p = solverPrompt(question, citations, refsBlock, { isEssay: isFreeForm, questionKind: kind });
-      const { signal, done } = withTimeout(cfg.timeoutMs);
-      try {
-        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg });
-        addUsage(acc, r);
-        const validated = isTrueFalse
-          ? validateTrueFalseSolverJSON(r.text)
-          : (isFreeForm ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text));
-        return {
-          ...validated,
-          usage: { ...acc },
-        };
-      } finally {
-        done();
-      }
-    }, 2, usageAcc);
+  return withInflightDedup(inflightKeyFor(cacheKey, { fetchFn: cfg.fetch, baseUrl: cfg.baseUrl }), async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) return cachedAgain;
+    const usageAcc = emptyUsage();
+    try {
+      const out = await withRetry(async (acc) => {
+        const p = solverPrompt(question, citations, refsBlock, { isEssay: isFreeForm, questionKind: kind });
+        const { signal, done } = withTimeout(cfg.timeoutMs);
+        try {
+          const responseSchema = isTrueFalse
+            ? SCHEMA_SOLVER_TRUE_FALSE
+            : (isFreeForm ? SCHEMA_SOLVER_ESSAY : SCHEMA_SOLVER_MCQ);
+          const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+          const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+          const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg, responseSchema, thinkingBudget });
+          addUsage(acc, r);
+          const validated = isTrueFalse
+            ? validateTrueFalseSolverJSON(r.text)
+            : (isFreeForm ? validateEssaySolverJSON(r.text) : validateSolverJSON(r.text));
+          return {
+            ...validated,
+            usage: { ...acc },
+          };
+        } finally {
+          done();
+        }
+      }, 2, usageAcc, cfg.provider);
     setCachedAiResult(cacheKey, { model: cfg.model, mode: cacheMode, result: out });
     return out;
   } catch (e) {
     return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
   }
+  });
+}
+
+function buildBatchSolverSystem(kind) {
+  const base = kind === "true_false"
+    ? SYSTEM_SOLVER_TRUE_FALSE
+    : (kind === "essay" || kind === "short_answer" ? SYSTEM_SOLVER_ESSAY : SYSTEM_SOLVER);
+  return [
+    base,
+    'CHẾ ĐỘ NHIỀU CÂU: Bạn nhận nhiều câu hỏi có trường `id` riêng. Giải ĐỘC LẬP từng câu và trả về DUY NHẤT JSON dạng {"items":[{"id":"<đúng id đầu vào>","answer":"...","steps":"...","confidence":"thấp|vừa|cao","isQuestion":true}, ...]} đủ mọi id.',
+  ].join("\n");
+}
+
+// Giải mù theo batch (5-8 câu cùng loại / 1 HTTP call):
+// - Chạy rào chắn mù `assertBlind` riêng từng câu + toàn payload batch (chặn riêng câu rò, không hỏng batch).
+// - Tra cứu ai_question_cache từng câu trước (dùng chung cache key với solveBlind lẻ).
+// - Câu nào bị thiếu/lỗi schema trong batch tự động fallback sang solveBlind lẻ; dừng fan-out khi 429 RATE_LIMITED.
+export async function solveBlindBatch(items = [], cfg = llmConfig(), { concurrency = Number(process.env.LLM_CONCURRENCY || 4) } = {}) {
+  const outMap = new Map();
+  if (!items.length) return outMap;
+  if (!cfg.hasKey) {
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      const id = String(it?.q?.id ?? it?.q?._num ?? it?.q?.ord ?? `q_${idx}`);
+      outMap.set(id, { status: "no-key", confidence: "thấp", note: "Chưa cấu hình LLM_API_KEY — chỉ dùng rules." });
+    }
+    return outMap;
+  }
+
+  const misses = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    const q = it.q;
+    const id = String(q?.id ?? q?._num ?? q?.ord ?? `q_${idx}`);
+    const kind = it.questionKind || (q?.question_kind || "mcq");
+    const isTrueFalse = kind === "true_false";
+    const isFreeForm = kind === "essay" || kind === "short_answer";
+    const promptHash = isTrueFalse ? SOLVER_TF_HASH : (isFreeForm ? SOLVER_ESSAY_HASH : SOLVER_HASH);
+    const cacheMode = isTrueFalse ? "solve-tf" : (isFreeForm ? (kind === "short_answer" ? "solve-short" : "solve-essay") : "solve");
+
+    // Rào chắn mù từng câu trước khi gom batch: loại riêng câu rò rỉ đáp án/lời giải mà không làm hỏng câu anh em.
+    const itemPrompt = solverPrompt(q, it.citations || null, it.refsBlock || null, { isEssay: isFreeForm, questionKind: kind });
+    const qVisibleText = [
+      q?.content, q?.opt_a, q?.opt_b, q?.opt_c, q?.opt_d, q?.opt_e, q?.opt_f,
+      ...(Array.isArray(it.citations) ? it.citations.map((c) => c?.content) : []),
+    ].filter(Boolean).join("\n");
+    const secretsToGuard = [q?.expected_answer, q?.explanation]
+      .filter((s) => s && !qVisibleText.includes(String(s).trim()));
+    const cleanPayload = JSON.stringify({
+      content: String(q?.content ?? ""),
+      opt_a: String(q?.opt_a ?? ""),
+      opt_b: String(q?.opt_b ?? ""),
+      opt_c: String(q?.opt_c ?? ""),
+      opt_d: String(q?.opt_d ?? ""),
+    });
+    const leaks = assertBlind(cleanPayload, secretsToGuard, itemPrompt.user);
+    if (leaks.length) {
+      outMap.set(id, {
+        status: "fallback",
+        confidence: "thấp",
+        note: "Chặn giải để chống lộ đáp án.",
+        error_code: "BLIND_LEAK",
+        retryable: false,
+        usage: emptyUsage(),
+      });
+      continue;
+    }
+
+    const cacheKey = buildQuestionCacheKey({
+      mode: cacheMode,
+      provider: cfg.provider,
+      model: cfg.model,
+      promptHash,
+      question: q,
+      citations: it.citations || null,
+    });
+    const cached = getCachedAiResult(cacheKey);
+    if (cached) {
+      outMap.set(id, cached);
+    } else {
+      misses.push({
+        ...it,
+        id,
+        questionKind: kind,
+        isTrueFalse,
+        isFreeForm,
+        cacheMode,
+        cacheKey,
+        promptUser: itemPrompt.user,
+        visibleText: qVisibleText,
+        secretsToGuard,
+      });
+    }
+  }
+  if (!misses.length) return outMap;
+
+  const batchSize = getAiBatchSize(cfg);
+  if (batchSize <= 1) {
+    await mapLimit(misses, concurrency, async (it) => {
+      const r = await solveBlind(it.q, it.citations || null, it.refsBlock || null, cfg, {
+        isEssay: it.isFreeForm,
+        questionKind: it.questionKind,
+      });
+      outMap.set(it.id, r);
+    });
+    return outMap;
+  }
+
+  const batches = partitionIntoBatches(misses, { batchSize, maxPromptChars: 10000 });
+  const fallbackList = [];
+
+  await mapLimit(batches, concurrency, async (batch) => {
+    if (batch.length === 1) {
+      const it = batch[0];
+      const r = await solveBlind(it.q, it.citations || null, it.refsBlock || null, cfg, {
+        isEssay: it.isFreeForm,
+        questionKind: it.questionKind,
+      });
+      outMap.set(it.id, r);
+      return;
+    }
+
+    const kind = batch[0].questionKind;
+    const isTrueFalse = kind === "true_false";
+    const isFreeForm = kind === "essay" || kind === "short_answer";
+    const system = buildBatchSolverSystem(kind);
+    const userBlocks = batch.map((it) => `=== [id: ${it.id}] ===\n${it.promptUser}`);
+    const user = `DANH SÁCH CÂU HỎI (${batch.length} câu, trả đủ từng id):\n\n${userBlocks.join("\n\n")}`;
+
+    // Rào chắn mù mức batch: kiểm tra payload tổng hợp trước khi gửi mạng.
+    const combinedVisible = batch.map((it) => it.visibleText).join("\n");
+    const batchSecrets = batch
+      .flatMap((it) => it.secretsToGuard || [])
+      .filter((s) => s && !combinedVisible.includes(String(s).trim()));
+    if (batchSecrets.length && assertBlind("", batchSecrets, user).length > 0) {
+      for (const it of batch) fallbackList.push(it);
+      return;
+    }
+
+    const responseSchema = isTrueFalse
+      ? SCHEMA_BATCH_SOLVER_TRUE_FALSE
+      : (isFreeForm ? SCHEMA_BATCH_SOLVER_ESSAY : SCHEMA_BATCH_SOLVER_MCQ);
+    const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+    const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+    const maxTokens = computeBatchMaxTokens({
+      baseMaxTokens: cfg.maxTokensSolve || 800,
+      count: batch.length,
+      kind,
+      thinkingBudget,
+    });
+
+    const usageAcc = emptyUsage();
+    try {
+      const rawMap = await withRetry(async (acc) => {
+        const { signal, done } = withTimeout(Math.max(cfg.timeoutMs || 20000, 30000));
+        try {
+          const r = await callLLM({ system, user, maxTokens, signal, cfg, responseSchema, thinkingBudget });
+          addUsage(acc, r);
+          const parsedMap = parseBatchItems(r.text, batch.map((it) => it.id));
+          if (parsedMap.size === 0) {
+            throw aiError("LLM_BAD_JSON", "Batch trả về 0 câu hợp lệ.", 502, true);
+          }
+          return parsedMap;
+        } finally {
+          done();
+        }
+      }, 1, usageAcc, cfg.provider);
+
+      const resolved = [];
+      const batchMissed = [];
+      for (const it of batch) {
+        const raw = rawMap.get(it.id);
+        if (!raw) {
+          batchMissed.push(it);
+          continue;
+        }
+        try {
+          const validated = it.isTrueFalse
+            ? validateTrueFalseSolverJSON(raw)
+            : (it.isFreeForm ? validateEssaySolverJSON(raw) : validateSolverJSON(raw));
+          resolved.push({ it, validated });
+        } catch {
+          batchMissed.push(it);
+        }
+      }
+      if (resolved.length > 0) {
+        const shares = splitUsageProportionally(usageAcc, resolved.length);
+        resolved.forEach(({ it, validated }, idx) => {
+          const full = { ...validated, usage: shares[idx] };
+          setCachedAiResult(it.cacheKey, { model: cfg.model, mode: it.cacheMode, result: full });
+          outMap.set(it.id, full);
+        });
+        for (const it of batchMissed) fallbackList.push(it);
+      } else if (batchMissed.length > 0) {
+        // Không bỏ rơi token/calls đã tiêu của batch khi mọi item đều lệch schema
+        batchMissed.forEach((it, idx) => {
+          fallbackList.push(idx === 0 ? { ...it, priorUsage: { ...usageAcc } } : it);
+        });
+      }
+    } catch (e) {
+      const spent = e?._spentUsage ? { ...e._spentUsage } : { ...usageAcc };
+      if (e?.code === "RATE_LIMITED") {
+        // Dừng ngay khi 429: tuyệt đối không fan-out ra N lệnh solveBlind lẻ gây bão 429
+        const shares = splitUsageProportionally(spent, batch.length);
+        batch.forEach((it, idx) => {
+          outMap.set(it.id, fallbackResult(e, "chưa thể kết luận — cần GV quyết", shares[idx]));
+        });
+      } else {
+        batch.forEach((it, idx) => {
+          fallbackList.push(idx === 0 ? { ...it, priorUsage: spent } : it);
+        });
+      }
+    }
+  });
+
+  if (fallbackList.length > 0) {
+    await mapLimit(fallbackList, concurrency, async (it) => {
+      const r = await solveBlind(it.q, it.citations || null, it.refsBlock || null, cfg, {
+        isEssay: it.isFreeForm,
+        questionKind: it.questionKind,
+      });
+      if (it.priorUsage && (it.priorUsage.calls > 0 || it.priorUsage.inputTokens > 0 || it.priorUsage.retries > 0 || it.priorUsage.rateLimited > 0)) {
+        outMap.set(it.id, { ...r, usage: mergeUsage(r?.usage || emptyUsage(), it.priorUsage) });
+      } else {
+        outMap.set(it.id, r);
+      }
+    });
+  }
+
+  return outMap;
 }
 
 export async function counterArgue(question, solverAns, citations = null, refsBlock = null, cfg = llmConfig()) {
@@ -356,52 +550,59 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
   });
   const cached = getCachedAiResult(cacheKey);
   if (cached) return cached;
-  const usageAcc = emptyUsage();
-  const hasOpts = [question?.opt_a, question?.opt_b, question?.opt_c, question?.opt_d, question?.opt_e, question?.opt_f]
-    .some((o) => String(o ?? "").trim() !== "");
-  try {
-    const out = await withRetry(async (acc) => {
-      const p = arguePrompt(question, solverAns, citations, refsBlock);
-      const { signal, done } = withTimeout(cfg.timeoutMs);
-      try {
-        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg });
-        addUsage(acc, r);
-        const finding = validateFindingJSON(r.text);
-        const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();
-        let suggestedAnswer = "";
-        if (rawSa !== "") {
-          if (question?.question_kind === "true_false") {
-            suggestedAnswer = normalizeTrueFalseAnswer(rawSa) || rawSa.slice(0, 400);
-          } else if (hasOpts) {
-            suggestedAnswer = normLetter(rawSa) || "";
-          } else {
-            suggestedAnswer = rawSa.slice(0, 400);
+  return withInflightDedup(inflightKeyFor(cacheKey, { fetchFn: cfg.fetch, baseUrl: cfg.baseUrl }), async () => {
+    const cachedAgain = getCachedAiResult(cacheKey);
+    if (cachedAgain) return cachedAgain;
+    const usageAcc = emptyUsage();
+    const hasOpts = [question?.opt_a, question?.opt_b, question?.opt_c, question?.opt_d, question?.opt_e, question?.opt_f]
+      .some((o) => String(o ?? "").trim() !== "");
+    try {
+      const out = await withRetry(async (acc) => {
+        const p = arguePrompt(question, solverAns, citations, refsBlock);
+        const { signal, done } = withTimeout(cfg.timeoutMs);
+        try {
+          const thinkEnv = process.env.GEMINI_ARGUE_THINKING_BUDGET;
+          const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+          const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg, responseSchema: SCHEMA_ARGUE, thinkingBudget });
+          addUsage(acc, r);
+          const finding = validateFindingJSON(r.text);
+          const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();
+          let suggestedAnswer = "";
+          if (rawSa !== "") {
+            if (question?.question_kind === "true_false") {
+              suggestedAnswer = normalizeTrueFalseAnswer(rawSa) || rawSa.slice(0, 400);
+            } else if (hasOpts) {
+              suggestedAnswer = normLetter(rawSa) || "";
+            } else {
+              suggestedAnswer = rawSa.slice(0, 400);
+            }
           }
+          return {
+            ...finding,
+            suggested_answer: suggestedAnswer,
+            usage: { ...acc },
+          };
+        } finally {
+          done();
         }
-        return {
-          ...finding,
-          suggested_answer: suggestedAnswer,
-          usage: { ...acc },
-        };
-      } finally {
-        done();
-      }
-    }, 2, usageAcc);
-    setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
-    return out;
-  } catch (e) {
-    return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
-  }
+      }, 2, usageAcc, cfg.provider);
+      setCachedAiResult(cacheKey, { model: cfg.model, mode: "argue", result: out });
+      return out;
+    } catch (e) {
+      return fallbackResult(e, "chưa thể kết luận — cần GV quyết");
+    }
+  });
 }
 
-function fallbackResult(e, note) {
+function fallbackResult(e, note, usageOverride = null) {
+  const usage = usageOverride ?? e?._spentUsage ?? null;
   return {
     status: "fallback",
     confidence: "thấp",
     note,
     error_code: e?.code || "LLM_BAD_JSON",
     retryable: !!e?.retryable,
-    ...(e?._spentUsage ? { usage: e._spentUsage } : {}),
+    ...(usage ? { usage } : {}),
   };
 }
 

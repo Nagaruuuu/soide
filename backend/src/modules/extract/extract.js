@@ -79,18 +79,24 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
   // Trước đây chỉ phát hiện PDF không có chữ; nay đo cả chất lượng chữ.
   // Không đo thì app sẽ nạp rác và trả trích dẫn trông như thật nhưng sai hoàn toàn.
   if (detected.fileType === "pdf") {
+    text = text.normalize("NFC");
     const probe = probeTextQuality(text);
     if (probe.garbled) {
+      const isEmptyText = text.trim().length === 0;
       if (!allowOcr) {
         throw extractError(
           "OCR_DISABLED_FOR_BYOD",
-          "PDF là bản scan hoặc lỗi font. Để tiết kiệm tài nguyên server, vui lòng dùng file .docx, .txt hoặc PDF có sẵn lớp chữ.",
+          isEmptyText
+            ? "PDF không có lớp chữ (bản scan). Để tiết kiệm tài nguyên server, vui lòng dùng file .docx, .txt hoặc PDF có sẵn lớp chữ."
+            : "PDF là bản scan hoặc lỗi font. Để tiết kiệm tài nguyên server, vui lòng dùng file .docx, .txt hoặc PDF có sẵn lớp chữ.",
           422,
         );
       }
       if (ocrAvailable()) {
         warnings.push(
-          `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) — chuyển sang nhận dạng bằng OCR.`,
+          isEmptyText
+            ? "PDF không có lớp chữ (bản scan) — chuyển sang nhận dạng bằng OCR."
+            : `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) — chuyển sang nhận dạng bằng OCR.`,
         );
         const ocr = await ocrPdf(buffer, { maxPages, onProgress });
         text = ocr.text;
@@ -103,7 +109,9 @@ export async function extractFromBuffer(buffer, { originalName = "", mimetype = 
       } else {
         throw extractError(
           "PDF_TEXT_UNREADABLE",
-          `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) và chưa bật được OCR để khôi phục.`,
+          isEmptyText
+            ? "PDF không có lớp chữ (bản scan) và chưa bật được OCR để khôi phục."
+            : `Lớp chữ trong PDF không đọc được (${(probe.ratio * 100).toFixed(0)}% ký tự hợp lệ) và chưa bật được OCR để khôi phục.`,
           422,
         );
       }

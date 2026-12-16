@@ -12,7 +12,7 @@ const pdfParse = require("pdf-parse");
 // Heuristic ước lượng trên để từ chối sớm; con số chính xác vẫn do pdf.js quyết định sau.
 export function quickPageCount(buffer) {
   const ascii = buffer.toString("latin1");
-  const m = ascii.match(/\/Type\s*\/Page(?!s)/g);
+  const m = ascii.match(/\/Type\s*\/Page(?![A-Za-z])/g);
   return m ? m.length : 0;
 }
 

@@ -4,19 +4,27 @@ import JSZip from "jszip";
 import { extractMathTypeFromOle } from "./mathtypeMtef.js";
 
 const ENTITY_MAP = {
-  "&lt;": "<",
-  "&gt;": ">",
-  "&amp;": "&",
-  "&quot;": '"',
-  "&apos;": "'",
-  "&nbsp;": " ",
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
 };
 
 function decodeXml(s) {
-  return String(s || "")
-    .replace(/&(lt|gt|amp|quot|apos|nbsp);/g, (m) => ENTITY_MAP[m] || m)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+  return String(s || "").replace(/&(nbsp|amp|lt|gt|quot|apos|#39|#(\d+)|#x([0-9a-f]+));/gi, (match, token, dec, hex) => {
+    if (dec !== undefined) {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    return ENTITY_MAP[token.toLowerCase()] ?? match;
+  });
 }
 
 /**
@@ -169,68 +177,149 @@ async function loadDocxRels(zip) {
 }
 
 /**
- * Đọc một đoạn <w:p> theo đúng thứ tự xuất hiện của <w:t>, <m:oMath>, <w:object> (MathType) và ảnh.
+ * Loại bỏ các khối thẻ cấp ngoài cùng theo tên thẻ (an toàn với thẻ lồng nhau).
  */
-async function extractParagraphText(pXml, ctx) {
+function stripTopLevelTag(xml, tagName) {
   let out = "";
   let pos = 0;
+  const openRe = new RegExp(`<${tagName}(?:\\s[^>]*)?(\\/?)>`, "g");
+  const closeLen = tagName.length + 3;
+  while (pos < xml.length) {
+    openRe.lastIndex = pos;
+    const m = openRe.exec(xml);
+    if (!m) {
+      out += xml.slice(pos);
+      break;
+    }
+    out += xml.slice(pos, m.index);
+    const afterOpen = m.index + m[0].length;
+    if (m[1] === "/") {
+      pos = afterOpen;
+      continue;
+    }
+    const closeIdx = findClosingTag(xml, tagName, afterOpen);
+    if (closeIdx === -1) {
+      pos = afterOpen;
+      continue;
+    }
+    pos = closeIdx + closeLen;
+  }
+  return out;
+}
+
+/**
+ * Trích xuất đệ quy tất cả đoạn <w:p> bên trong các khối <w:txbxContent> (TextBox trong drawing/pict).
+ */
+async function extractTextBoxText(containerXml, ctx, depth = 0) {
+  if (depth > 8 || !containerXml || !containerXml.includes("<w:txbxContent")) return "";
+  const allLines = [];
+  let scanPos = 0;
+  const openRe = /<w:txbxContent(?:\s[^>]*)?(\/?)>/g;
+  const closeLen = "</w:txbxContent>".length;
+  while (scanPos < containerXml.length) {
+    openRe.lastIndex = scanPos;
+    const m = openRe.exec(containerXml);
+    if (!m) break;
+    const afterOpen = m.index + m[0].length;
+    if (m[1] === "/") {
+      scanPos = afterOpen;
+      continue;
+    }
+    const closeIdx = findClosingTag(containerXml, "w:txbxContent", afterOpen);
+    if (closeIdx === -1) {
+      scanPos = afterOpen;
+      continue;
+    }
+    const inner = containerXml.slice(afterOpen, closeIdx);
+    const pLines = await extractParagraphs(inner, ctx, depth + 1);
+    allLines.push(...pLines);
+    scanPos = closeIdx + closeLen;
+  }
+  return allLines.join("\n").trim();
+}
+
+/**
+ * Đọc lần lượt các đoạn <w:p> cấp ngoài cùng trong một khối XML.
+ */
+async function extractParagraphs(xmlFragment, ctx, depth = 0) {
+  if (depth > 8 || !xmlFragment) return [];
+  const lines = [];
+  let scanPos = 0;
+  const openPRe = /<w:p(?:\s[^>]*)?(\/?)>/g;
+  while (scanPos < xmlFragment.length) {
+    openPRe.lastIndex = scanPos;
+    const pm = openPRe.exec(xmlFragment);
+    if (!pm) break;
+    const afterOpen = pm.index + pm[0].length;
+    if (pm[1] === "/") {
+      scanPos = afterOpen;
+      continue;
+    }
+    const closeIdx = findClosingTag(xmlFragment, "w:p", afterOpen);
+    if (closeIdx === -1) {
+      scanPos = afterOpen;
+      continue;
+    }
+    const line = await extractParagraphText(xmlFragment.slice(afterOpen, closeIdx), ctx, depth);
+    if (line) lines.push(line);
+    scanPos = closeIdx + 6;
+  }
+  return lines;
+}
+
+/**
+ * Đọc một đoạn <w:p> theo đúng thứ tự xuất hiện của <w:t>, <w:tab>, <w:br>, <m:oMath>, <w:object>, <w:pict> và <w:drawing>.
+ */
+async function extractParagraphText(pXml, ctx, depth = 0) {
+  let out = "";
+  let pos = 0;
+  const tokenRe = /<(w:t(?=[>\s/])|w:tab(?=[>\s/])|w:br(?=[>\s/])|m:oMath(?:Para)?(?=[>\s/])|w:object(?=[>\s/])|w:pict(?=[>\s/])|w:drawing(?=[>\s/]))/g;
+
   while (pos < pXml.length) {
-    const wtIdx = pXml.indexOf("<w:t", pos);
-    const wTabIdx = pXml.indexOf("<w:tab", pos);
-    const wBrIdx = pXml.indexOf("<w:br", pos);
-    const mIdx = pXml.indexOf("<m:oMath", pos);
-    const objIdx = pXml.indexOf("<w:object", pos);
-    const pictIdx = pXml.indexOf("<w:pict", pos);
-    const drawIdx = pXml.indexOf("<w:drawing", pos);
+    tokenRe.lastIndex = pos;
+    const tok = tokenRe.exec(pXml);
+    if (!tok) break;
+    const idx = tok.index;
+    const kind = tok[1];
 
-    const candidates = [
-      { type: "wt", idx: wtIdx },
-      { type: "tab", idx: wTabIdx },
-      { type: "br", idx: wBrIdx },
-      { type: "math", idx: mIdx },
-      { type: "object", idx: objIdx },
-      { type: "pict", idx: pictIdx },
-      { type: "drawing", idx: drawIdx },
-    ].filter((c) => c.idx !== -1);
-
-    if (!candidates.length) break;
-    candidates.sort((a, b) => a.idx - b.idx);
-    const next = candidates[0];
-
-    if (next.type === "wt") {
-      const m = pXml.slice(next.idx).match(/^<w:t(?:\s[^>]*)?(\/?)>(?:([\s\S]*?)<\/w:t>)?/);
+    if (kind === "w:t") {
+      const m = pXml.slice(idx).match(/^<w:t(?:\s[^>]*)?(\/?)>(?:([\s\S]*?)<\/w:t>)?/);
       if (m && m[1] === "/") {
-        pos = next.idx + m[0].length;
+        pos = idx + m[0].length;
       } else if (m && m[2] != null) {
         out += decodeXml(m[2]);
-        pos = next.idx + m[0].length;
+        pos = idx + m[0].length;
       } else {
-        pos = next.idx + 4;
+        pos = idx + 4;
       }
-    } else if (next.type === "tab") {
-      const m = pXml.slice(next.idx).match(/^<w:tab(?:\s[^>]*)?\/>/);
+    } else if (kind === "w:tab") {
+      const m = pXml.slice(idx).match(/^<w:tab(?:\s[^>]*)?(?:\/>|><\/w:tab>)/);
       if (m) {
         out += "\t";
-        pos = next.idx + m[0].length;
+        pos = idx + m[0].length;
       } else {
-        pos = next.idx + 6;
+        pos = idx + 6;
       }
-    } else if (next.type === "br") {
-      const m = pXml.slice(next.idx).match(/^<w:br(?:\s[^>]*)?\/>/);
+    } else if (kind === "w:br") {
+      const m = pXml.slice(idx).match(/^<w:br(?:\s[^>]*)?(?:\/>|><\/w:br>)/);
       if (m) {
         out += "\n";
-        pos = next.idx + m[0].length;
+        pos = idx + m[0].length;
       } else {
-        pos = next.idx + 5;
+        pos = idx + 5;
       }
-    } else if (next.type === "math") {
-      const tagMatch = pXml.slice(next.idx).match(/^<(m:oMath(?:Para)?)(?:\s[^>]*)?>/);
+    } else if (kind === "m:oMath" || kind === "m:oMathPara") {
+      const tagMatch = pXml.slice(idx).match(/^<(m:oMath(?:Para)?)(?:\s[^>]*)?(\/?)>/);
       if (!tagMatch) {
-        pos = next.idx + 8;
+        pos = idx + kind.length + 1;
+        continue;
+      }
+      const afterOpen = idx + tagMatch[0].length;
+      if (tagMatch[2] === "/") {
+        pos = afterOpen;
         continue;
       }
       const tag = tagMatch[1];
-      const afterOpen = next.idx + tagMatch[0].length;
       const closeIdx = findClosingTag(pXml, tag, afterOpen);
       if (closeIdx === -1) {
         pos = afterOpen;
@@ -243,16 +332,24 @@ async function extractParagraphText(pXml, ctx) {
         ctx.stats.ommlCount++;
       }
       pos = closeIdx + tag.length + 3;
-    } else if (next.type === "object" || next.type === "pict") {
-      const tag = next.type === "object" ? "w:object" : "w:pict";
-      const tagOpenEnd = pXml.indexOf(">", next.idx);
-      const afterOpen = tagOpenEnd !== -1 ? tagOpenEnd + 1 : next.idx + tag.length + 2;
+    } else if (kind === "w:object" || kind === "w:pict") {
+      const openM = pXml.slice(idx).match(/^<(w:(?:object|pict))(?:\s[^>]*)?(\/?)>/);
+      if (!openM) {
+        pos = idx + kind.length + 1;
+        continue;
+      }
+      const afterOpen = idx + openM[0].length;
+      if (openM[2] === "/") {
+        pos = afterOpen;
+        continue;
+      }
+      const tag = openM[1];
       const closeIdx = findClosingTag(pXml, tag, afterOpen);
       if (closeIdx === -1) {
         pos = afterOpen;
         continue;
       }
-      const objInner = pXml.slice(next.idx, closeIdx + tag.length + 3);
+      const objInner = pXml.slice(afterOpen, closeIdx);
       const oleM = objInner.match(/<o:OLEObject\b[^>]*\br:id="([^"]+)"/);
       let formula = "";
       if (oleM && ctx.rels.has(oleM[1])) {
@@ -264,21 +361,41 @@ async function extractParagraphText(pXml, ctx) {
           if (formula) ctx.stats.mathtypeDecoded++;
         }
       }
+      const tbText = tag === "w:pict" ? await extractTextBoxText(objInner, ctx, depth) : "";
       if (formula) {
         if (out && !/[\s(\[{]$/.test(out)) out += " ";
         out += formula + " ";
-      } else {
+      }
+      if (tbText) {
+        if (out && !/[\s(\[{]$/.test(out)) out += tbText.includes("\n") ? "\n" : " ";
+        out += tbText + (tbText.includes("\n") ? "\n" : " ");
+      }
+      if (!formula && !tbText) {
         ctx.stats.unresolvedObjects++;
       }
       pos = closeIdx + tag.length + 3;
-    } else if (next.type === "drawing") {
-      const closeIdx = findClosingTag(pXml, "w:drawing", next.idx + 10);
-      if (closeIdx === -1) {
-        pos = next.idx + 10;
+    } else if (kind === "w:drawing") {
+      const openM = pXml.slice(idx).match(/^<w:drawing(?:\s[^>]*)?(\/?)>/);
+      if (!openM) {
+        pos = idx + 10;
         continue;
       }
-      const drawInner = pXml.slice(next.idx, closeIdx + 12);
-      const blipM = drawInner.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/);
+      const afterOpen = idx + openM[0].length;
+      if (openM[2] === "/") {
+        pos = afterOpen;
+        continue;
+      }
+      const closeIdx = findClosingTag(pXml, "w:drawing", afterOpen);
+      if (closeIdx === -1) {
+        pos = afterOpen;
+        continue;
+      }
+      const drawInner = pXml.slice(afterOpen, closeIdx);
+      const tbText = await extractTextBoxText(drawInner, ctx, depth);
+      const drawWithoutTxbx = drawInner.includes("<w:txbxContent")
+        ? stripTopLevelTag(drawInner, "w:txbxContent")
+        : drawInner;
+      const blipM = drawWithoutTxbx.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/);
       let imgLabel = "";
       if (blipM && ctx.rels.has(blipM[1])) {
         const target = ctx.rels.get(blipM[1]);
@@ -295,11 +412,15 @@ async function extractParagraphText(pXml, ctx) {
         }
         ctx.stats.images++;
       }
+      if (tbText) {
+        if (out && !/[\s(\[{]$/.test(out)) out += tbText.includes("\n") ? "\n" : " ";
+        out += tbText + (tbText.includes("\n") ? "\n" : " ");
+      }
       if (imgLabel) {
         if (out && !/[\s(\[{]$/.test(out)) out += " ";
         out += imgLabel + " ";
       }
-      pos = closeIdx + 12;
+      pos = closeIdx + "</w:drawing>".length;
     }
   }
   return out.replace(/[ \t]+/g, " ").trim();
@@ -330,27 +451,7 @@ export async function extractDocxWithOmml(buffer, { visionFn = null } = {}) {
 
   // Loại bỏ <mc:Fallback> bên trong <mc:AlternateContent> để không đếm trùng ảnh/công thức với <mc:Choice>
   const cleanXml = xml.replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/g, "");
-  const lines = [];
-  let scanPos = 0;
-  const openPRe = /<w:p(?:\s[^>]*)?(\/?)>/g;
-  while (scanPos < cleanXml.length) {
-    openPRe.lastIndex = scanPos;
-    const pm = openPRe.exec(cleanXml);
-    if (!pm) break;
-    const afterOpen = pm.index + pm[0].length;
-    if (pm[1] === "/") {
-      scanPos = afterOpen;
-      continue;
-    }
-    const closeIdx = findClosingTag(cleanXml, "w:p", afterOpen);
-    if (closeIdx === -1) {
-      scanPos = afterOpen;
-      continue;
-    }
-    const line = await extractParagraphText(cleanXml.slice(afterOpen, closeIdx), ctx);
-    if (line) lines.push(line);
-    scanPos = closeIdx + 6;
-  }
+  const lines = await extractParagraphs(cleanXml, ctx, 0);
   const text = lines.join("\n").trim();
   return { text, stats: ctx.stats };
 }

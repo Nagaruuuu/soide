@@ -71,8 +71,16 @@ function safeReaddir(dir) {
   }
 }
 
+function getTessdataDir() {
+  return process.env.OCR_TESSDATA_DIR || TESSDATA_DIR;
+}
+
+function hasVieTrainedData() {
+  return existsSync(join(getTessdataDir(), "vie.traineddata"));
+}
+
 export function ocrAvailable() {
-  return Boolean(findTesseract() && findPdftoppm() && existsSync(TESSDATA_DIR));
+  return Boolean(findTesseract() && findPdftoppm() && hasVieTrainedData());
 }
 
 // Báo chi tiết từng thành phần: khi OCR không chạy, phải biết THIẾU CÁI GÌ,
@@ -80,12 +88,13 @@ export function ocrAvailable() {
 export function ocrStatus() {
   const tess = findTesseract();
   const ppm = findPdftoppm();
-  const data = existsSync(join(TESSDATA_DIR, "vie.traineddata"));
+  const dir = getTessdataDir();
+  const data = existsSync(join(dir, "vie.traineddata"));
   return {
     available: Boolean(tess && ppm && data),
     tesseract: tess,
     pdftoppm: ppm,
-    tessdata: data ? TESSDATA_DIR : null,
+    tessdata: data ? dir : null,
     missing: [
       !tess && "Tesseract OCR (winget install UB-Mannheim.TesseractOCR)",
       !ppm && "Poppler/pdftoppm (winget install oschwartz10612.Poppler)",
@@ -124,7 +133,7 @@ function ocrMissingError() {
   const miss = [];
   if (!findTesseract()) miss.push("Tesseract OCR (winget install UB-Mannheim.TesseractOCR)");
   if (!findPdftoppm()) miss.push("Poppler/pdftoppm (winget install oschwartz10612.Poppler)");
-  if (!existsSync(TESSDATA_DIR)) miss.push(`gói tiếng Việt tại backend/vendor/tessdata_best`);
+  if (!hasVieTrainedData()) miss.push("vie.traineddata tại backend/vendor/tessdata_best");
   return extractError(
     "OCR_UNAVAILABLE",
     `Chưa bật được OCR (thiếu: ${miss.join("; ")}). File này không có lớp chữ đọc được.`,
@@ -166,6 +175,8 @@ export async function ocrPdf(buffer, { maxPages, dpi, concurrency, timeoutMs, mi
 
   const tesseract = findTesseract();
   const pdftoppm = findPdftoppm();
+  const tessdataDir = getTessdataDir();
+  const effectiveMinRatio = minRatio ?? 0.9;
   const cacheKey = createHash("sha256").update(buffer).digest("hex");
   const cached = await readCache(cacheKey);
   // Cache có PHIÊN BẢN: bản cũ thiếu `spans` (trang thật) thì vô dụng với nhu cầu
@@ -174,15 +185,28 @@ export async function ocrPdf(buffer, { maxPages, dpi, concurrency, timeoutMs, mi
     if (cached.pageCount && cached.pageCount > maxP) {
       throw extractError("TOO_MANY_PAGES", `PDF có ${cached.pageCount} trang, vượt giới hạn ${maxP} trang.`, 413);
     }
-    const quality = probeTextQuality(cached.text);
+    const quality = probeTextQuality(cached.text, { minRatio: effectiveMinRatio });
+    const baseWarning =
+      "Nội dung được nhận dạng bằng OCR (Tesseract) vì PDF không có lớp chữ đọc được. " +
+      "OCR tiếng Việt có dấu có thể sai chính tả ở một số từ — hãy đối chiếu với bản gốc khi trích dẫn.";
+    const cachedWarnings = Array.isArray(cached.warnings) && cached.warnings.length
+      ? cached.warnings.filter((w) => !String(w).startsWith("OCR xong nhưng chất lượng vẫn thấp:"))
+      : [baseWarning];
+    if (!quality.ok) {
+      cachedWarnings.push(`OCR xong nhưng chất lượng vẫn thấp: ${quality.reasons.join("; ")}`);
+    }
+    const cachedEmpty = Array.isArray(cached.ocr?.emptyPages) ? cached.ocr.emptyPages : [];
+    if (cachedEmpty.length && !cachedWarnings.some((w) => String(w).startsWith("OCR không đọc được "))) {
+      cachedWarnings.push(
+        `OCR không đọc được ${cachedEmpty.length}/${cached.pageCount} trang (${cachedEmpty.slice(0, 20).join(", ")}${cachedEmpty.length > 20 ? "…" : ""}). ` +
+          "Nội dung các trang này KHÔNG có trong kho tri thức — câu hỏi liên quan sẽ không được dẫn nguồn.",
+      );
+    }
     return {
       text: cached.text,
       pageCount: cached.pageCount,
       pageSpans: cached.spans || null,
-      warnings: [
-        "Nội dung được nhận dạng bằng OCR (Tesseract) vì PDF không có lớp chữ đọc được. " +
-          "OCR tiếng Việt có dấu có thể sai chính tả ở một số từ — hãy đối chiếu với bản gốc khi trích dẫn.",
-      ],
+      warnings: cachedWarnings,
       method: "ocr",
       ocr: { ...cached.ocr, cached: true, readableRatio: quality.ratio, garbled: quality.garbled },
     };
@@ -193,18 +217,21 @@ export async function ocrPdf(buffer, { maxPages, dpi, concurrency, timeoutMs, mi
   try {
     const pdfPath = join(dir, "in.pdf");
     await writeFile(pdfPath, buffer);
-    // Render trước toàn bộ: pdftoppm nhanh hơn nhiều khi chạy 1 lần cho cả file.
-    // Đo thực tế: 170 trang @300dpi mất ~255s -> timeout riêng, không dùng timeout của
-    // từng trang OCR (trang đó chỉ ~1-3s). Gộp chung timeout sẽ giết đúng lúc sắp xong.
+    // Render trước tối đa maxP + 1 trang: tránh PDF hàng trăm/nghìn trang làm tràn /tmp trước khi chặn quá trang.
     safeReport(onProgress, { stage: "Đang chuyển trang thành ảnh (bước này có thể mất vài phút)", progress: 25 });
-    await run(pdftoppm, ["-png", "-r", String(res), pdfPath, join(dir, "pg")], renderTimeoutMs2);
+    const renderLastPage = Math.max(1, maxP + 1);
+    await run(
+      pdftoppm,
+      ["-png", "-r", String(res), "-f", "1", "-l", String(renderLastPage), pdfPath, join(dir, "pg")],
+      renderTimeoutMs2,
+    );
     const pageNum = (name) => Number(name.replace(/^pg-/, "").replace(/\.png$/, ""));
     const pages = (await readdir(dir)).filter((f) => /^pg-\d+\.png$/.test(f)).sort((a, b) => pageNum(a) - pageNum(b));
     if (pages.length === 0) {
       throw extractError("EXTRACT_FAILED", "Không render được trang nào từ PDF để nhận dạng chữ.", 422);
     }
     if (pages.length > maxP) {
-      throw extractError("TOO_MANY_PAGES", `PDF có ${pages.length} trang, vượt giới hạn ${maxP} trang.`, 413);
+      throw extractError("TOO_MANY_PAGES", `PDF có hơn ${maxP} trang (ít nhất ${pages.length} trang), vượt giới hạn ${maxP} trang.`, 413);
     }
 
 let done = 0;
@@ -230,7 +257,7 @@ let done = 0;
           await rm(join(dir, `${stem}.txt`), { force: true });
           await run(
             tesseract,
-            [join(dir, name), join(dir, stem), "-l", "vie", "--tessdata-dir", TESSDATA_DIR, "--psm", "3"],
+            [join(dir, name), join(dir, stem), "-l", "vie", "--tessdata-dir", tessdataDir, "--psm", "3"],
             ms,
           );
           const txt = await readFile(join(dir, `${stem}.txt`), "utf8").catch(() => "");
@@ -271,7 +298,7 @@ let done = 0;
     }
     const text = pieces.join("");
     safeReport(onProgress, { stage: "Đang kiểm tra chất lượng nội dung", progress: 96 });
-    const quality = probeTextQuality(text, { minRatio: minRatio ?? 0.9 });
+    const quality = probeTextQuality(text, { minRatio: effectiveMinRatio });
 
     const warnings = [
       "Nội dung được nhận dạng bằng OCR (Tesseract) vì PDF không có lớp chữ đọc được. " +
@@ -299,7 +326,9 @@ let done = 0;
       garbled: quality.garbled,
       realPageMap: spans.length === pages.length,
     };
-    await writeCache(cacheKey, { v: CACHE_VERSION, text, pageCount: pages.length, spans, ocr: ocrMeta });
+    if (text.trim() && empty.length === 0) {
+      await writeCache(cacheKey, { v: CACHE_VERSION, text, pageCount: pages.length, spans, warnings, ocr: ocrMeta });
+    }
 
     return {
       text,

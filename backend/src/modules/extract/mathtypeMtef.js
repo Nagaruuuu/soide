@@ -16,11 +16,14 @@ export function extractOleStream(buf, streamName = "Equation Native") {
 
   const sectorShift = buf.readUInt16LE(30);
   const miniSectorShift = buf.readUInt16LE(32);
-  const sectorSize = 1 << sectorShift;
-  const miniSectorSize = 1 << miniSectorShift;
-  if (sectorSize < 64 || sectorSize > 65536 || miniSectorSize < 16 || miniSectorSize > sectorSize) {
+  if (sectorShift < 6 || sectorShift > 16 || miniSectorShift < 4 || miniSectorShift > sectorShift) {
     return null;
   }
+  const sectorSize = 1 << sectorShift;
+  const miniSectorSize = 1 << miniSectorShift;
+
+  const maxSectors = Math.ceil(Math.max(0, buf.length - 512) / sectorSize);
+  if (maxSectors <= 0) return null;
 
   const numFatSectors = buf.readUInt32LE(44);
   const firstDirSector = buf.readUInt32LE(48);
@@ -29,37 +32,62 @@ export function extractOleStream(buf, streamName = "Equation Native") {
   const firstDifatSector = buf.readUInt32LE(68);
   const numDifatSectors = buf.readUInt32LE(72);
 
+  if (firstDirSector >= maxSectors) return null;
+
+  const entriesPerFat = sectorSize / 4;
+  const maxFatEntries = Math.min(maxSectors + entriesPerFat, 1_048_576);
+  const maxFatSectors = Math.min(maxSectors, 4096);
+  const cappedNumFatSectors = Math.min(numFatSectors, maxFatSectors);
+  const cappedNumDifatSectors = Math.min(numDifatSectors, maxSectors);
+
   const sectorOffset = (secId) => 512 + secId * sectorSize;
   const readSector = (secId) => {
+    if (secId < 0 || secId >= maxSectors) return null;
     const off = sectorOffset(secId);
     if (off < 0 || off + sectorSize > buf.length) return null;
     return buf.subarray(off, off + sectorSize);
   };
 
-  // 1. Thu thập danh sách các FAT sector IDs từ DIFAT
+  // 1. Thu thập danh sách các FAT sector IDs từ DIFAT (có chặn biên và từ chối sector ID vượt phạm vi)
   const fatSectorIds = [];
-  for (let i = 0; i < 109 && fatSectorIds.length < numFatSectors; i++) {
+  for (let i = 0; i < 109 && fatSectorIds.length < cappedNumFatSectors; i++) {
     const id = buf.readUInt32LE(76 + i * 4);
-    if (id !== FREESECT && id !== ENDOFCHAIN) fatSectorIds.push(id);
+    if (id === FREESECT || id === ENDOFCHAIN) continue;
+    if (id >= maxSectors) return null;
+    fatSectorIds.push(id);
+    if (fatSectorIds.length * entriesPerFat > maxFatEntries) return null;
   }
   let difatSec = firstDifatSector;
   let difatGuard = 0;
   const seenDifat = new Set();
-  while (difatSec !== ENDOFCHAIN && difatSec !== FREESECT && !seenDifat.has(difatSec) && difatGuard++ < numDifatSectors + 2 && fatSectorIds.length < numFatSectors) {
+  while (
+    difatSec !== ENDOFCHAIN &&
+    difatSec !== FREESECT &&
+    !seenDifat.has(difatSec) &&
+    difatGuard++ < cappedNumDifatSectors + 2 &&
+    fatSectorIds.length < cappedNumFatSectors
+  ) {
+    if (difatSec >= maxSectors) return null;
     seenDifat.add(difatSec);
     const sec = readSector(difatSec);
     if (!sec) break;
     const perSec = sectorSize / 4 - 1;
-    for (let i = 0; i < perSec && fatSectorIds.length < numFatSectors; i++) {
+    for (let i = 0; i < perSec && fatSectorIds.length < cappedNumFatSectors; i++) {
       const id = sec.readUInt32LE(i * 4);
-      if (id !== FREESECT && id !== ENDOFCHAIN) fatSectorIds.push(id);
+      if (id === FREESECT || id === ENDOFCHAIN) continue;
+      if (id >= maxSectors) return null;
+      fatSectorIds.push(id);
+      if (fatSectorIds.length * entriesPerFat > maxFatEntries) return null;
     }
     difatSec = sec.readUInt32LE(sectorSize - 4);
   }
 
-  // 2. Xây dựng bảng FAT
-  const entriesPerFat = sectorSize / 4;
-  const fat = new Uint32Array(fatSectorIds.length * entriesPerFat);
+  if (fatSectorIds.length === 0) return null;
+
+  // 2. Xây dựng bảng FAT (chặn cứng dung lượng tối đa <= 4MB)
+  const totalFatEntries = fatSectorIds.length * entriesPerFat;
+  if (totalFatEntries > maxFatEntries) return null;
+  const fat = new Uint32Array(totalFatEntries);
   for (let i = 0; i < fatSectorIds.length; i++) {
     const sec = readSector(fatSectorIds[i]);
     if (!sec) continue;
@@ -292,24 +320,36 @@ export function parseMtefToText(eqNativeBuf) {
         if (collectLines) lines.push(lineText);
         else out += lineText;
       } else if (tagByte === 2) {
-        // CHAR
+        // CHAR (MTEF v5): opts, [nudge], typeface, [mtcode if !(opts & 0x20)], [enc8 if opts & 0x04], [enc16 if opts & 0x10], [embell if opts & 0x01]
         const opts = buf[pos++] ?? 0;
         if (opts & 0x08) readNudge();
-        if (pos + 1 >= buf.length) break;
+        if (pos >= buf.length) break;
         const typeface = buf[pos++];
         void typeface;
-        if (pos + 2 > buf.length) break;
-        const ch = buf.readUInt16LE(pos);
-        pos += 2;
+        let ch = 0;
+        if (!(opts & 0x20)) {
+          if (pos + 2 > buf.length) break;
+          ch = buf.readUInt16LE(pos);
+          pos += 2;
+        }
+        // Trong MTEF v5: bit 0x04 = CHAR_ENC_CHAR_8 (1 byte), bit 0x10 = CHAR_ENC_CHAR_16 (2 bytes) nằm TRƯỚC CHAR_EMBELL (0x01)
+        let enc8 = 0;
+        let enc16 = 0;
+        if (opts & 0x04) {
+          if (pos >= buf.length) break;
+          enc8 = buf[pos++];
+        }
+        if (opts & 0x10) {
+          if (pos + 2 > buf.length) break;
+          enc16 = buf.readUInt16LE(pos);
+          pos += 2;
+        }
         if (opts & 0x01) {
           readObjectList(maxDepth - 1, false);
         }
-        // Trong MTEF v5: bit 0x04 = CHAR_ENC_CHAR_8 (1 byte), bit 0x10 = CHAR_ENC_CHAR_16 (2 bytes)
-        let enc8 = 0;
-        if (opts & 0x04 && pos < buf.length) enc8 = buf[pos++];
-        if (opts & 0x10 && pos + 2 <= buf.length) pos += 2;
         let mapped = mapMathChar(ch);
         if (!mapped && enc8 >= 0x20 && enc8 <= 0x7e) mapped = String.fromCharCode(enc8);
+        if (!mapped && enc16) mapped = mapMathChar(enc16);
         if (collectLines) lines.push(mapped);
         else out += mapped;
       } else if (tagByte === 3) {
@@ -383,16 +423,16 @@ export function parseMtefToText(eqNativeBuf) {
         if (collectLines) lines.push(pileOut);
         else out += pileOut;
       } else if (tagByte === 5) {
-        // MATRIX
+        // MATRIX: valign(1), h_just(1), v_just(1), rows(1), cols(1), row_parts, col_parts, object list
         const opts = buf[pos++] ?? 0;
         if (opts & 0x08) readNudge();
-        pos += 4;
-        if (pos + 2 <= buf.length) {
-          const rows = buf[pos - 2] || 1;
-          const cols = buf[pos - 1] || 1;
-          const rowBytes = Math.ceil((rows + 1) * 2 / 8) + Math.ceil((cols + 1) * 2 / 8);
-          pos += rowBytes;
-        }
+        if (pos + 5 > buf.length) break;
+        const rows = buf[pos + 3];
+        const cols = buf[pos + 4];
+        pos += 5;
+        const partBytes = Math.ceil((rows + 1) / 4) + Math.ceil((cols + 1) / 4);
+        if (pos + partBytes > buf.length) break;
+        pos += partBytes;
         const matLines = readObjectList(maxDepth - 1, true);
         const matOut = `[${matLines.filter(Boolean).join("; ")}]`;
         if (collectLines) lines.push(matOut);

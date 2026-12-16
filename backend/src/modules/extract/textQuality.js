@@ -23,6 +23,7 @@ const OK_RANGES = [
   // Ký hiệu toán — BẮT BUỘC: nếu thiếu, đề Toán/Lý hợp lệ (≤ ≥ ≠ × ÷ ⇒ ∈ √)
   // sẽ bị quy oan là file hỏng. Đây là lý do danh sách phải theo dải, không theo chữ.
   [0x2010, 0x206f], // General Punctuation: – — ' " … • °
+  [0x2070, 0x209f], // Superscripts and Subscripts: ₀₁₂₃₄₅₆₇₈₉⁰⁴⁵⁶⁷⁸⁹⁺⁻
   [0x20a0, 0x20bf], // Currency
   [0x2100, 0x214f], // Letterlike: ℝ ℕ ℃
   [0x2190, 0x21ff], // Arrows: → ⇒ ← ↔
@@ -46,7 +47,7 @@ function isReadable(code) {
  * Bỏ qua khoảng trắng thừa để không tính nhầm xuống cấu trúc trang.
  */
 export function countReadable(text) {
-  const s = String(text ?? "");
+  const s = String(text ?? "").normalize("NFC");
   let total = 0;
   let ok = 0;
   for (const ch of s) {
@@ -66,7 +67,7 @@ export function readableRatio(text) {
 /** Gom ký tự lạ thành mẫu để hiển thị cho người dùng (kèm mã point để debug). */
 export function garbledSample(text, limit = 12) {
   const bad = new Map();
-  for (const ch of String(text ?? "")) {
+  for (const ch of String(text ?? "").normalize("NFC")) {
     if (/\s/.test(ch) || isReadable(ch.codePointAt(0))) continue;
     const key = ch;
     if (!bad.has(key)) bad.set(key, { ch, code: "U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"), n: 0 });
@@ -80,7 +81,7 @@ export function garbledSample(text, limit = 12) {
  * Không throw: chỗ gọi quyết định raise hay không.
  */
 export function probeTextQuality(text, { minRatio = 0.95, minChars = 200 } = {}) {
-  const s = String(text ?? "");
+  const s = String(text ?? "").normalize("NFC");
   const { total, ok, bad } = countReadable(s);
   const ratio = total === 0 ? 1 : ok / total;
   const sample = garbledSample(s);

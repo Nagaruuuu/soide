@@ -73,29 +73,74 @@ function createVisionExtractor(maxImages = 8, deadlineMs = 0) {
   };
 }
 
+const NAMED_ENTITIES = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
+};
+
 function decodeEntities(s = "") {
-  return String(s)
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+  return String(s).replace(/&(nbsp|amp|lt|gt|quot|apos|#39|#(\d+)|#x([0-9a-f]+));/gi, (match, token, dec, hex) => {
+    if (dec !== undefined) {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    return NAMED_ENTITIES[token.toLowerCase()] ?? match;
+  });
 }
 
 function stripTags(html = "") {
-  return decodeEntities(String(html).replace(/<[^>]+>/g, "")).replace(/[ \t]+/g, " ").trim();
+  const withBr = String(html).replace(/<br\s*\/?>/gi, "\n");
+  return decodeEntities(withBr.replace(/<[^>]+>/g, ""))
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function isWhollyEmphasized(liInnerHtml = "") {
   const cleaned = String(liInnerHtml).replace(/<img[^>]*>/gi, "").trim();
-  if (!cleaned) return false;
-  // Toàn bộ nội dung nằm trong <strong>...</strong> hoặc <u>...</u>
-  const mStrong = cleaned.match(/^(?:<(?:strong|b|u)>)+([\s\S]+?)(?:<\/(?:strong|b|u)>)+$/i);
-  if (mStrong && stripTags(mStrong[1]).length > 0) return true;
-  return false;
+  if (!cleaned || /\uE000BLK_\d+\uE001/.test(cleaned)) return false;
+  // Duyệt từng thẻ và đoạn văn bản để chắc chắn KHÔNG có ký tự nào ngoài khoảng trắng nằm ngoài <strong>/<b>/<u>
+  const tagRe = /<\/?([a-z0-9]+)(?:\s[^>]*)?(\/?)>/gi;
+  let emphDepth = 0;
+  let hasEmphText = false;
+  let lastIndex = 0;
+  let m;
+  while ((m = tagRe.exec(cleaned)) !== null) {
+    if (m.index > lastIndex) {
+      const seg = decodeEntities(cleaned.slice(lastIndex, m.index));
+      if (/\S/.test(seg)) {
+        if (emphDepth > 0) hasEmphText = true;
+        else return false;
+      }
+    }
+    const rawTag = m[0];
+    const tagName = m[1].toLowerCase();
+    const selfClosing = m[2] === "/";
+    if (!selfClosing && (tagName === "strong" || tagName === "b" || tagName === "u")) {
+      if (rawTag.startsWith("</")) emphDepth = Math.max(0, emphDepth - 1);
+      else emphDepth++;
+    }
+    lastIndex = m.index + rawTag.length;
+  }
+  if (lastIndex < cleaned.length) {
+    const tail = decodeEntities(cleaned.slice(lastIndex));
+    if (/\S/.test(tail)) {
+      if (emphDepth > 0) hasEmphText = true;
+      else return false;
+    }
+  }
+  return hasEmphText;
 }
 
 function convertOlList(olInner = "") {
@@ -109,7 +154,8 @@ function convertOlList(olInner = "") {
   if (!items.length) return "";
 
   const alreadyLabeled = items.some((it) => /^(?:[A-Da-d][\.\):]|Câu\s*\d+|Bài\s*\d+|\d+[.)])/i.test(it.text));
-  const looksLikeMcChoices = !alreadyLabeled && items.length >= 2 && items.length <= 4
+  const hasNestedList = items.some((it) => /\uE000BLK_\d+\uE001/.test(it.text));
+  const looksLikeMcChoices = !alreadyLabeled && !hasNestedList && items.length >= 2 && items.length <= 4
     && !items.some((it) => /A[\.\)]\s+.*B[\.\)]\s+/i.test(it.text));
 
   if (looksLikeMcChoices) {
@@ -173,15 +219,17 @@ export function docxHtmlToText(html = "") {
     return tblFull;
   });
 
-  s = s
-    .replace(/<ol[^>]*>([\s\S]*?)<\/ol>/gi, (_, inner) => {
-      const converted = convertOlList(inner).trim();
-      return converted ? hold(converted) : "";
-    })
-    .replace(/<ul[^>]*>([\s\S]*?)<\/ul>/gi, (_, inner) => {
-      const converted = convertUlList(inner).trim();
+  // Giải quyết <ol>/<ul> từ trong ra ngoài (innermost-first) để danh sách lồng nhau (câu hỏi + phương án A/B/C/D) không dính nhau
+  const innerListRe = /<(ol|ul)\b[^>]*>((?:(?!<(?:ol|ul)\b)[\s\S])*?)<\/\1>/gi;
+  for (let depth = 0; depth < 20; depth++) {
+    let changed = false;
+    s = s.replace(innerListRe, (_, tag, inner) => {
+      changed = true;
+      const converted = (tag.toLowerCase() === "ol" ? convertOlList(inner) : convertUlList(inner)).trim();
       return converted ? hold(converted) : "";
     });
+    if (!changed) break;
+  }
 
   // 2. Xử lý thẻ lá <p>/<h1-6> TRƯỚC rồi mới tới <td>/<th> (tránh <td> nuốt nhầm thẻ </p> đầu tiên bên trong ô nhiều dòng)
   const paraBlocks = [];
@@ -189,7 +237,15 @@ export function docxHtmlToText(html = "") {
     const txt = stripTags(inner);
     if (!txt) return "\n";
     const mOpt = txt.match(/^([A-D])[\.\):]\s+/);
-    const hasMarkerEmph = mOpt && /<(?:strong|b|u)[^>]*>\s*[A-D][\.\):]?\s*<\/(?:strong|b|u)>/i.test(inner);
+    let hasMarkerEmph = false;
+    if (mOpt) {
+      const letter = mOpt[1];
+      const markerRe = new RegExp(
+        `^\\s*(?:<(?:strong|b|u)[^>]*>\\s*)+${letter}[\\.\\):]?\\s*(?:<\\/(?:strong|b|u)>\\s*)+`,
+        "i",
+      );
+      hasMarkerEmph = markerRe.test(inner);
+    }
     const emph = Boolean(mOpt && (hasMarkerEmph || isWhollyEmphasized(inner)));
     paraBlocks.push({ txt, opt: mOpt ? mOpt[1] : null, emph });
     return hold(txt);
@@ -210,7 +266,7 @@ export function docxHtmlToText(html = "") {
       .replace(/<\/(?:tr|div|table|section|article|blockquote)>/gi, "\n")
       .replace(/<[^>]+>/g, "")
   );
-  for (let pass = 0; pass < 12 && /\uE000BLK_\d+\uE001/.test(restored); pass++) {
+  for (let pass = 0; pass < 24 && /\uE000BLK_\d+\uE001/.test(restored); pass++) {
     const next = restored.replace(/\uE000BLK_(\d+)\uE001/g, (_, id) => tokens[Number(id)] ?? "");
     if (next === restored) break;
     restored = next;
@@ -326,16 +382,33 @@ export async function extractDocx(buffer, { timeoutMs, limits: customLimits = nu
       console.log("[extract-docx] stats:", JSON.stringify(out.stats));
     }
     const hasFormula = Boolean(out?.stats?.ommlCount > 0 || out?.stats?.mathtypeDecoded > 0);
+    const hasImages = Boolean(out?.stats?.images > 0);
+    const addsImagePlaceholders = Boolean(
+      hasImages && out?.text && /\[Hình ảnh(?: đính kèm)?:/.test(out.text) && !/\[Hình ảnh(?: đính kèm)?:/.test(text),
+    );
     const hasRichHtmlChoices = /(?:^|\n)[A-D]\.\s+\S/m.test(htmlText) || /(?:^|\n)Đáp án:\s*[A-D]/m.test(htmlText);
-    if (out && out.text && out.text.length > 0 && (hasFormula || !hasRichHtmlChoices)) {
+    const shouldUseOmml = Boolean(
+      out && out.text && out.text.length > 0 && (
+        hasFormula ||
+        (addsImagePlaceholders && !hasRichHtmlChoices) ||
+        !text.trim()
+      ),
+    );
+    if (shouldUseOmml) {
       text = out.text;
-      const notes = [];
-      if (out.stats?.mathtypeDecoded > 0) notes.push(`${out.stats.mathtypeDecoded} công thức MathType`);
-      if (out.stats?.images > 0) notes.push(`${out.stats.images} hình ảnh`);
-      if (notes.length) {
-        warnings.push(`Đã trích xuất kèm công thức Toán (${notes.join(", ")}).`);
+      if (hasFormula) {
+        const notes = [];
+        if (out.stats?.mathtypeDecoded > 0) notes.push(`${out.stats.mathtypeDecoded} công thức MathType`);
+        if (out.stats?.images > 0) notes.push(`${out.stats.images} hình ảnh`);
+        if (notes.length) {
+          warnings.push(`Đã trích xuất kèm công thức Toán (${notes.join(", ")}).`);
+        } else {
+          warnings.push("Đã trích xuất kèm công thức Toán (Word Equation / OMML).");
+        }
+      } else if (addsImagePlaceholders) {
+        warnings.push(`Đã trích xuất kèm vị trí/mô tả ${out.stats.images} hình ảnh trong DOCX.`);
       } else {
-        warnings.push("Đã trích xuất kèm công thức Toán (Word Equation / OMML).");
+        warnings.push("Đã trích xuất văn bản từ khung/đối tượng đồ họa trong DOCX.");
       }
       return { text, warnings };
     }

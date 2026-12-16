@@ -1,5 +1,6 @@
 import React from "react";
 import { IconCopy, IconCheck } from "./Icons.jsx";
+import MathText from "./MathText.jsx";
 import {
   isAffirmativeFinding,
   getFindingLabel,
@@ -56,11 +57,16 @@ export default function FindingsList({ groupedFindings = [], onCopyFix }) {
               {cog && <span className="badge badge-neutral" style={{ fontSize: 11.5 }}>{cog}</span>}
               {(g.expectedAnswer || g.suggestedAnswer) && (
                 <span style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                  Đáp án GV: <strong style={{ color: "var(--ink-primary)" }}>{g.expectedAnswer || "Chưa có"}</strong>
+                  Đáp án GV:{" "}
+                  <strong style={{ color: "var(--ink-primary)" }}>
+                    {g.expectedAnswer ? <MathText text={g.expectedAnswer} inlineOnly /> : "Chưa có"}
+                  </strong>
                   {showIndependent && (
                     <>
                       {" "}· Giải độc lập:{" "}
-                      <strong style={{ color: "var(--ink-primary)" }}>{g.suggestedAnswer || "Chưa có"}</strong>
+                      <strong style={{ color: "var(--ink-primary)" }}>
+                        {g.suggestedAnswer ? <MathText text={g.suggestedAnswer} inlineOnly /> : "Chưa có"}
+                      </strong>
                     </>
                   )}
                 </span>
@@ -88,7 +94,7 @@ export default function FindingsList({ groupedFindings = [], onCopyFix }) {
 
                     {item.evidence && (
                       <div style={{ fontSize: 13.5, color: "var(--ink-primary)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                        {item.evidence}
+                        <MathText text={item.evidence} />
                       </div>
                     )}
 
@@ -102,7 +108,7 @@ export default function FindingsList({ groupedFindings = [], onCopyFix }) {
                       <div className="finding-suggestion">
                         <div style={{ flex: 1, minWidth: 200, whiteSpace: "pre-wrap" }}>
                           <strong style={{ color: "var(--ink-secondary)" }}>Gợi ý sửa:</strong>{" "}
-                          {item.fix_suggestion}
+                          <MathText text={item.fix_suggestion} />
                         </div>
                         {onCopyFix && (
                           <button

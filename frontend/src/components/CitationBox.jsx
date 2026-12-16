@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { IconBook, IconInfo, IconAlertTriangle, IconChevronDown, IconChevronRight } from "./Icons.jsx";
 import { getCitationKey } from "../lib/reportFindings.js";
+import MathText from "./MathText.jsx";
 
 // Giữ trọn 3 nguyên tắc minh bạch nguồn SGK:
 // 1. Luôn hiện tên sách & chương.
@@ -33,7 +34,9 @@ function CitationBox({ c }) {
           <span>Trích từ bản OCR — có thể sai chính tả, cần đối chiếu bản gốc.</span>
         </div>
       )}
-      <div className="citation-content">{c.content}</div>
+      <div className="citation-content">
+        <MathText text={c.content} />
+      </div>
     </div>
   );
 }

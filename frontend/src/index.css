@@ -1284,6 +1284,57 @@ textarea:focus-visible {
 }
 
 /* ========================================================
+   KATEX MATH & PHYSICS RENDERING
+   ======================================================== */
+.math-inline {
+  display: inline;
+  font-size: 1.02em;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.math-inline .katex {
+  font-size: 1.05em;
+}
+
+.math-block {
+  display: block;
+  margin: 8px 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  white-space: normal;
+  -webkit-overflow-scrolling: touch;
+}
+
+.math-block .katex-display {
+  margin: 0.2em 0;
+}
+
+.math-block .katex {
+  font-size: 1.08em;
+}
+
+.choice-item .math-inline {
+  vertical-align: baseline;
+}
+
+.choice-item .math-block {
+  margin: 4px 0;
+}
+
+.question-compact-row .math-inline {
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.question-compact-row .math-inline .katex {
+  font-size: 1em;
+  line-height: 1.1;
+}
+
+/* ========================================================
    PRINT / PDF EXPORT (BIÊN BẢN THẨM ĐỊNH CHÍNH THỨC)
    ======================================================== */
 .print-only {
@@ -1322,5 +1373,22 @@ textarea:focus-visible {
 
   .print-only {
     display: block !important;
+  }
+
+  .math-block {
+    overflow: visible !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .math-inline,
+  .math-block,
+  .katex {
+    color: #000000 !important;
+  }
+
+  .katex-html {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

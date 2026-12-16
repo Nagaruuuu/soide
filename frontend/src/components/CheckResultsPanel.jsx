@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { QuestionCitations, CitationBox } from "./CitationBox.jsx";
 import FindingsList from "./FindingsList.jsx";
+import MathText from "./MathText.jsx";
 import {
   IconDownload,
   IconFileText,
@@ -507,13 +508,13 @@ export default function CheckResultsPanel({
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {preview || "(Câu hỏi chỉ gồm các phương án)"}
+                        {preview ? <MathText text={preview} inlineOnly /> : "(Câu hỏi chỉ gồm các phương án)"}
                       </span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                       {q.expected_answer && (
                         <span className="badge badge-neutral" style={{ fontSize: 11.5 }}>
-                          ĐA: {q.expected_answer}
+                          ĐA: <MathText text={q.expected_answer} inlineOnly />
                         </span>
                       )}
                       <span className="badge badge-ok" style={{ fontSize: 11.5 }}>
@@ -546,7 +547,7 @@ export default function CheckResultsPanel({
                           whiteSpace: "pre-wrap",
                         }}
                       >
-                        {qContent || "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
+                        {qContent ? <MathText text={qContent} /> : "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
                       </div>
                     </div>
 
@@ -575,7 +576,9 @@ export default function CheckResultsPanel({
                         return (
                           <div key={letter} className={`choice-item ${isExpected ? "is-expected" : ""}`}>
                             <span className="choice-letter">{letter}</span>
-                            <span style={{ flex: 1, minWidth: 0 }}>{text || <em>(trống)</em>}</span>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              {text ? <MathText text={text} /> : <em>(trống)</em>}
+                            </div>
                             {isExpected && (
                               <span style={{ fontSize: 11, fontWeight: 700, color: "var(--sev-ok-text)", flexShrink: 0 }}>
                                 Đáp án GV
@@ -601,7 +604,7 @@ export default function CheckResultsPanel({
                         whiteSpace: "pre-wrap",
                       }}
                     >
-                      <strong>Đáp án dự kiến:</strong> {q.expected_answer}
+                      <strong>Đáp án dự kiến:</strong> <MathText text={q.expected_answer} />
                     </div>
                   )}
 
@@ -705,7 +708,7 @@ export default function CheckResultsPanel({
                           </div>
 
                           <div style={{ fontSize: 13.5, color: "var(--ink-primary)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                            {f.evidence || f.title || "Cần giáo viên kiểm tra lại chi tiết câu hỏi."}
+                            <MathText text={f.evidence || f.title || "Cần giáo viên kiểm tra lại chi tiết câu hỏi."} />
                           </div>
 
                           {f.source_reference && (
@@ -718,7 +721,7 @@ export default function CheckResultsPanel({
                             <div className="finding-suggestion">
                               <div style={{ flex: 1, minWidth: 200, whiteSpace: "pre-wrap" }}>
                                 <strong style={{ color: "var(--ink-secondary)" }}>Gợi ý sửa:</strong>{" "}
-                                {f.fix_suggestion}
+                                <MathText text={f.fix_suggestion} />
                               </div>
                               <button
                                 type="button"
@@ -929,11 +932,11 @@ export default function CheckResultsPanel({
                     <div>{getFindingLabel(f)}</div>
                   </td>
                   <td style={{ border: "1px solid #94a3b8", padding: 6, verticalAlign: "top", whiteSpace: "pre-wrap" }}>
-                    {f.evidence || ""}
+                    <MathText text={f.evidence || ""} />
                     {f.source_reference ? `\nNguồn: ${f.source_reference}` : ""}
                   </td>
                   <td style={{ border: "1px solid #94a3b8", padding: 6, verticalAlign: "top", whiteSpace: "pre-wrap" }}>
-                    {f.fix_suggestion || ""}
+                    <MathText text={f.fix_suggestion || ""} />
                   </td>
                 </tr>
               ))}

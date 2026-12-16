@@ -3,6 +3,9 @@
 // - Nối lại các từ/dòng bị pdf-parse ngắt sai, đồng thời giữ nguyên cấu trúc xuống dòng & thụt lề (- / o).
 import { llmConfig, callLLM, parseJsonLoose } from "../llm/provider.js";
 import { withTimeout } from "../aiReview/provider.js";
+import { detectQuestionKind } from "./parser.js";
+
+const VALID_QUESTION_KINDS = new Set(["mcq", "true_false", "short_answer", "essay"]);
 
 const SYSTEM_PARSE = [
   "Bạn là chuyên gia phân tích cấu trúc đề thi tiếng Việt.",
@@ -38,22 +41,39 @@ export async function parseExamWithAI(examText, { subject = "", questionFormat =
       signal,
       cfg,
     });
-    onUsage?.(res.usage, cfg);
+    onUsage?.(res.usage || {
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+      cachedInputTokens: res.cachedInputTokens,
+      latencyMs: res.latencyMs,
+    }, cfg);
     const parsed = parseJsonLoose(res.text);
     const list = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : null);
     if (!list || list.length === 0) return null;
 
     const clean = list
-      .map((q) => ({
-        content: String(q?.content ?? "").trim(),
-        opt_a: String(q?.opt_a ?? "").trim(),
-        opt_b: String(q?.opt_b ?? "").trim(),
-        opt_c: String(q?.opt_c ?? "").trim(),
-        opt_d: String(q?.opt_d ?? "").trim(),
-        expected_answer: String(q?.expected_answer ?? "").trim().toUpperCase(),
-        explanation: String(q?.explanation ?? "").trim(),
-        ...(q?.question_kind ? { question_kind: String(q.question_kind).trim() } : {}),
-      }))
+      .map((q) => {
+        const base = {
+          content: String(q?.content ?? "").trim(),
+          opt_a: String(q?.opt_a ?? "").trim(),
+          opt_b: String(q?.opt_b ?? "").trim(),
+          opt_c: String(q?.opt_c ?? "").trim(),
+          opt_d: String(q?.opt_d ?? "").trim(),
+        };
+        const rawKind = q?.question_kind ? String(q.question_kind).trim().toLowerCase() : "";
+        const question_kind = VALID_QUESTION_KINDS.has(rawKind)
+          ? rawKind
+          : (rawKind ? detectQuestionKind(base) : "");
+        const rawAns = String(q?.expected_answer ?? "").trim();
+        const isMcqAns = question_kind === "mcq" || (/^[a-f]$/i.test(rawAns) && question_kind !== "short_answer" && question_kind !== "essay");
+        const expected_answer = isMcqAns ? rawAns.toUpperCase() : rawAns;
+        return {
+          ...base,
+          expected_answer,
+          explanation: String(q?.explanation ?? "").trim(),
+          ...(question_kind ? { question_kind } : {}),
+        };
+      })
       .filter((q) => q.content.length > 0);
 
     return clean.length > 0 ? clean : null;

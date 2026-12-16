@@ -15,18 +15,18 @@ const VAGUE_STRICT = [
 // được word boundary với dấu cách -> pattern không bao giờ khớp.
 const VAGUE_SOFT = [/có thể/i, /một số/i, /hầu hết/i];
 // Phủ định kép: chỉ nhận khi 2 từ phủ định CÁCH NHAU TỐI ĐA 2 TỪ;
-// tránh bắt danh từ ghép hợp lệ như "không khí", "không gian", "chân không", "không trung".
-const DOUBLE_NEG = [/(?<!\bchân\s+)\b(?:không|chưa)\s+(?:[^\s0-9?!.,;:()]{1,20}\s+){0,2}(?:chưa|không(?!\s*(?:khí|gian|trung|lưu|ảnh|tải)))\b/i];
+// tránh bắt danh từ ghép hợp lệ như "không khí", "không gian", "chân không", "không trung" ở CẢ hai vế.
+const DOUBLE_NEG = [/(?<![\p{L}])(?<!chân\s+)(?:chưa|không(?!\s*(?:khí|gian|trung|lưu|ảnh|tải)(?![\p{L}])))\s+(?:[^\s0-9?!.,;:()]{1,20}\s+){0,2}(?:chưa|không(?!\s*(?:khí|gian|trung|lưu|ảnh|tải)(?![\p{L}])))(?![\p{L}])/iu];
 const MISSING_MEDIA = [
   /hình (vẽ|dưới|trên|bên)/i,
   /(?:đồ\s*thị\s*(?:hình\s*)?(?:bên|dưới|trên|sau|kèm\s*theo)|(?:dựa\s*vào|từ|quan\s*sát|cho)\s+đồ\s*thị(?:\s+(?:nêu|trên|dưới|sau|bên|biểu\s*diễn))?)(?!\s*(?:của\s+)?hàm\s*số)/i,
   /bảng số liệu/i, /đoạn trích/i, /hình vẽ kèm theo/i, /như hình/i,
 ];
-const MISSING_CTX_H = [/năm nào/i, /thời (gian|kì|kỳ)/i, /ở đâu/i, /tác giả/i, /nguồn/i];
+const MISSING_CTX_H = [/năm nào/i, /năm\s+\d{3,4}(?!\d)/i, /thế\s*k[ỉỷ](?![\p{L}])/iu, /thời (gian|kì|kỳ)/i, /ở đâu/i, /tác giả/i, /nguồn/i];
 const EN_TENSE = [/\b(is|are|was|were|has|have|had)\b/i];
 
 function norm(s = "") {
-  return String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  return String(s).toLowerCase().replace(/đ/g, "d").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
 }
 function cosineTokens(a, b) {
@@ -126,6 +126,22 @@ export const CATEGORY_TITLES = {
   ai_no_true: "Nghi vấn không có đáp án đúng (AI góp ý)",
   ai_typo: "Nghi ngờ lỗi chính tả / thuật ngữ (AI góp ý)",
   ai_factual: "Nghi vấn kiến thức thực tế (AI góp ý)",
+  ai_cross_mismatch: "2 AI cùng chỉ ra đáp án khác đáp án GV",
+  ai_cross_disagree: "2 AI cho kết quả khác nhau — cần GV xem lại",
+  ai_cross_partial: "1 AI giải khác đáp án GV — cần đối chiếu thêm",
+  ai_cross_suggest: "Gợi ý đáp án từ đối chiếu 2 AI",
+  ai_cross_model_error: "Lỗi kết nối mô hình AI khi đối chiếu chéo",
+  ai_cross_needs_review: "Đối chiếu 2 AI chưa đủ chắc chắn — cần GV xem lại",
+  ai_cross_essay_ok: "2 AI đã xác nhận câu tự luận hợp lệ",
+  ai_solution_mismatch: "Lời giải độc lập khác đáp án dự kiến",
+  ai_solution_needs_review: "Lời giải độc lập cần giáo viên xem lại",
+  ai_solution_suggest: "Gợi ý đáp án từ lời giải độc lập",
+  ai_missing_data: "Nghi vấn câu hỏi thiếu dữ kiện (AI góp ý)",
+  ai_multi_valid: "Nghi vấn có nhiều đáp án hợp lệ (AI góp ý)",
+  ai_mismatch_options: "Kết quả giải không khớp các phương án (AI góp ý)",
+  ai_wrong_key: "Nghi vấn đáp án dự kiến chưa đúng (AI góp ý)",
+  ai_out_of_scope: "Nghi vấn nội dung ngoài phạm vi chương trình (AI góp ý)",
+  ai_contradiction: "Nghi vấn dữ kiện mâu thuẫn trong đề (AI góp ý)",
   ngoai_pham_vi_sgk: "Nội dung nằm ngoài chương trình môn học",
   mat_cong_thuc_hoac_anh: "Công thức hoặc hình ảnh bị khuyết khi đọc tệp",
   on: "Đạt chuẩn",
@@ -189,7 +205,7 @@ export function runRules(q, check = {}, siblings = []) {
   const hasQuestionSignal = /[?？]/.test(content)
     || INTERROGATIVE_WORDS.test(content)
     || /\d\s*[+\-*/=^%√]\s*\d/.test(content)
-    || /[+\-*/=^%√]/.test(content)
+    || /[+=^√]/.test(content)
     || hasFillBlankPrompt
     || hasEnglishSentence
     || /(chọn|điền|tính|tìm|nào sau đây|đúng|sai|hãy|viết|trình bày|giải thích|chứng minh|giải|phân biệt|nêu|mô tả|so sánh|phân tích|vẽ|lập|xác định|cho biết|kể|tóm tắt|liệt kê|làm rõ|chỉ ra|nhận xét|đánh giá|chứng tỏ|rút gọn|thực\s*hành|cập\s*nhật|sao\s*lưu|hoàn\s*thiện|sắp\s*xếp|ghép\s*nối)/i.test(content)
@@ -209,13 +225,13 @@ export function runRules(q, check = {}, siblings = []) {
   // tránh báo oan cho câu tự luận / trả lời ngắn / Đúng-Sai hoặc đề không kèm A-D.
   if (isChoice && !isNonMcqKind && (optCount > 0 || hasMcqKey) && (!q.opt_a || !q.opt_b || !q.opt_c || !q.opt_d))
     push("blocker", "thieu_thanh_phan", "Thiếu một hoặc nhiều phương án A/B/C/D.", "Bổ sung đủ 4 phương án trước khi kiểm tiếp.");
-  // Đề không kèm đáp án (check.has_answer === 0) hoặc câu tự luận trong đề hỗn hợp: không báo thiếu đáp án A/B/C/D
+  // Đề không kèm đáp án (check.has_answer === 0) hoặc câu tự luận / Đúng-Sai: không báo thiếu đáp án A/B/C/D
   const wantAnswer = check.has_answer == null || Number(check.has_answer) !== 0;
   if (!q.expected_answer) {
-    if (wantAnswer && (isChoice || fmt !== "mixed"))
+    if (wantAnswer && isChoice && !isNonMcqKind)
       push("review", "thieu_dap_an", "Chưa nhập đáp án dự kiến nên không đối chiếu được.", "Nhập đáp án A/B/C/D dự kiến.", "rule", "vừa");
     else
-      push("info", "khong_kem_dap_an", isChoice ? "Đề không kèm đáp án (chế độ chỉ soi cấu trúc & gợi ý đáp án)." : "Câu tự luận không bắt buộc đáp án A/B/C/D.", "", "rule", "thấp");
+      push("info", "khong_kem_dap_an", (isChoice && !isNonMcqKind) ? "Đề không kèm đáp án (chế độ chỉ soi cấu trúc & gợi ý đáp án)." : "Câu tự luận không bắt buộc đáp án A/B/C/D.", "", "rule", "thấp");
   }
   // 1. Kiểm tra cú pháp dấu hỏi '?'
   // Nhận diện câu dẫn lửng / khuyết chuẩn trắc nghiệm (kết thúc bằng ':', '...', '…', '___', hoặc từ nối câu dẫn 'là', 'bằng'...)
@@ -227,7 +243,7 @@ export function runRules(q, check = {}, siblings = []) {
   const ESSAY_ACTION_VERBS = /(chọn|điền|tính|tìm|nào sau đây|đúng|sai|hãy|viết|trình bày|giải thích|chứng minh|phân tích|nêu|so sánh|kể|lập|vẽ|thiết kế|mô tả|đánh giá|nhận xét|làm rõ|chỉ ra|xác định|tạo|xây dựng|chuyển|đổi|rút gọn|giải|cho biết|trả lời|tóm tắt|liệt kê|khai báo|cài đặt|thực\s*hành|cập\s*nhật|sao\s*lưu|hoàn\s*thiện|sắp\s*xếp|ghép\s*nối|(?:^|\b(?:hãy|em\s*hãy)\s+)nối\b|\bnối\s+(?:nội\s*dung|cột|hai\s*cột|các\s*(?:cột|ý|câu|hình|từ|thông\s*tin)|ý|mỗi)\b)/i;
   const EN_ACTION_VERBS = /\b(?:choose|complete|rewrite|mark|read|fill|circle|find|correct|combine|arrange|put|use|give|make|write|select|match|identify|answer|explain|describe)\b/i;
   const isIndirectCommand = (
-    /(?:\b(?:hãy|em hãy)(?:\s+[^\n]{1,70})?\s+(?:cho\s+biết|nêu|kể|tính|tìm|xác\s+định)\b|^\s*(?:-\s*)?(?:nêu\s*được|hiểu\s*được|trình\s*bày\s*được|nắm\s*được|phân\s*tích\s*được|giải\s*thích\s*được)\b)/im.test(content)
+    /(?:(?<![\p{L}])(?:hãy|em\s+hãy)(?:\s+[^\n]{1,70})?\s+(?:cho\s+biết|nêu|kể|tính|tìm|xác\s+định|giải\s+thích|phân\s+tích|trình\s+bày|chứng\s+minh|nhận\s+xét|so\s+sánh|mô\s+tả)(?![\p{L}])|^\s*(?:-\s*)?(?:giải\s+thích|phân\s+tích|trình\s+bày|chứng\s+minh|nhận\s+xét|so\s+sánh|mô\s+tả|nêu\s*được|hiểu\s*được|trình\s*bày\s*được|nắm\s*được|phân\s*tích\s*được|giải\s*thích\s*được)(?![\p{L}]))/imu.test(content)
     && /\.\s*(?:\n|$)/.test(trimmed)
   );
   if (QUESTION_MARK_LEADING.test(content)) {
@@ -321,15 +337,21 @@ for (const re of VAGUE_STRICT) {
   const maxLen = isChoice ? 400 : 1500;
   if (content.length > maxLen)
     push("hint", "cau_dai", `Câu hỏi dài ${content.length} ký tự — HS dễ nản, nguy cơ thừa dữ kiện.`, "Tách ý hoặc rút gọn đề.", "rule", "vừa");
-  const lens = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => (s || "").length);
-  if (Math.max(...lens) > 0 && Math.max(...lens) > 3 * (Math.min(...lens.filter(Boolean)) || 1))
+  const lens = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].map((s) => (s || "").trim().length);
+  const nonZeroLens = lens.filter(Boolean);
+  const maxOptLen = nonZeroLens.length ? Math.max(...nonZeroLens) : 0;
+  const minOptLen = nonZeroLens.length ? Math.min(...nonZeroLens) : 0;
+  if (maxOptLen >= 20 && maxOptLen - minOptLen >= 15 && maxOptLen > 3 * (minOptLen || 1))
     push("hint", "lech_do_dai", "Một phương án dài bất thường — HS dễ đoán mẹo.", "Cân bằng độ dài các phương án.", "rule", "vừa");
   const allTxt = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ") + " " + content;
-  const asksAboutUnit = /(?:đơn\s*vị(?:\s+(?:của|đo|nào))?.*(?:là\s*gì|sau\s*đây|trong\s*hệ)|\b(?:là|không\s*phải\s*là)\s+đơn\s*vị(?:\s*đo)?|hệ\s*SI\b|(?:theo|cùng|đổi\s*ra)\s+đơn\s*vị)/i.test(content);
-  const hasKnownUnit = /\b(?:m|km|dm|cm|mm|nm|kg|g|mg|tấn|s|giây|phút|giờ|mol|lít|ml|km\/h|m\/s|kJ|kW|MW|Wh|kWh|kV|mV|mA|kHz|MHz|Hz|Pa|kPa|atm|bar|mmHg|ohm|rad|bit|byte|KB|MB|GB|newton|kilogram|gram|joule|watt|pascal|volt|ampere|hertz|kelvin|dyne)\b/i.test(allTxt)
-    || /(?<!\p{L})(?:N|J|W|V|A|Ω|K|°C|°F|%)(?!\p{L})/u.test(allTxt);
-  const asksMissingUnit = /\bđơn\s*vị\b/i.test(content)
-    || /(?<![\p{L}])tính(?![\p{L}]|\s+(?:chất|tan|khử|oxi|axit|acid|bazơ|base|kiềm|dẫn|cứng|dẻo|vật|hóa|hoá|tuần|đối|chẵn|đơn|liên|toán|năng|hiệu|bền|ổn|pháp|nhân|chính|khách|cách))\s+[^\n.?!]{1,60}(?<![\p{L}])(?:m|kg|s|mol|lít)(?![\p{L}\d])/iu.test(content);
+  const asksAboutUnit = /(?:(?<![\p{L}])đơn\s*vị(?:\s+(?:của|đo|nào))?.*(?:là\s*gì|sau\s*đây|trong\s*hệ)|(?<![\p{L}])(?:là|không\s*phải\s*là)\s+đơn\s*vị(?:\s*đo)?|hệ\s*SI(?![\p{L}])|(?:theo|cùng|đổi\s*ra)\s+đơn\s*vị)/iu.test(content);
+  const hasKnownUnit = /\d\s*(?:m|km|dm|cm|mm|nm|kg|g|mg|tấn|s|giây|phút|giờ|mol|lít|ml|km\/h|m\/s|m\/s2|m\/s²|cm²|m²|cm³|m³|kJ|kW|MW|Wh|kWh|kV|mV|mA|kHz|MHz|Hz|Pa|kPa|atm|bar|mmHg|ohm|rad|bit|byte|KB|MB|GB|TB|N|J|W|V|A|Ω|K|°C|°F|%)(?![\p{L}])/iu.test(allTxt)
+    || /(?<![\p{L}\d])(?:km|dm|cm|mm|nm|kg|mg|tấn|giây|phút|giờ|mol|lít|ml|km\/h|m\/s|kJ|kW|MW|Wh|kWh|kV|mV|mA|kHz|MHz|Hz|Pa|kPa|atm|bar|mmHg|ohm|rad|bit|byte|KB|MB|GB|TB|newton|kilogram|gram|joule|watt|pascal|volt|ampere|hertz|kelvin|dyne)(?![\p{L}])/iu.test(allTxt)
+    || /(?:\((?:N|J|W|V|A|K|m|s|kg)\)|Ω|°C|°F|%)/u.test(allTxt);
+  const hasPhysicalCalc = /\d/.test(content)
+    && /(?<![\p{L}])(?:tính|xác\s*định|tìm)(?![\p{L}]|\s+(?:chất|tan|khử|oxi|axit|acid|bazơ|base|kiềm|dẫn|cứng|dẻo|vật|hóa|hoá|tuần|đối|chẵn|đơn|liên|toán|năng|hiệu|bền|ổn|pháp|nhân|chính|khách|cách))/iu.test(content)
+    && /(?<![\p{L}])(?:vận\s*tốc|gia\s*tốc|quãng\s*đường|khối\s*lượng|trọng\s*lượng|lực|công\s*suất|công\s*cơ\s*học|động\s*năng|thế\s*năng|cơ\s*năng|nhiệt\s*lượng|nhiệt\s*độ|áp\s*suất|thể\s*tích|diện\s*tích|chu\s*vi|chiều\s*(?:dài|rộng|cao)|độ\s*cao|cường\s*độ\s*dòng\s*điện|hiệu\s*điện\s*thế|điện\s*trở|điện\s*năng|tần\s*số|bước\s*sóng|chu\s*k[ìỳ]|tốc\s*độ|mật\s*độ|nồng\s*độ)(?![\p{L}])/iu.test(content);
+  const asksMissingUnit = /(?<![\p{L}])đơn\s*vị(?![\p{L}])/iu.test(content) || hasPhysicalCalc;
   if (asksMissingUnit && !asksAboutUnit && !hasKnownUnit)
     push("review", "thieu_don_vi", "Câu tính toán nhưng chưa thấy đơn vị rõ ràng.", "Bổ sung đơn vị cho số liệu và đáp án.", "rule", "vừa");
   // Độ phủ chương trình: câu nhắc TƯỜNG MINH "Bài N" / "Chủ đề N" vượt quá chương trình.
@@ -337,13 +359,13 @@ for (const re of VAGUE_STRICT) {
   // khớp từ khóa với 34 bài là bằng chứng quá yếu, báo oàn sẽ làm mất niềm tin.
   const syl = syllabusFor(check.subject, check.grade, check.book_series);
   if (syl) {
-    const mCh = content.match(/chủ\s*đề\s*(\d{1,2})/i);
-    const mLr = content.match(/\bbài\s*(\d{1,2})\b/i);
-    if (mCh && Number(mCh[1]) > syl.maxChapter) {
+    const mCh = content.match(/(?<![\p{L}])chủ\s*đề\s*(\d{1,2})(?![\p{L}\d])/iu);
+    const mLr = content.match(/(?<![\p{L}])bài\s*(\d{1,2})(?![\p{L}\d])(?!\s*(?:phút|giây|giờ|điểm|câu|tập)(?![\p{L}]))/iu);
+    if (mCh && syl.maxChapter > 0 && Number(mCh[1]) > syl.maxChapter) {
       push("review", "ngoai_pham_vi_sgk",
         `Câu hỏi nhắc "Chủ đề ${mCh[1]}" nhưng chương trình ${check.subject} ${check.grade} chỉ có ${syl.maxChapter} chủ đề.`,
         `Kiểm tra lại phạm vi: nội dung có thể nằm ngoài chương trình đã học, hoặc nhập nhầm số chủ đề.`, "rule", "cao");
-    } else if (mLr && Number(mLr[1]) > syl.maxLesson) {
+    } else if (mLr && syl.maxLesson > 0 && Number(mLr[1]) > syl.maxLesson) {
       push("review", "ngoai_pham_vi_sgk",
         `Câu hỏi nhắc "Bài ${mLr[1]}" nhưng chương trình ${check.subject} ${check.grade} chỉ có ${syl.maxLesson} bài.`,
         `Kiểm tra lại phạm vi: nội dung có thể nằm ngoài chương trình đã học, hoặc nhập nhầm số bài.`, "rule", "cao");
@@ -373,11 +395,14 @@ for (const re of VAGUE_STRICT) {
     if (/tiếng anh|tieng anh|english/i.test(check.subject || "") || EN_TENSE.some((re) => re.test(content + " " + [q.opt_a, q.opt_b, q.opt_c, q.opt_d].join(" ")))) {
       if (/(?<!\p{L})(a|an|the)\s+\1(?!\p{L})/iu.test(content)) push("review", "en_article", "Lặp mạo từ a/an/the — kiểm tra lại ngữ pháp.", "Sửa mạo từ cho đúng.", "rule", "vừa");
     }
-    if (/\b(?:is|was|has)\s+(?!always\b|sometimes\b|perhaps\b|already\b|its\b|his\b|this\b|thus\b|less\b|plus\b|yes\b|us\b|across\b|besides\b|true\b|false\b)[a-z']{2,}s\b/i.test(content)) push("hint", "en_agreement", "Nghi ngờ hòa hợp chủ-vị số ít/nhiều.", "Kiểm tra lại thì và số.", "rule", "thấp");
+    if (/\b(?:is|was)\s+(?!always\b|sometimes\b|perhaps\b|already\b|its\b|his\b|this\b|thus\b|less\b|plus\b|yes\b|us\b|across\b|besides\b|true\b|false\b)(?![a-z]*(?:ous|ss|is|us|ics)\b)[a-z]{2,}s\b(?!')/i.test(content)) push("hint", "en_agreement", "Nghi ngờ hòa hợp chủ-vị số ít/nhiều.", "Kiểm tra lại thì và số.", "rule", "thấp");
   }
   if (group === "H") {
-    // chỉ báo thiếu ngữ cảnh ở mức gợi ý
-    if (!MISSING_CTX_H.some((re) => re.test(content)) && /(năm|thời|ở đâu|ai|tác phẩm|trận|triều)/i.test(content))
+    // chỉ báo thiếu ngữ cảnh ở mức gợi ý (ranh giới Unicode để không bắt 'hai'/'sai'/'bài' thành 'ai', miễn trừ khi đã có năm/thế kỉ)
+    if (
+      !MISSING_CTX_H.some((re) => re.test(content))
+      && (/(?<![\p{L}])(?:năm|thời|ở\s+đâu|tác\s+phẩm|trận|triều)(?![\p{L}])/iu.test(content) || /(?<![\p{L}])(?:ai|Ai)(?![\p{L}])/u.test(content))
+    )
       push("hint", "thieu_ngu_canh", "Câu nhận định thiếu mốc thời gian/địa điểm/nguồn trích rõ ràng.", "Bổ sung ngữ cảnh: thời gian, địa điểm, nguồn.", "rule", "thấp");
   }
   if (out.length === 0) push("ok", "on", "Chưa phát hiện vấn đề trong phạm vi rules lõi chung.", "", "rule", "vừa");

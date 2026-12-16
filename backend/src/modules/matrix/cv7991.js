@@ -6,7 +6,7 @@ import { detectQuestionKind } from "../parser/parser.js";
 
 const VAN_DUNG_RE = /(?:vận\s+dụng|chứng\s+minh|tối\s+ưu|thiết\s+kế|xây\s+dựng|đề\s+xuất|viết\s+(?:chương\s+trình|hàm|đoạn)|biện\s+luận|tìm\s+(?:giá\s+trị|x|y|m)(?![\p{L}\d])|giải\s+(?:bài\s+toán|phương\s+trình|hệ)|tính\s+(?:giá\s+trị|tổng|tích|xác\s+suất|diện\s+tích|thể\s+tích|vận\s+tốc|công\s+suất)|bao\s+nhiêu\s+(?:cách|nghiệm|giá\s+trị|giây|mét|kg|bit|byte))/iu;
 const HIEU_RE = /(?:giải\s+thích|vì\s+sao|tại\s+sao|so\s+sánh|phân\s+biệt|ý\s+nghĩa|mối\s+liên\s+hệ|nhận\s+xét|suy\s+ra|chuyển\s+đổi|biểu\s+diễn|tóm\s+tắt|phân\s+tích|khẳng\s+định\s+nào\s+(?:đúng|sai)|phát\s+biểu\s+nào\s+(?:đúng|sai))/i;
-const BIET_RE = /(?:là\s+gì|nêu\s+|kể\s+tên|nhận\s+biết|định\s+nghĩa|khái\s+niệm|chỉ\s+ra|thuộc\s+loại|kí\s+hiệu|ký\s+hiệu|đơn\s+vị\s+(?:nào|là)|năm\s+nào|tác\s+giả|gồm\s+(?:mấy|những))/i;
+const BIET_RE = /(?:là\s+gì|nêu\s+|kể\s+tên|nhận\s+biết|định\s+nghĩa|khái\s+niệm|chỉ\s+ra|thuộc\s+loại|kí\s+hiệu|ký\s+hiệu|đơn\s+vị\s+(?:nào|là)|năm\s+nào|ở\s+đâu|khi\s+nào|(?<![\p{L}])ai\s+là(?![\p{L}])|tác\s+giả|gồm\s+(?:mấy|những))/iu;
 
 const STOP_WORDS = new Set([
   "bai", "chuong", "chu", "de", "muc", "phan", "cua", "va", "cac", "nhung",
@@ -37,8 +37,11 @@ export function classifyCognitiveLevel(q = {}) {
   if (VAN_DUNG_RE.test(text)) return "vận dụng";
   if (HIEU_RE.test(text)) return "hiểu";
   if (BIET_RE.test(text)) return "biết";
-  // Câu tính toán có số liệu hoặc tự luận dài thường ở mức hiểu/vận dụng
-  if (/\d+\s*[+\-*/^=]\s*\d+/.test(String(q.content || ""))) return "vận dụng";
+  // Câu tính toán có số liệu hoặc tự luận dài thường ở mức hiểu/vận dụng (loại trừ ngày/tháng/năm và khoảng năm 4 chữ số)
+  const mathScan = String(q.content || "")
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, " ")
+    .replace(/\b(?:1\d{3}|20\d{2})\s*[-–—]\s*(?:1\d{3}|20\d{2})\b/g, " ");
+  if (/\d+\s*[+\-*/^=]\s*\d+/.test(mathScan)) return "vận dụng";
   return "biết";
 }
 
@@ -63,17 +66,21 @@ export function matchQuestionChapter(q = {}, syllabus = null) {
   if (!rows.length) return null;
   const text = `${q.content || ""} ${q.opt_a || ""} ${q.opt_b || ""} ${q.opt_c || ""} ${q.opt_d || ""}`;
 
-  // 1. Khớp tường minh "Chương N / Chương II", "Unit N", hoặc "Bài N"
-  const chMatch = text.match(/(?:chương|unit)\s+([IVX]+|\d+)/i);
-  if (chMatch) {
-    const raw = chMatch[1];
-    const cno = /^\d+$/.test(raw) ? Number(raw) : parseRomanNumeral(raw);
+  // 1. Khớp tường minh "Chương N / Chương II", "Chủ đề N / Chủ đề II", "Unit N", hoặc "Bài N"
+  // Số La Mã chỉ khớp IN HOA và có ranh giới Unicode để tránh "unit is" -> Chương 1 hay "chương vừa" -> Chương 5.
+  const chNumMatch = text.match(/(?<![\p{L}])(?:chương|chủ\s*đề|unit)\s+(\d+)(?![\p{L}\d])/iu);
+  const chRomMatch = !chNumMatch
+    ? text.match(/(?<![\p{L}])(?:[cC][hH][ưƯ][ơƠ][nN][gG]|[cC][hH][ủỦ]\s*[đĐ][ềỀ]|[uU][nN][iI][tT])\s+([IVX]+)(?![\p{L}\d])/u)
+    : null;
+  const chRaw = chNumMatch?.[1] || chRomMatch?.[1] || null;
+  if (chRaw) {
+    const cno = /^\d+$/.test(chRaw) ? Number(chRaw) : parseRomanNumeral(chRaw);
     if (Number.isFinite(cno)) {
       const found = rows.find((r) => r.chapter_no === cno);
       if (found) return { chapter_no: found.chapter_no, chapter_title: found.chapter_title };
     }
   }
-  const lsMatch = text.match(/bài\s+(\d+)/i);
+  const lsMatch = text.match(/(?<![\p{L}])bài\s+(\d+)(?![\p{L}\d])/iu);
   if (lsMatch) {
     const lno = Number(lsMatch[1]);
     const found = rows.find((r) => r.lesson_no === lno);
@@ -122,13 +129,14 @@ export function analyzeExamMatrix(questions = [], _check = {}, syllabus = null) 
     cogCounts[level] = (cogCounts[level] || 0) + 1;
 
     const rawKind = q.question_kind || detectQuestionKind(q);
-    const kind = rawKind in kindCounts
+    const kind = Object.hasOwn(kindCounts, rawKind)
       ? rawKind
       : (rawKind === "choice" || rawKind === "single" || rawKind === "multi" ? "mcq" : "essay");
     kindCounts[kind] = (kindCounts[kind] || 0) + 1;
 
-    const ch = q.chapter_no != null
-      ? { chapter_no: Number(q.chapter_no), chapter_title: syllabus?.subjects?.find((r) => r.chapter_no === Number(q.chapter_no))?.chapter_title || `Chương ${q.chapter_no}` }
+    const hasExplicitChapter = q.chapter_no != null && q.chapter_no !== "" && Number.isFinite(Number(q.chapter_no));
+    const ch = hasExplicitChapter
+      ? { chapter_no: Number(q.chapter_no), chapter_title: syllabus?.subjects?.find((r) => r.chapter_no === Number(q.chapter_no))?.chapter_title || `Chương ${Number(q.chapter_no)}` }
       : matchQuestionChapter(q, syllabus);
 
     if (ch) {

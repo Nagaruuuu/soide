@@ -8,13 +8,13 @@ function issue(ruleId, severity, questionNumber, message, evidence, suggestion) 
 
 function optNumber(v) {
   if (v == null) return null;
-  const s = String(v).replace(",", ".").trim();
+  const s = String(v).trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2");
   const frac = s.match(/^([-+]?\d+(?:\.\d+)?)\s*\/\s*([-+]?\d+(?:\.\d+)?)$/);
   if (frac) {
     const den = Number(frac[2]);
     return den !== 0 ? Number(frac[1]) / den : null;
   }
-  const m = s.match(/[-+]?\d+(?:\.\d+)?/);
+  const m = s.match(/^[-+]?\d+(?:\.\d+)?$/);
   return m ? Number(m[0]) : null;
 }
 
@@ -35,13 +35,41 @@ export function safeArithEval(expr = "") {
 }
 
 function findPureExpr(content = "") {
-  const c = String(content ?? "");
-  // Dạng 1: số đứng TRƯỚC từ khóa — "8 + 4 bằng bao nhiêu?" / "Tính 2+3*4".
-  let m = c.match(/([\d][\d\s.+*\/%()x×÷^\-]{1,60}?)\s*(?:bằng bao nhiêu|tính|kết quả|giá trị|=|bằng)\b/i);
-  if (m) return m[1].trim();
-  // Dạng 2: từ khóa trước số — "...bằng bao nhiêu: 2+3".
-  m = c.match(/(?:bằng bao nhiêu|tính|kết quả|giá trị|bằng)[^\d\-+]*([\d][\d\s.+*\/%()x×÷^\-]+)/i);
-  if (m) return m[1].trim();
+  const c = String(content ?? "").trim();
+  if (!c) return null;
+  // Từ chối bài toán có lời văn nhiều câu (tránh lấy biểu thức phụ trong câu giả thiết, vd "Một hình vuông có cạnh bằng 3 + 2 cm. Diện tích...")
+  if (/[.!?]\s+\S/.test(c)) return null;
+  if (/(?:diện\s*tích|chu\s*vi|thể\s*tích|vận\s*tốc|quãng\s*đường|gia\s*tốc|nồng\s*độ|khối\s*lượng|hình\s*(?:vuông|chữ\s*nhật|tròn|tam\s*giác|thang|lập\s*phương)|cạnh\s+bằng|bán\s*kính|chiều\s*(?:dài|rộng|cao))/i.test(c)) {
+    return null;
+  }
+
+  const isRangeOrUnit = (rawExpr, matchStart, matchEnd) => {
+    const e = rawExpr.trim();
+    // Khoảng năm 4 chữ số: 1945-1954, 2010 - 2020
+    if (/^(?:1\d{3}|20\d{2})\s*-\s*(?:1\d{3}|20\d{2})$/.test(e)) return true;
+    // Khoảng gạch nối không cách tăng dần: 8-10, 10-20
+    const rm = e.match(/^(\d+)-(\d+)$/);
+    if (rm && Number(rm[1]) < Number(rm[2])) return true;
+    const before = c.slice(Math.max(0, matchStart - 20), matchStart);
+    if (/(?:giai\s*đoạn|từ|khoảng|năm|thời\s*k[ìỳ]|lớp|trang|độ\s*tuổi|nhóm)\s*$/i.test(before)) return true;
+    const after = c.slice(matchEnd, matchEnd + 15);
+    if (/^\s*(?:cm|mm|dm|m|km|kg|g|mg|lít|ml|giờ|phút|giây|năm|tuổi|người|học\s*sinh|đồng|%|°)(?![\p{L}\d])/iu.test(after)) return true;
+    return false;
+  };
+
+  // Dạng 1: biểu thức đứng TRƯỚC từ khóa — "-5 + 3 = ?" / "(2 + 3) * 4 bằng bao nhiêu?" / "8 + 4 bằng bao nhiêu?".
+  let m = c.match(/((?:[-+]?(?:\(\s*)+|[-+]?)\d[\d\s.+*\/%()x×÷^\-]{0,60}?)\s*(?:bằng bao nhiêu|tính|kết quả|giá trị|=|bằng)(?![\p{L}\d])/iu);
+  if (m) {
+    const expr = m[1].trim();
+    if (!isRangeOrUnit(expr, m.index, m.index + m[1].length)) return expr;
+  }
+  // Dạng 2: từ khóa trước biểu thức — "Tính (2 + 3) * 4" / "Tính -5 + 3" / "...bằng bao nhiêu: 2+3".
+  m = c.match(/(?:bằng bao nhiêu|tính|kết quả|giá trị|bằng)[^\d\-+(]*((?:[-+]?(?:\(\s*)+|[-+]?)\d[\d\s.+*\/%()x×÷^\-]*)/i);
+  if (m) {
+    const expr = m[1].trim().replace(/[.,;:?!]+$/, "").trim();
+    const start = m.index + m[0].length - m[1].length;
+    if (!isRangeOrUnit(expr, start, start + expr.length)) return expr;
+  }
   return null;
 }
 

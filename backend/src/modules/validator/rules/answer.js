@@ -1,6 +1,7 @@
 // Đáp án: thiếu (chỉ error khi hasAnswerKey=true, ngược lại skip ghi rõ lý do),
 // sai lệch khỏi tập lựa chọn (error), dạng lạ — needs_review, không đoán.
 import { contentBlocks, blockNumber } from "../blocks.js";
+import { parseOne } from "../../parser/parser.js";
 
 function issue(ruleId, severity, questionNumber, message, evidence, suggestion) {
   return { ruleId, severity, questionNumber, message, evidence, suggestion };
@@ -84,7 +85,6 @@ export function checkAnswerValidity(questions = [], { questionType = "single" } 
         "Xác nhận: đề nhiều đáp án thật (đổi questionType=multi) hay gõ thừa."));
       return;
     }
-    if (questionType === "mixed" && labels.size === 0) return; // tự luận / trả lời ngắn không so với nhãn A-F
     for (const L of new Set(letters)) {
       if (!labels.includes(L)) {
         issues.push(issue("ANS_INVALID", "error", num,
@@ -108,14 +108,40 @@ export function checkRawAnswers(examText = "", { questionType = "single", hasAns
   const blocks = contentBlocks(examText);
   blocks.forEach((block, bi) => {
     const num = blockNumber(block, bi + 1);
+    const parsed = parseOne(block);
     const labels = new Set();
+    if (parsed) {
+      if (parsed.opt_a) labels.add("A");
+      if (parsed.opt_b) labels.add("B");
+      if (parsed.opt_c) labels.add("C");
+      if (parsed.opt_d) labels.add("D");
+    }
+    // Bổ sung quét thô các nhãn lựa chọn (bao gồm E/F ngoài A-D hoặc nhãn nhiều cột)
     for (const line of block.split("\n")) {
       const t = line.trim();
       if (!t || /^(đáp án|dap an|answer|lời giải|loi giai)/i.test(t)) continue;
-      const lm = t.match(/^[(（]?([A-Za-z])[)）.\-:)\]]\s*(.*)$/);
-      if (lm && /^[A-Fa-f]$/.test(lm[1]) && (lm[2] || "").trim()) labels.add(lm[1].toUpperCase());
+      const lm = t.match(/^[(（]?([A-Fa-f])[)）.\-:]\s+(.*)$/);
+      if (lm && (lm[2] || "").trim()) labels.add(lm[1].toUpperCase());
+      for (const em of t.matchAll(/(?:^|\s)[(（]?([EF])[)）.\-:]\s+\S/g)) {
+        labels.add(em[1]);
+      }
     }
-    const am = block.match(/^(đáp án|dap an|answer)[ \t]*[:\-]?[ \t]*([^\n]+)$/im);
+    // Tìm dòng đáp án thực sự: yêu cầu có dấu phân cách (:/-) HOẶC phần nội dung có dạng đáp án;
+    // bỏ qua câu hỏi/câu dẫn kết thúc bằng '?' hoặc chứa từ nghi vấn ('nào', 'sau đây').
+    const ANS_SHAPED_RE = /^(?:[A-F](?:[\s,;\/&+\-]+(?:và\s+)?[A-F])*|(?:đ|s|đúng|sai|t|f|true|false)(?:[\s,;\/\-]+(?:đ|s|đúng|sai|t|f|true|false))*)$/i;
+    let am = null;
+    for (const rawLine of block.split("\n")) {
+      const line = rawLine.trim();
+      if (!line || /[?？]\s*$/.test(line)) continue;
+      if (/(?<![\p{L}])(?:nào|sau\s+đây)(?![\p{L}])/iu.test(line)) continue;
+      const m = line.match(/^(?:đáp án|dap an|answer)(?:[ \t]*([:\-])[ \t]*|[ \t]+)([^\n]+)$/i);
+      if (!m) continue;
+      const hasDelim = Boolean(m[1]);
+      const body = String(m[2]).trim();
+      if (!hasDelim && !ANS_SHAPED_RE.test(body)) continue;
+      am = [line, m[1] || "", body];
+      break;
+    }
     if (!am) return; // không ghi đáp án trong block: do ANS_MISSING xử lý
     const rawAns = String(am[2]).trim();
     if (questionType === "true_false" || (questionType === "mixed" && /^(?:đ|s|đúng|sai|t|f|true|false)(?:[\s,;\/\-]+(?:đ|s|đúng|sai|t|f|true|false))*$/i.test(rawAns))) {

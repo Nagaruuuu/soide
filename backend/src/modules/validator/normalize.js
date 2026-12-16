@@ -12,9 +12,26 @@ export function normalizeText(s = "") {
     .trim();
 }
 
-// Dấu vân tay của câu: nội dung + 4 lựa chọn đã chuẩn hóa.
+// Chuẩn hóa giữ lại toán tử toán học để tránh nhận nhầm "x + 2 = 5" và "x - 2 = 5" là DUP_EXACT.
+function normalizeForFingerprint(s = "") {
+  return String(s ?? "")
+    .toLowerCase()
+    .replace(/đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[“”"''`´]/g, "")
+    .replace(/×/g, "*")
+    .replace(/÷/g, "/")
+    .replace(/−/g, "-")
+    .replace(/([+\-*/=<>≤≥≠^])/g, " $1 ")
+    .replace(/[^a-z0-9+\-*/=<>≤≥≠^\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Dấu vân tay của câu: nội dung + 4 lựa chọn đã chuẩn hóa (giữ nguyên toán tử toán học).
 export function questionFingerprint(q = {}) {
-  return [q.content, q.opt_a, q.opt_b, q.opt_c, q.opt_d].map(normalizeText).join(" || ");
+  return [q.content, q.opt_a, q.opt_b, q.opt_c, q.opt_d].map(normalizeForFingerprint).join(" || ");
 }
 
 // Cosine trên túi từ (tái dùng cách làm của rules.js, độc lập module).

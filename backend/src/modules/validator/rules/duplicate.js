@@ -48,7 +48,6 @@ export function checkNearDuplicates(questions = []) {
           "Đối chiếu 2 câu: nếu trùng ý thì giữ 1 câu."
         ));
         reported.add(j);
-        break; // mỗi câu chỉ báo 1 lần để khỏi spam
       }
     }
   }

@@ -37,16 +37,27 @@ function assignQuestionSections(questions, examText, questionType) {
   // Không có examText khớp block (vd gọi từ DB trong ai-review) với đề hỗn hợp:
   // nếu đánh số khởi động lại về 1 sau khi đã có >= 2 câu -> sang phần mới (GDPT 2018 I/II/III).
   if (questionType === "mixed") {
+    const parseOrdNum = (v) => {
+      if (v == null || v === "") return null;
+      const s = String(v).trim();
+      const dm = s.match(/^(\d+)\.(\d+)$/);
+      if (dm) return { major: Number(dm[1]), minor: Number(dm[2]), isDecimal: true };
+      const num = Number(s);
+      return Number.isFinite(num) ? { major: num, minor: 0, isDecimal: false } : null;
+    };
+    const cmpOrd = (a, b) => (a.major !== b.major ? a.major - b.major : a.minor - b.minor);
     let sec = 0;
-    let maxInSec = 0;
+    let maxInSec = null;
     for (let i = 0; i < questions.length; i++) {
-      const n = questions[i]._num;
-      if (n === 1 && maxInSec >= 2) {
+      const cur = parseOrdNum(questions[i]._num);
+      const isResetToOne = cur && !cur.isDecimal && cur.major === 1;
+      const hadAtLeastTwo = maxInSec && (maxInSec.major >= 2 || maxInSec.minor >= 2);
+      if (isResetToOne && hadAtLeastTwo) {
         sec++;
-        maxInSec = 0;
+        maxInSec = null;
       }
       secs[i] = sec;
-      if (n != null && n > maxInSec) maxInSec = n;
+      if (cur && (!maxInSec || cmpOrd(cur, maxInSec) > 0)) maxInSec = cur;
     }
   }
   return secs;
@@ -119,11 +130,12 @@ export function checkNumbering(questions = [], examText = "", { questionType = "
   if (examText && String(examText).trim()) {
     const blocks = splitQuestionBlocks(String(examText));
     for (const block of blocks) {
-      const m = block.match(/^\s*(Câu|Bài)?\s*(\d+)([\s.)\s:]*)/i);
+      const m = block.match(/^\s*(Câu|Bài|Question)?\s*(\d+(?:\.\d+)?)([\s.):]*)/i);
       if (!m) continue;
       const body = block.slice(m[0].length).trim();
       if (!body && /[.):]/.test(m[3] || "")) {
-        issues.push(issue("Q_EMPTY", "error", Number(m[2]),
+        const qNum = m[2].includes(".") ? m[2] : Number(m[2]);
+        issues.push(issue("Q_EMPTY", "error", qNum,
           `Câu ${m[2]} không có nội dung.`,
           `Sau số câu ${m[2]} không còn chữ nào.`,
           "Bổ sung nội dung câu hỏi hoặc xóa số câu thừa."));
@@ -156,34 +168,66 @@ export function checkAnswerRefs(answerKey = {}, existingNums = []) {
 // (vd "Câu 2: Dung..." sẽ thành {2:"D"} nếu quét thô). Không thấy tiêu đề thì
 // trả {} để caller ghi skippedChecks thay vì đoán.
 export function parseAnswerTable(text = "") {
-  const out = {};
   const src = String(text ?? "");
   const lines = src.split("\n");
-  let start = -1;
+  const headerIndices = [];
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^(đáp án|dap an|answer\s*key|bảng đáp án|bang dap an)\b/i.test(lines[i].trim())) { start = i; break; }
+    if (/^(đáp án|dap an|answer\s*key|bảng đáp án|bang dap an)\b/i.test(lines[i].trim())) {
+      headerIndices.push(i);
+    }
   }
-  if (start < 0) return out;
-  const headerRest = lines[start].trim().replace(/^(đáp án|dap an|answer\s*key|bảng đáp án|bang dap an)\s*[:\-]?\s*/i, "");
-  const scanLines = [headerRest, ...lines.slice(start + 1, start + 150)];
-  let found = 0;
-  for (const line of scanLines) {
-    const t = line.trim();
-    if (!t) continue; // bảng đáp án hay cách dòng
-    if (found >= 120) break;
-    // Dạng 1: cả dòng là 1 đáp án — "Câu 1: A" / "1.1: A" / "2-B".
-    let m = t.match(/^(?:câu\s*)?(\d{1,3}(?:\.\d{1,2})?)\s*[:\-.)]\s*([A-Fa-f])\s*$/i);
-    if (m) { out[m[1].includes(".") ? m[1] : Number(m[1])] = m[2].toUpperCase(); found++; continue; }
-    // Dạng 2: dãy compact "1A 2B 3C" / "1.1 A 1.2 B" / "1-A, 2-B" — cả dòng chỉ gồm token đáp án.
-    const toks = t.replace(/(\d{1,3}(?:\.\d{1,2})?)\s+([A-Fa-f])(?=\s|$|[,;])/gi, "$1$2").split(/[\s,;]+/).filter(Boolean);
-    if (toks.length && toks.every((tok) => /^(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?([A-Fa-f])$/i.test(tok))) {
-      for (const tok of toks) {
-        const mm = tok.match(/^(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?([A-Fa-f])$/i);
-        out[mm[1].includes(".") ? mm[1] : Number(mm[1])] = mm[2].toUpperCase();
-        found++;
+  if (!headerIndices.length) return {};
+
+  // Xác định vị trí dòng đầu của block câu hỏi cuối cùng trong phần đề (trước rubric)
+  // để khi lùi lên các tiêu đề Đáp án trước đó, không lấn ngược vào phần câu hỏi.
+  let lastQStartLine = 0;
+  const bodyLineCount = stripExamRubricFooter(src).split("\n").length;
+  const blocks = contentBlocks(src);
+  if (blocks.length > 0) {
+    const firstLineLastBlk = blocks[blocks.length - 1].split("\n")[0].trim();
+    if (firstLineLastBlk) {
+      for (let i = Math.min(lines.length, bodyLineCount) - 1; i >= 0; i--) {
+        if (lines[i].trim().includes(firstLineLastBlk.slice(0, 40))) {
+          lastQStartLine = i;
+          break;
+        }
       }
     }
-    // Dòng khác (câu chữ, số liệu): bỏ qua, không đoán.
   }
-  return out;
+
+  const scanFrom = (start, endExclusive) => {
+    const out = {};
+    const headerRest = lines[start].trim().replace(/^(đáp án|dap an|answer\s*key|bảng đáp án|bang dap an)\s*[:\-]?\s*/i, "");
+    const scanLines = [headerRest, ...lines.slice(start + 1, Math.min(endExclusive, start + 150))];
+    let found = 0;
+    for (const line of scanLines) {
+      const t = line.trim();
+      if (!t) continue; // bảng đáp án hay cách dòng
+      if (found >= 120) break;
+      // Dạng 1: cả dòng là 1 đáp án — "Câu 1: A" / "1.1: A" / "2-B".
+      const m = t.match(/^(?:câu\s*)?(\d{1,3}(?:\.\d{1,2})?)\s*[:\-.)]\s*([A-Fa-f])\s*$/i);
+      if (m) { out[m[1].includes(".") ? m[1] : Number(m[1])] = m[2].toUpperCase(); found++; continue; }
+      // Dạng 2: dãy compact "1A 2B 3C" / "1. A  2. B" / "1.1 A 1.2 B" / "1-A, 2-B" — cả dòng chỉ gồm token đáp án.
+      const toks = t.replace(/(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?\s+([A-Fa-f])(?=\s|$|[,;])/gi, "$1$2").split(/[\s,;]+/).filter(Boolean);
+      if (toks.length && toks.every((tok) => /^(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?([A-Fa-f])$/i.test(tok))) {
+        for (const tok of toks) {
+          const mm = tok.match(/^(\d{1,3}(?:\.\d{1,2})?)[:\-.)]?([A-Fa-f])$/i);
+          out[mm[1].includes(".") ? mm[1] : Number(mm[1])] = mm[2].toUpperCase();
+          found++;
+        }
+      }
+      // Dòng khác (câu chữ, số liệu): bỏ qua, không đoán.
+    }
+    return { out, found };
+  };
+
+  for (let hi = 0; hi < headerIndices.length; hi++) {
+    const start = headerIndices[hi];
+    // Luôn quét tiêu đề Đáp án cuối cùng; nếu trả về 0 mục, tiếp tục lùi lên các tiêu đề Đáp án phía trên nhưng vẫn sau block câu hỏi cuối.
+    if (hi > 0 && start <= lastQStartLine) break;
+    const endLimit = hi === 0 ? lines.length : headerIndices[hi - 1];
+    const { out, found } = scanFrom(start, endLimit);
+    if (found > 0) return out;
+  }
+  return {};
 }

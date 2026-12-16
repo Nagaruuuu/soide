@@ -95,11 +95,11 @@ export function checkRawOptionProblems(examText = "", { questionType = "single" 
     ).length;
     const useLower = !hasUpperChoices && lowerLabelCount >= 2;
     const labelRegex = useLower
-      ? /^(?:[(（]([A-Za-z])[)）]|\[([A-Za-z])\]|([A-Za-z])[.)\-:])\s*(.*)$/
-      : /^(?:[(（]([A-Z])[)）]|\[([A-Z])\]|([A-Z])[.)\-:])\s*(.*)$/;
+      ? /^(?:[(（]([A-Za-z])[)）]|\[([A-Za-z])\]|([A-Za-z])[.)\-:])(?:\s+(.*)|$)$/
+      : /^(?:[(（]([A-Z])[)）]|\[([A-Z])\]|([A-Z])[.)\-:])(?:\s+(.*)|$)$/;
     const badFmtRegex = useLower
-      ? /^(?:[(（][A-Fa-f][)）]|\[[A-Fa-f]\]|[A-Fa-f][.):])\S/
-      : /^(?:[(（][A-F][)）]|\[[A-F]\]|[A-F][.):])\S/;
+      ? /^(?:[(（][A-Fa-f][)）]|\[[A-Fa-f]\]|[A-Fa-f][.):](?!\\))\S/
+      : /^(?:[(（][A-F][)）]|\[[A-F]\]|[A-F][.):](?!\\))\S/;
     for (let li = 0; li < blockLines.length; li++) {
       const t = blockLines[li].trim();
       if (!t) continue;

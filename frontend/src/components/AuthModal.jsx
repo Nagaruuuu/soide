@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { authLogin, authRegister } from "../lib/api.js";
+import { IconX } from "./Icons.jsx";
 
 export default function AuthModal({ open, mandatory = false, onClose, onSuccess }) {
   const [mode, setMode] = useState("login"); // "login" | "register"
@@ -15,6 +16,7 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
       setPassword("");
       setDisplayName("");
       setError("");
+      setLoading(false);
     }
   }, [open]);
 
@@ -51,138 +53,105 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
 
   return (
     <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(15, 23, 42, 0.45)",
-        backdropFilter: "blur(4px)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 1100,
-        padding: 16,
-      }}
+      className="modal-backdrop"
       onClick={() => !mandatory && onClose?.()}
     >
       <div
-        className="spec-card"
-        style={{
-          maxWidth: 420,
-          width: "100%",
-          maxHeight: "90vh",
-          overflowY: "auto",
-          padding: 26,
-          margin: 0,
-          boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
-        }}
+        className="modal-card"
+        style={{ maxWidth: 420 }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-          <h3 style={{ fontSize: 18, fontWeight: 800, color: "#0f172a" }}>
-            {mode === "login" ? "Đăng nhập Soi Đề AI" : "Tạo tài khoản Giáo viên"}
+        <div className="modal-header">
+          <h3 style={{ fontSize: 18, fontWeight: 800, color: "var(--ink-primary)" }}>
+            {mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}
           </h3>
           {!mandatory && (
-            <button
-              type="button"
-              onClick={onClose}
-              style={{ background: "none", border: "none", fontSize: 18, color: "#64748b", cursor: "pointer" }}
-            >
-              ✕
+            <button type="button" className="modal-close" onClick={onClose} aria-label="Đóng">
+              <IconX size={16} />
             </button>
           )}
         </div>
 
-        <p style={{ fontSize: 12.5, color: "#475569", marginBottom: 14 }}>
+        <p style={{ fontSize: 13, color: "var(--ink-secondary)", marginBottom: 16 }}>
           {mode === "login"
-            ? "Đăng nhập để lưu lịch sử thẩm định, tài liệu đối chiếu riêng và theo dõi hạn mức câu hỏi."
-            : "Miễn phí 30 câu/tháng. Không cần thẻ, dùng được ngay cho các môn THPT."}
+            ? "Đăng nhập để lưu lịch sử và tài liệu đối chiếu riêng."
+            : "Tài khoản miễn phí gồm 30 câu thẩm định mỗi tháng."}
         </p>
 
-        <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 11 }}>
+        <div className="segmented segmented-full" style={{ marginBottom: 16 }}>
+          <button
+            type="button"
+            className={`segmented-btn ${mode === "login" ? "active" : ""}`}
+            onClick={() => { setMode("login"); setError(""); }}
+          >
+            Đăng nhập
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${mode === "register" ? "active" : ""}`}
+            onClick={() => { setMode("register"); setError(""); }}
+          >
+            Đăng ký
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {mode === "register" && (
             <div>
-              <label style={{ display: "block", fontSize: 12.5, fontWeight: 700, color: "#334155", marginBottom: 4 }}>
-                Họ và tên hiển thị
-              </label>
+              <label className="field-label">Tên hiển thị</label>
               <input
                 type="text"
-                required
+                className="field-input"
                 autoComplete="name"
-                placeholder="VD: Cô Lan — Toán THPT"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                style={{ width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid #cbd5e1", fontSize: 13.5 }}
+                placeholder="VD: Cô Nguyễn Lan"
               />
             </div>
           )}
 
           <div>
-            <label style={{ display: "block", fontSize: 12.5, fontWeight: 700, color: "#334155", marginBottom: 4 }}>
-              Email
-            </label>
+            <label className="field-label">Email</label>
             <input
               type="email"
               required
+              className="field-input"
               autoComplete="email"
-              placeholder="giaovien@truong.edu.vn"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              style={{ width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid #cbd5e1", fontSize: 13.5 }}
+              placeholder="giaovien@truong.edu.vn"
             />
           </div>
 
           <div>
-            <label style={{ display: "block", fontSize: 12.5, fontWeight: 700, color: "#334155", marginBottom: 4 }}>
-              Mật khẩu (tối thiểu 6 ký tự)
-            </label>
+            <label className="field-label">Mật khẩu</label>
             <input
               type="password"
               required
               minLength={6}
+              className="field-input"
               autoComplete={mode === "login" ? "current-password" : "new-password"}
-              placeholder="••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              style={{ width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid #cbd5e1", fontSize: 13.5 }}
+              placeholder="Ít nhất 6 ký tự"
             />
           </div>
 
           {error && (
-            <div style={{ fontSize: 12.5, color: "#dc2626", background: "#fef2f2", border: "1px solid #fecaca", padding: "8px 10px", borderRadius: 8, fontWeight: 600 }}>
+            <div className="notice-banner notice-danger" style={{ marginBottom: 0, padding: "8px 10px", fontSize: 12.5 }}>
               {error}
             </div>
           )}
 
-          <button type="submit" className="btn btn-primary" disabled={loading} style={{ width: "100%", marginTop: 4 }}>
-            {loading ? "Đang xử lý..." : mode === "login" ? "Đăng nhập" : "Đăng ký miễn phí"}
+          <button
+            type="submit"
+            disabled={loading}
+            className="btn btn-primary btn-lg"
+            style={{ marginTop: 4 }}
+          >
+            {loading ? "Đang xử lý..." : mode === "login" ? "Đăng nhập" : "Tạo tài khoản"}
           </button>
         </form>
-
-        <div style={{ marginTop: 14, textAlign: "center", fontSize: 12.5, color: "#475569" }}>
-          {mode === "login" ? (
-            <>
-              Chưa có tài khoản?{" "}
-              <button
-                type="button"
-                onClick={() => { setMode("register"); setError(""); }}
-                style={{ background: "none", border: "none", color: "#0284c7", fontWeight: 700, cursor: "pointer" }}
-              >
-                Đăng ký miễn phí
-              </button>
-            </>
-          ) : (
-            <>
-              Đã có tài khoản?{" "}
-              <button
-                type="button"
-                onClick={() => { setMode("login"); setError(""); }}
-                style={{ background: "none", border: "none", color: "#0284c7", fontWeight: 700, cursor: "pointer" }}
-              >
-                Đăng nhập ngay
-              </button>
-            </>
-          )}
-        </div>
       </div>
     </div>
   );

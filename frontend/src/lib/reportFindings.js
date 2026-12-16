@@ -24,6 +24,19 @@ export function getQuestionBucket(q) {
   return "hint";
 }
 
+export function getDefaultSeverityFilter(counts = {}) {
+  const issueCount = (counts.blocker || 0) + (counts.review || 0) + (counts.hint || 0);
+  const okCount = counts.ok || 0;
+  return issueCount > 0 && okCount > 0 ? "issues" : "all";
+}
+
+export function matchesSeverityFilter(q, filter) {
+  if (!filter || filter === "all") return true;
+  const bucket = getQuestionBucket(q);
+  if (filter === "issues") return bucket !== "ok";
+  return bucket === filter;
+}
+
 export const CATEGORY_LABELS = {
   ok: "Đánh giá sơ bộ",
   on: "Đánh giá sơ bộ",
@@ -205,4 +218,87 @@ export async function copyToClipboard(text) {
   } catch (err) {
     return { ok: false, error: err?.message || "Không thể sao chép vào clipboard." };
   }
+}
+
+export function buildReportMarkdown(data) {
+  if (!data) return "";
+  const c = data.check || {};
+  const s = data.summary || {};
+  const qs = s.question_stats || {};
+  const findingsList = (data.findings || []).filter((f) => !isAffirmativeFinding(f));
+  const totalQuestions = qs.total ?? (s.total_questions ?? 0);
+  const reviewCount = qs.warnings ?? s.severity_counts?.review ?? s.review_count ?? s.pending ?? 0;
+  const blockerCount = qs.errors ?? s.severity_counts?.blocker ?? s.blocker_count ?? s.confirmed ?? 0;
+  const okCount = s.question_stats
+    ? Math.max(0, totalQuestions - blockerCount - reviewCount)
+    : (s.ok_questions ?? Math.max(0, totalQuestions - blockerCount - reviewCount));
+
+  let md = `# BÁO CÁO KIỂM TRA ĐỀ — SOI ĐỀ AI\n\n`;
+  if (c.status && c.status !== "done") {
+    md += `> **CẢNH BÁO:** Phiên thẩm định chưa hoàn tất hoặc bị lỗi (trạng thái: ${getCheckStatusMeta(c.status).label}) — kết quả chưa đầy đủ.\n\n`;
+  }
+  md += `- **Đề thi:** ${c.title || "Đề kiểm tra"}\n`;
+  md += `- **Môn học:** ${c.subject || "Tin học"}${c.grade ? ` · Lớp ${c.grade}` : ""}\n`;
+  if (data.scope_note) md += `- **Phạm vi thẩm định:** ${data.scope_note}\n`;
+  md += `- **Thời gian xuất:** ${new Date().toLocaleString("vi-VN")}\n\n`;
+  md += `## THỐNG KÊ TỔNG QUAN\n`;
+  md += `- Tổng số câu hỏi: ${totalQuestions} câu\n`;
+  md += `- Chưa phát hiện lỗi: ${okCount} câu\n`;
+  md += `- Nên kiểm tra lại: ${reviewCount} câu\n`;
+  md += `- Cần sửa ngay: ${blockerCount} câu\n`;
+  if (data.ai_coverage) {
+    md += `- Độ phủ phân tích AI: ${data.ai_coverage.ai_checked ?? 0}/${data.ai_coverage.total_questions ?? totalQuestions} câu\n`;
+    if (data.ai_coverage.cross_check?.checked) {
+      const cc = data.ai_coverage.cross_check;
+      md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${(cc.disagreements || 0) + (cc.mismatches || 0) + (cc.partial || 0) + (cc.model_errors || 0)} câu có tín hiệu lệch; ${cc.adjudicated || 0} câu được trọng tài xem.\n`;
+    }
+  }
+  md += "\n";
+
+  if (data.matrix_summary) {
+    const m = data.matrix_summary;
+    const cog = m.cognitive || {};
+    md += `## MA TRẬN & PHÂN BỐ ĐỀ THI (${m.standard || "CV 7991/BGDĐT-GDTrH"})\n`;
+    md += `- Trạng thái: ${m.status === "balanced" ? "Cân đối" : `${m.warnings?.length || 0} lưu ý cấu trúc`}\n`;
+    md += `- Nhận biết: ${cog["biết"]?.pct ?? 0}% (${cog["biết"]?.count ?? 0} câu) · Thông hiểu: ${cog["hiểu"]?.pct ?? 0}% (${cog["hiểu"]?.count ?? 0} câu) · Vận dụng: ${cog["vận dụng"]?.pct ?? 0}% (${cog["vận dụng"]?.count ?? 0} câu)\n`;
+    if (m.warnings?.length) {
+      m.warnings.forEach((w) => {
+        md += `- Lưu ý: **${w.title}** — ${w.detail}\n`;
+      });
+    }
+    md += "\n";
+  }
+
+  md += `## DANH SÁCH CHI TIẾT CẢNH BÁO\n\n`;
+  if (!findingsList.length) {
+    md += `_Không phát hiện vấn đề cần điều chỉnh._\n\n`;
+  } else {
+    findingsList.forEach((f) => {
+      md += `### ${formatQuestionLabel(f.ord)}: ${getFindingLabel(f)}\n`;
+      if (f.expected_answer || f.suggested_answer) {
+        md += `- **Đáp án dự kiến:** ${f.expected_answer || "Chưa có"}. **Giải độc lập:** ${f.suggested_answer || "Chưa có"}\n`;
+      }
+      if (f.evidence) md += `- **Lý do:** ${f.evidence}\n`;
+      if (f.source_reference) md += `- **Nguồn đối chiếu:** ${f.source_reference}\n`;
+      if (f.fix_suggestion) md += `- **Gợi ý sửa:** ${f.fix_suggestion}\n`;
+      md += `\n`;
+    });
+  }
+
+  if (Array.isArray(data.citations) && data.citations.length > 0) {
+    md += `## TRÍCH DẪN SGK ĐỐI CHIẾU (${data.citations.length})\n\n`;
+    data.citations.forEach((cit) => {
+      const pageStr = cit.page != null ? ` · tr.${cit.page}${cit.page_source === "real" ? "" : " (ước lượng)"}` : "";
+      md += `- **${cit.title || "Tài liệu"}**${cit.chapter ? ` — ${cit.chapter}` : ""}${pageStr}\n`;
+      if (cit.text_source === "ocr") {
+        md += `  - _Lưu ý: Nội dung lấy từ bản OCR, có thể sai chính tả._\n`;
+      }
+      if (cit.content) {
+        md += `  > ${String(cit.content).replace(/\r?\n/g, "\n  > ")}\n`;
+      }
+    });
+    md += "\n";
+  }
+
+  return md;
 }

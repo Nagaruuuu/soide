@@ -1,14 +1,12 @@
-import React from "react";
-import { IconFileText, IconInfo, IconAlertTriangle } from "./Icons.jsx";
+import React, { useState } from "react";
+import { IconBook, IconInfo, IconAlertTriangle, IconChevronDown, IconChevronRight } from "./Icons.jsx";
 import { getCitationKey } from "../lib/reportFindings.js";
 
-// Hiển thị trích dẫn SGK cho từng câu.
-//
-// BA NGUYÊN TẮC — đây là phần GV tin hay không tin, nên không được làm đẹp quá thực tế:
-//  1. Luôn hiện TÊN SÁCH. Không hiện tên sách thì GV không kiểm chứng được nguồn.
-//  2. Phân biệt "trang thật" vs "trang ước lượng" — không được trình bày như nhau.
-//  3. Nguồn từ OCR luôn có cảnh báo sai chính tả. Đây không phải chi tiết nhỏ:
-//     OCR tiếng Việt đọc sai "THIẾT" thành "THIÊT"; trích dẫn sai thì mất uy tín ngay.
+// Giữ trọn 3 nguyên tắc minh bạch nguồn SGK:
+// 1. Luôn hiện tên sách & chương.
+// 2. Phân biệt rõ "tr.N" (trang thật) vs "tr.N · ước lượng".
+// 3. Cảnh báo rõ khi trích từ bản OCR.
+// Lược bỏ điểm cosine thô (0.78) vốn gây khó hiểu cho giáo viên.
 function pageLabel(c) {
   if (c.page == null) return "";
   return c.page_source === "real" ? `tr.${c.page}` : `tr.${c.page} (ước lượng)`;
@@ -16,19 +14,23 @@ function pageLabel(c) {
 
 function CitationBox({ c }) {
   const hasOcr = c.text_source === "ocr";
+  const isEstimated = c.page != null && c.page_source !== "real";
   return (
     <div className="citation-box">
       <div className="citation-head">
-        <IconFileText size={13} />
+        <IconBook size={13} />
         <span className="citation-title">{c.title || "Tài liệu"}</span>
-        {c.chapter && <span className="citation-chapter">{c.chapter}</span>}
-        {c.page != null && <span className="citation-page">{pageLabel(c)}</span>}
-        {c.score != null && <span className="citation-score" title="Độ tương đồng với câu hỏi">{c.score.toFixed(2)}</span>}
+        {c.chapter && <span className="citation-chapter">· {c.chapter}</span>}
+        {c.page != null && (
+          <span className={`citation-page ${isEstimated ? "is-estimated" : ""}`}>
+            {pageLabel(c)}
+          </span>
+        )}
       </div>
       {hasOcr && (
         <div className="citation-warning">
-          <IconAlertTriangle size={12} />
-          <span>Nội dung lấy từ bản OCR — có thể sai chính tả. Hãy đối chiếu với bản gốc.</span>
+          <IconAlertTriangle size={13} />
+          <span>Trích từ bản OCR — có thể sai chính tả, cần đối chiếu bản gốc.</span>
         </div>
       )}
       <div className="citation-content">{c.content}</div>
@@ -36,20 +38,32 @@ function CitationBox({ c }) {
   );
 }
 
-export function QuestionCitations({ citations, status, reason }) {
+export function QuestionCitations({ citations, status, reason, defaultExpanded = false }) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
   if (!citations || !citations.length) {
     if (!status || status === "found" || status === "off") return null;
     return (
       <div className="citation-empty">
         <IconInfo size={13} />
-        <span>{reason || "Không tìm thấy đoạn SGK đủ tin cậy — câu này KHÔNG có trích dẫn."}</span>
+        <span>{reason || "Chưa tìm thấy đoạn SGK đủ tin cậy cho câu này."}</span>
       </div>
     );
   }
+
   return (
-    <div className="question-citations">
-      <div className="citations-title">Đối chiếu SGK ({citations.length})</div>
-      {citations.map((c, i) => (
+    <div className="citations-section">
+      <button
+        type="button"
+        className="citations-toggle"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+      >
+        {expanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+        <IconBook size={13} />
+        <span>Nguồn SGK đối chiếu ({citations.length})</span>
+      </button>
+      {expanded && citations.map((c, i) => (
         <CitationBox key={getCitationKey(c, i)} c={c} />
       ))}
     </div>

@@ -1,683 +1,966 @@
-import React from "react";
-import { IconBarChart } from "./Icons.jsx";
-import { QuestionCitations } from "./CitationBox.jsx";
+import React, { useState, useEffect, useMemo } from "react";
+import { QuestionCitations, CitationBox } from "./CitationBox.jsx";
+import FindingsList from "./FindingsList.jsx";
+import {
+  IconDownload,
+  IconFileText,
+  IconPrinter,
+  IconCopy,
+  IconPlus,
+  IconChevronDown,
+  IconChevronRight,
+  IconAlertTriangle,
+  IconCheck,
+  IconX,
+  IconBarChart,
+} from "./Icons.jsx";
 import {
   getQuestionBucket,
+  matchesSeverityFilter,
   getFindingLabel,
+  getSeverityLabel,
+  getSeverityRank,
+  isAffirmativeFinding,
   isOkFindingDisplay,
   summarizeAiSkipReasons,
   getCheckStatusMeta,
+  getVerificationMethodLabel,
+  getCitationKey,
+  formatQuestionLabel,
+  copyToClipboard,
+  buildReportMarkdown,
 } from "../lib/reportFindings.js";
 
-// Khung xem kết quả ngay sau khi thẩm định. Tách khỏi B_Input để trang nhập đề
-// không còn gánh 500 dòng JSX và chỉ cần truyền state/handler xuống.
+const FORMAT_LABELS = {
+  choice: "Trắc nghiệm",
+  essay: "Tự luận",
+  mixed: "Hỗn hợp",
+};
+
+function parseQuestionLabelAndContent(q) {
+  const secMatch = String(q.content || "").match(/^\[(Phần\s+[IVX0-9]+\s*-\s*Câu\s*\d+)\]\s*([\s\S]*)$/);
+  return {
+    qLabel: secMatch ? secMatch[1] : `Câu ${q.ord}`,
+    qContent: secMatch ? secMatch[2] : q.content,
+  };
+}
+
+function buildFallbackReportData(resultsData, counts) {
+  const check = resultsData?.check || {};
+  const questions = resultsData?.questions || [];
+  const findings = [];
+  const citations = [];
+  for (const q of questions) {
+    for (const f of q.findings || []) {
+      findings.push({
+        ...f,
+        ord: q.ord,
+        cognitive_level: f.cognitive_level || q.cognitive_level,
+        expected_answer: f.expected_answer ?? q.expected_answer,
+      });
+    }
+    for (const c of q.citations || []) {
+      citations.push(c);
+    }
+  }
+  return {
+    check,
+    summary: {
+      total_questions: questions.length,
+      question_stats: resultsData?.question_stats || {
+        total: questions.length,
+        errors: counts.blocker,
+        warnings: counts.review,
+        infos: counts.hint,
+        ok: counts.ok,
+      },
+    },
+    findings,
+    citations,
+  };
+}
+
 export default function CheckResultsPanel({
   resultsData,
+  reportData,
   severityFilter,
   onSeverityFilter,
   onReview,
   onReset,
-  onGoToReport,
+  onToast,
 }) {
-  if (!resultsData?.questions) return null;
+  const [subView, setSubView] = useState("questions"); // "questions" | "report"
+  const [exportOpen, setExportOpen] = useState(false);
+  const [expandedOkIds, setExpandedOkIds] = useState({});
+  const [showReportCitations, setShowReportCitations] = useState(false);
 
-  const FORMAT_LABELS = {
-    choice: "Trắc nghiệm",
-    essay: "Tự luận",
-    mixed: "Hỗn hợp (Trắc nghiệm + Tự luận)",
-  };
+  useEffect(() => {
+    setSubView("questions");
+    setExportOpen(false);
+    setExpandedOkIds({});
+    setShowReportCitations(false);
+  }, [resultsData?.check?.id]);
 
-  const questions = resultsData.questions || [];
-  const checkStatus = resultsData.check?.status;
-  const isIncompleteCheck = Boolean(checkStatus && checkStatus !== "done");
-  const statusMeta = getCheckStatusMeta(checkStatus);
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setExportOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [exportOpen]);
 
-  const bucketCounts = { blocker: 0, review: 0, hint: 0, ok: 0 };
-  for (const q of questions) {
-    bucketCounts[getQuestionBucket(q)]++;
-  }
+  const questions = resultsData?.questions || [];
 
-  const qs = resultsData.question_stats || null;
+  const bucketCounts = useMemo(() => {
+    const c = { blocker: 0, review: 0, hint: 0, ok: 0 };
+    for (const q of questions) c[getQuestionBucket(q)]++;
+    return c;
+  }, [questions]);
+
+  const qs = resultsData?.question_stats || null;
   const counts = {
     blocker: qs ? qs.errors : bucketCounts.blocker,
     review: qs ? qs.warnings : bucketCounts.review,
     hint: qs ? qs.infos : bucketCounts.hint,
     ok: qs ? qs.ok : bucketCounts.ok,
   };
+  const issueCount = counts.blocker + counts.review + counts.hint;
 
+  const activeReport = useMemo(
+    () => reportData || buildFallbackReportData(resultsData, counts),
+    [reportData, resultsData, counts.blocker, counts.review, counts.hint, counts.ok]
+  );
+
+  const groupedReportFindings = useMemo(() => {
+    const findings = activeReport?.findings || [];
+    const groups = [];
+    const map = new Map();
+    for (const f of findings) {
+      const key = f.ord !== undefined && f.ord !== null ? String(f.ord) : "Khác";
+      const isAff = isAffirmativeFinding(f);
+      if (!map.has(key)) {
+        const group = {
+          key,
+          ord: f.ord,
+          items: [],
+          highestSeverity: isAff ? "ok" : (f.severity || "review"),
+          cognitiveLevel: f.cognitive_level || null,
+          expectedAnswer: f.expected_answer || null,
+          suggestedAnswer: f.suggested_answer || null,
+          mainTitle: isAff ? "" : (f.title || ""),
+        };
+        map.set(key, group);
+        groups.push(group);
+      }
+      const g = map.get(key);
+      g.items.push(f);
+      if (!isAff) {
+        if (getSeverityRank(f.severity) > getSeverityRank(g.highestSeverity)) {
+          g.highestSeverity = f.severity;
+          if (f.title) g.mainTitle = f.title;
+        }
+        if (!g.mainTitle && f.title) g.mainTitle = f.title;
+      }
+      if (!g.cognitiveLevel && f.cognitive_level) g.cognitiveLevel = f.cognitive_level;
+      if (!g.expectedAnswer && f.expected_answer) g.expectedAnswer = f.expected_answer;
+      if (!g.suggestedAnswer && f.suggested_answer) g.suggestedAnswer = f.suggested_answer;
+    }
+    return groups;
+  }, [activeReport]);
+
+  if (!resultsData?.questions) return null;
+
+  const check = resultsData.check || {};
+  const isIncompleteCheck = Boolean(check.status && check.status !== "done");
+  const statusMeta = getCheckStatusMeta(check.status);
   const crossChecked = questions.filter((q) => q.ai_cross_check).length;
   const skipBanners = summarizeAiSkipReasons(questions);
+  const filteredQuestions = questions.filter((q) => matchesSeverityFilter(q, severityFilter));
+  const hasRealWarnings = counts.blocker + counts.review > 0;
 
-  const filteredQuestions = questions.filter((q) => {
-    if (severityFilter === "all") return true;
-    return getQuestionBucket(q) === severityFilter;
-  });
+  async function handleExportWord() {
+    if (isIncompleteCheck) {
+      onToast?.("Phiên thẩm định chưa hoàn tất nên không thể xuất biên bản chính thức.");
+      return;
+    }
+    try {
+      const { downloadReportDocx } = await import("../lib/exportDocx.js");
+      const subject = String(check.subject || "DeThi").replace(/\s+/g, "_");
+      const fileName = `Bien_ban_tham_dinh_${subject}_${new Date().toISOString().slice(0, 10)}.docx`;
+      await downloadReportDocx(activeReport, fileName);
+      onToast?.("Đã tải biên bản Word (.docx).");
+    } catch (e) {
+      onToast?.("Không xuất được file Word: " + (e?.message || e));
+    }
+  }
+
+  function handleExportPDF() {
+    if (isIncompleteCheck) {
+      onToast?.("Phiên thẩm định chưa hoàn tất nên không thể in biên bản chính thức.");
+      return;
+    }
+    setTimeout(() => window.print(), 120);
+  }
+
+  async function handleCopyMarkdown() {
+    const md = buildReportMarkdown(activeReport);
+    const res = await copyToClipboard(md);
+    onToast?.(res.ok ? "Đã sao chép báo cáo Markdown." : (res.error || "Không thể sao chép."));
+  }
+
+  async function handleCopyText(text, successMsg = "Đã sao chép gợi ý sửa.") {
+    const res = await copyToClipboard(text);
+    onToast?.(res.ok ? successMsg : (res.error || "Không thể sao chép."));
+  }
+
+  function toggleOkExpand(id) {
+    setExpandedOkIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  const printableFindings = (activeReport?.findings || []).filter((f) => !isAffirmativeFinding(f));
+  const matrix = activeReport?.matrix_summary || null;
 
   return (
-    <div className="spec-container" style={{ maxWidth: 860 }}>
-      {/* Top Action Card */}
-      <div className="card" style={{ padding: "16px 20px", marginBottom: 16, borderRadius: 16 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 14,
-            flexWrap: "wrap",
-            gap: 12,
-          }}
-        >
-          <div>
-            <h2 style={{ fontSize: 20, fontWeight: 800, color: "#111827", margin: 0 }}>
-              {resultsData.check?.title || "Kết quả kiểm tra đề"}
-            </h2>
-            <div style={{ fontSize: 13, color: "#6b7280", marginTop: 2 }}>
-              Môn: <strong>{resultsData.check?.subject}</strong> {resultsData.check?.grade ? `(Lớp ${resultsData.check.grade})` : ""} •{" "}
-              <strong>{questions.length}</strong> câu hỏi
-              {resultsData.check?.question_format && FORMAT_LABELS[resultsData.check.question_format] && (
-                <span> • Dạng: <strong>{FORMAT_LABELS[resultsData.check.question_format]}</strong></span>
-              )}
-              {crossChecked > 0 && (
-                <span style={{ color: "#0f766e", fontWeight: 700 }}>
-                  {" "}• Đã đối chiếu chéo {crossChecked}/{questions.length} câu
-                </span>
-              )}
-            </div>
+    <div className="page-shell-wide">
+      {/* Header bar */}
+      <div className="workspace-header no-print">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <h1 className="workspace-title">{check.title || "Kết quả kiểm tra đề"}</h1>
+            {isIncompleteCheck ? (
+              <span className="badge badge-blocker">{statusMeta.label}</span>
+            ) : hasRealWarnings ? (
+              <span className="badge badge-review">
+                {counts.blocker + counts.review} câu cần xem
+              </span>
+            ) : (
+              <span className="badge badge-ok">Đạt chuẩn</span>
+            )}
           </div>
-
-          <div style={{ display: "flex", gap: 10 }}>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                onReset();
-              }}
-            >
-              <span>+ Kiểm tra đề khác</span>
-            </button>
-            <button
-              className="btn btn-primary btn-sm"
-              onClick={() => onGoToReport(resultsData.check?.id)}
-            >
-              <IconBarChart size={15} />
-              <span>Xem báo cáo chi tiết →</span>
-            </button>
+          <div className="workspace-meta">
+            <span>{check.subject || "Đề thi"}{check.grade ? ` · Lớp ${check.grade}` : ""}</span>
+            <span>·</span>
+            <span className="tabular-nums">{questions.length} câu</span>
+            {check.question_format && FORMAT_LABELS[check.question_format] && (
+              <>
+                <span>·</span>
+                <span>{FORMAT_LABELS[check.question_format]}</span>
+              </>
+            )}
+            {crossChecked > 0 && (
+              <>
+                <span>·</span>
+                <span>Đối chiếu 2 AI ({crossChecked}/{questions.length})</span>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Thanh thống kê: Bộ lọc 4 trạng thái có thể bấm được */}
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <span style={{ fontSize: 12.5, fontWeight: 700, color: "#6b7280", marginRight: 2 }}>
-            Lọc hiển thị:
-          </span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="dropdown-wrap">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setExportOpen((v) => !v)}
+              aria-expanded={exportOpen}
+            >
+              <IconDownload size={14} />
+              <span>Xuất biên bản</span>
+              <IconChevronDown size={14} />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => onSeverityFilter("all")}
-            style={{
-              padding: "5px 12px",
-              background: severityFilter === "all" ? "#111827" : "#f3f4f6",
-              color: severityFilter === "all" ? "#ffffff" : "#374151",
-              border: "1.5px solid",
-              borderColor: severityFilter === "all" ? "#111827" : "#e5e7eb",
-              borderRadius: 9999,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: "pointer",
-              transition: "all 0.15s ease",
-            }}
-          >
-            Tất cả ({questions.length})
-          </button>
+            {exportOpen && (
+              <>
+                <div style={{ position: "fixed", inset: 0, zIndex: 55 }} onClick={() => setExportOpen(false)} />
+                <div className="dropdown-menu">
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    disabled={isIncompleteCheck}
+                    onClick={() => { setExportOpen(false); handleExportWord(); }}
+                  >
+                    <IconFileText size={15} />
+                    <span>Tải Word (.docx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    disabled={isIncompleteCheck}
+                    onClick={() => { setExportOpen(false); handleExportPDF(); }}
+                  >
+                    <IconPrinter size={15} />
+                    <span>In / Xuất PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => { setExportOpen(false); handleCopyMarkdown(); }}
+                  >
+                    <IconCopy size={15} />
+                    <span>Sao chép Markdown</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => onSeverityFilter(severityFilter === "blocker" ? "all" : "blocker")}
-            style={{
-              padding: "5px 12px",
-              background: severityFilter === "blocker" ? "#ff4d4f" : "#fff1f0",
-              color: severityFilter === "blocker" ? "#ffffff" : "#cf1322",
-              border: "1.5px solid",
-              borderColor: severityFilter === "blocker" ? "#cf1322" : "#ffa39e",
-              borderRadius: 9999,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: "pointer",
-              transition: "all 0.15s ease",
-              boxShadow: severityFilter === "blocker" ? "0 2px 6px rgba(255,77,79,0.3)" : "none",
-            }}
-            title="Nhấp để lọc các câu cần sửa ngay"
-          >
-            🔴 Cần sửa ngay: {counts.blocker}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSeverityFilter(severityFilter === "review" ? "all" : "review")}
-            style={{
-              padding: "5px 12px",
-              background: severityFilter === "review" ? "#fa8c16" : "#fff7e6",
-              color: severityFilter === "review" ? "#ffffff" : "#d46b08",
-              border: "1.5px solid",
-              borderColor: severityFilter === "review" ? "#d46b08" : "#ffd591",
-              borderRadius: 9999,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: "pointer",
-              transition: "all 0.15s ease",
-              boxShadow: severityFilter === "review" ? "0 2px 6px rgba(250,140,22,0.3)" : "none",
-            }}
-            title="Nhấp để lọc các câu nên kiểm tra lại"
-          >
-            🟡 Nên kiểm tra lại: {counts.review}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSeverityFilter(severityFilter === "hint" ? "all" : "hint")}
-            style={{
-              padding: "5px 12px",
-              background: severityFilter === "hint" ? "#1677ff" : "#e6f4ff",
-              color: severityFilter === "hint" ? "#ffffff" : "#0958d9",
-              border: "1.5px solid",
-              borderColor: severityFilter === "hint" ? "#0958d9" : "#91caff",
-              borderRadius: 9999,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: "pointer",
-              transition: "all 0.15s ease",
-              boxShadow: severityFilter === "hint" ? "0 2px 6px rgba(22,119,255,0.3)" : "none",
-            }}
-            title="Nhấp để lọc các câu có lưu ý nhỏ"
-          >
-            🔵 Lưu ý nhỏ: {counts.hint}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSeverityFilter(severityFilter === "ok" ? "all" : "ok")}
-            style={{
-              padding: "5px 12px",
-              background: severityFilter === "ok" ? "#10b981" : "#f6ffed",
-              color: severityFilter === "ok" ? "#ffffff" : "#389e0d",
-              border: "1.5px solid",
-              borderColor: severityFilter === "ok" ? "#059669" : "#b7eb8f",
-              borderRadius: 9999,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: "pointer",
-              transition: "all 0.15s ease",
-              boxShadow: severityFilter === "ok" ? "0 2px 6px rgba(16,185,129,0.3)" : "none",
-            }}
-            title="Nhấp để xem các câu đạt chuẩn"
-          >
-            ✓ Đạt chuẩn: {counts.ok} câu
+          <button type="button" className="btn btn-primary btn-sm" onClick={onReset}>
+            <IconPlus size={14} />
+            <span>Kiểm tra đề mới</span>
           </button>
         </div>
       </div>
 
-      {/* Cảnh báo nếu phiên thẩm định chưa hoàn tất hoặc thất bại */}
+      {/* Incomplete / AI coverage notices */}
       {isIncompleteCheck && (
-        <div
-          style={{
-            marginBottom: 14,
-            padding: "12px 14px",
-            borderRadius: 10,
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            color: "#991b1b",
-            fontSize: 13,
-            lineHeight: 1.5,
-            fontWeight: 600,
-          }}
-        >
-          ⚠️ Phiên thẩm định chưa hoàn tất hoặc bị lỗi — kết quả chưa đầy đủ (trạng thái: {statusMeta.label}).
-          Các câu hỏi chưa có cảnh báo KHÔNG đồng nghĩa đã đạt chuẩn; Thầy/Cô vui lòng chạy lại thẩm định.
-        </div>
-      )}
-
-      {/* Cảnh báo độ phủ / bỏ qua AI (không lộ thông tin cấu hình nội bộ máy chủ) */}
-      {skipBanners.length > 0 && (
-        <div
-          style={{
-            marginBottom: 14,
-            padding: "11px 14px",
-            borderRadius: 10,
-            background: "#fffbeb",
-            border: "1px solid #fde68a",
-            color: "#92400e",
-            fontSize: 13,
-            lineHeight: 1.55,
-          }}
-        >
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>
-            ⚠️ Lưu ý về phạm vi phân tích AI:
+        <div className="notice-banner notice-danger no-print">
+          <IconAlertTriangle size={16} />
+          <div>
+            Phiên kiểm tra chưa hoàn tất ({statusMeta.label}) — kết quả chưa đầy đủ và không dùng để phê duyệt đề thi. Vui lòng chạy lại.
           </div>
-          <ul style={{ margin: "0 0 0 18px", padding: 0 }}>
-            {skipBanners.map((item) => (
-              <li key={item.code}>
-                <strong>{item.count} câu:</strong> {item.message}
-              </li>
-            ))}
-          </ul>
         </div>
       )}
 
-      {/* Question Cards Feed */}
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        {filteredQuestions.length === 0 ? (
-          <div
-            className="card"
-            style={{
-              textAlign: "center",
-              padding: "36px 20px",
-              borderRadius: 14,
-              color: "#6b7280",
+      {skipBanners.length > 0 && (
+        <div className="notice-banner notice-warning no-print">
+          <IconAlertTriangle size={16} />
+          <div>
+            <div style={{ fontWeight: 700, marginBottom: 2 }}>Lưu ý phạm vi phân tích AI</div>
+            {skipBanners.map((item) => (
+              <div key={item.code}>
+                <strong>{item.count} câu:</strong> {item.message}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Clickable KPI Strip */}
+      <div className="kpi-strip no-print">
+        {issueCount > 0 && counts.ok > 0 && (
+          <button
+            type="button"
+            className={`kpi-tile ${subView === "questions" && severityFilter === "issues" ? "active" : ""}`}
+            onClick={() => { setSubView("questions"); onSeverityFilter("issues"); }}
+          >
+            <span className="kpi-tile-num">{issueCount}</span>
+            <span className="kpi-tile-label">Cần chú ý</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`kpi-tile sev-blocker ${subView === "questions" && severityFilter === "blocker" ? "active" : ""}`}
+          onClick={() => {
+            setSubView("questions");
+            onSeverityFilter(severityFilter === "blocker" ? "all" : "blocker");
+          }}
+        >
+          <span className="kpi-tile-num" style={{ color: counts.blocker > 0 ? "var(--sev-blocker-solid)" : undefined }}>
+            {counts.blocker}
+          </span>
+          <span className="kpi-tile-label">Cần sửa ngay</span>
+        </button>
+
+        <button
+          type="button"
+          className={`kpi-tile sev-review ${subView === "questions" && severityFilter === "review" ? "active" : ""}`}
+          onClick={() => {
+            setSubView("questions");
+            onSeverityFilter(severityFilter === "review" ? "all" : "review");
+          }}
+        >
+          <span className="kpi-tile-num" style={{ color: counts.review > 0 ? "var(--sev-review-solid)" : undefined }}>
+            {counts.review}
+          </span>
+          <span className="kpi-tile-label">Nên xem lại</span>
+        </button>
+
+        {counts.hint > 0 && (
+          <button
+            type="button"
+            className={`kpi-tile sev-hint ${subView === "questions" && severityFilter === "hint" ? "active" : ""}`}
+            onClick={() => {
+              setSubView("questions");
+              onSeverityFilter(severityFilter === "hint" ? "all" : "hint");
             }}
           >
-            <div style={{ fontSize: 24, marginBottom: 8 }}>🔍</div>
-            <div style={{ fontSize: 15, fontWeight: 600, color: "#374151" }}>
-              Không có câu hỏi nào thuộc phân loại này
-            </div>
+            <span className="kpi-tile-num" style={{ color: "var(--sev-hint-solid)" }}>
+              {counts.hint}
+            </span>
+            <span className="kpi-tile-label">Lưu ý nhỏ</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`kpi-tile sev-ok ${subView === "questions" && severityFilter === "ok" ? "active" : ""}`}
+          onClick={() => {
+            setSubView("questions");
+            onSeverityFilter(severityFilter === "ok" ? "all" : "ok");
+          }}
+        >
+          <span className="kpi-tile-num" style={{ color: "var(--sev-ok-solid)" }}>
+            {counts.ok}
+          </span>
+          <span className="kpi-tile-label">Đạt chuẩn</span>
+        </button>
+
+        <button
+          type="button"
+          className={`kpi-tile ${subView === "questions" && severityFilter === "all" ? "active" : ""}`}
+          onClick={() => { setSubView("questions"); onSeverityFilter("all"); }}
+        >
+          <span className="kpi-tile-num">{questions.length}</span>
+          <span className="kpi-tile-label">Tất cả câu</span>
+        </button>
+      </div>
+
+      {/* Sub-view Switch: Chi tiết từng câu | Ma trận & Biên bản */}
+      <div
+        className="no-print"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          flexWrap: "wrap",
+          marginBottom: 14,
+        }}
+      >
+        <div className="segmented">
+          <button
+            type="button"
+            className={`segmented-btn ${subView === "questions" ? "active" : ""}`}
+            onClick={() => setSubView("questions")}
+          >
+            <IconFileText size={14} />
+            <span>Chi tiết từng câu</span>
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${subView === "report" ? "active" : ""}`}
+            onClick={() => setSubView("report")}
+          >
+            <IconBarChart size={14} />
+            <span>Ma trận &amp; Biên bản</span>
+          </button>
+        </div>
+
+        {subView === "questions" && severityFilter !== "all" && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+            <span>
+              Đang hiển thị <strong>{filteredQuestions.length}</strong>/{questions.length} câu
+            </span>
             <button
-              className="btn btn-secondary btn-sm"
-              style={{ marginTop: 12 }}
+              type="button"
+              className="btn btn-ghost btn-xs"
               onClick={() => onSeverityFilter("all")}
             >
-              Xem tất cả ({questions.length} câu)
+              Xem tất cả
             </button>
           </div>
-        ) : (
-          filteredQuestions.map((q) => {
-            const visibleFindings = (q.findings || []).filter(
-              (f) => f.category !== "khong_kem_dap_an"
-            );
-            const secMatch = String(q.content || "").match(/^\[(Phần\s+[IVX0-9]+\s*-\s*Câu\s*\d+)\]\s*([\s\S]*)$/);
-            const qLabel = secMatch ? secMatch[1] : `Câu ${q.ord}`;
-            const qContent = secMatch ? secMatch[2] : q.content;
-            const hasChoices = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => Boolean(o && String(o).trim()));
+        )}
+      </div>
 
-            return (
-              <div key={q.id} className="question-card">
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 6 }}>
-                  <span
-                    style={{
-                      background: "#111827",
-                      color: "white",
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      padding: "2px 7px",
-                      borderRadius: 4,
-                      flexShrink: 0,
-                      marginTop: 2,
-                    }}
+      {/* SUB-VIEW 1: CHI TIẾT TỪNG CÂU */}
+      {subView === "questions" && (
+        <div className="question-list no-print">
+          {filteredQuestions.length === 0 ? (
+            <div className="surface-card surface-card-pad" style={{ textAlign: "center", padding: "36px 20px" }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "var(--ink-primary)", marginBottom: 6 }}>
+                Không có câu hỏi nào trong mục này
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onSeverityFilter("all")}
+              >
+                Xem tất cả ({questions.length} câu)
+              </button>
+            </div>
+          ) : (
+            filteredQuestions.map((q) => {
+              const bucket = getQuestionBucket(q);
+              const isCleanOk = bucket === "ok" && !isIncompleteCheck;
+              const { qLabel, qContent } = parseQuestionLabelAndContent(q);
+              const isExpanded = !isCleanOk || Boolean(expandedOkIds[q.id]);
+
+              if (isCleanOk && !isExpanded) {
+                const preview = String(qContent || "").replace(/\s+/g, " ").trim();
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    className="question-compact-row"
+                    onClick={() => toggleOkExpand(q.id)}
                   >
-                    {qLabel}
-                  </span>
-                  <span style={{ fontSize: 14.5, fontWeight: 400, color: qContent ? "#111827" : "#6b7280", fontStyle: qContent ? "normal" : "italic", lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
-                    {qContent || "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
-                  </span>
-                </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+                      <span className="question-num">{qLabel}</span>
+                      <span
+                        style={{
+                          fontSize: 13.5,
+                          color: "var(--ink-secondary)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {preview || "(Câu hỏi chỉ gồm các phương án)"}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                      {q.expected_answer && (
+                        <span className="badge badge-neutral" style={{ fontSize: 11.5 }}>
+                          ĐA: {q.expected_answer}
+                        </span>
+                      )}
+                      <span className="badge badge-ok" style={{ fontSize: 11.5 }}>
+                        <IconCheck size={12} />
+                        <span>Đạt chuẩn</span>
+                      </span>
+                      <IconChevronRight size={15} />
+                    </div>
+                  </button>
+                );
+              }
 
-                {/* Choices (Chỉ hiển thị khi có ít nhất 1 phương án có nội dung) */}
-                {hasChoices && (
-                  <div className="choices-grid">
-                    {[
-                      ["A", q.opt_a],
-                      ["B", q.opt_b],
-                      ["C", q.opt_c],
-                      ["D", q.opt_d],
-                    ].map(([letter, text]) => {
-                      const isExpected = (q.expected_answer || "").toUpperCase() === letter;
-                      return (
-                        <div key={letter} className={`choice-box ${isExpected ? "is-expected" : ""}`}>
-                          <span
-                            style={{
-                              width: 20,
-                              height: 20,
-                              borderRadius: "50%",
-                              background: isExpected ? "#52c41a" : "#e5e7eb",
-                              color: isExpected ? "white" : "#374151",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              fontSize: 11,
-                              fontWeight: 700,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {letter}
-                          </span>
-                          <span style={{ flex: 1 }}>{text || <em>(trống)</em>}</span>
-                          {isExpected && (
-                            <span style={{ fontSize: 10.5, fontWeight: 700, color: "#22c55e", flexShrink: 0 }}>
-                              Đáp án GV
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
+              const visibleFindings = (q.findings || []).filter(
+                (f) => f && f.category !== "khong_kem_dap_an" && f.severity !== "info" && !isOkFindingDisplay(f)
+              );
+              const hasChoices = [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => Boolean(o && String(o).trim()));
+              const cardBucketClass = bucket === "blocker" ? "is-blocker" : bucket === "review" ? "is-review" : bucket === "hint" ? "is-hint" : "";
+
+              return (
+                <div key={q.id} className={`question-card ${cardBucketClass}`}>
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
+                      <span className="question-num" style={{ marginTop: 2 }}>{qLabel}</span>
+                      <div
+                        style={{
+                          fontSize: 14.5,
+                          color: qContent ? "var(--ink-primary)" : "var(--ink-muted)",
+                          fontStyle: qContent ? "normal" : "italic",
+                          lineHeight: 1.55,
+                          whiteSpace: "pre-wrap",
+                        }}
+                      >
+                        {qContent || "(Câu hỏi chỉ gồm các phương án lựa chọn)"}
+                      </div>
+                    </div>
+
+                    {isCleanOk && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => toggleOkExpand(q.id)}
+                        style={{ flexShrink: 0 }}
+                      >
+                        Thu gọn
+                      </button>
+                    )}
                   </div>
-                )}
 
-                {/* Đáp án dự kiến cho câu trả lời ngắn / tự luận không có A/B/C/D */}
-                {!hasChoices && q.expected_answer && String(q.expected_answer).trim() && (
-                  <div
-                    style={{
-                      marginTop: 6,
-                      marginBottom: 8,
-                      padding: "6px 10px",
-                      borderRadius: 8,
-                      background: "#f0fdf4",
-                      border: "1px solid #bbf7d0",
-                      color: "#14532d",
-                      fontSize: 13,
-                      whiteSpace: "pre-wrap",
-                    }}
-                  >
-                    <strong>Đáp án dự kiến GV:</strong> {q.expected_answer}
-                  </div>
-                )}
+                  {/* Choices grid */}
+                  {hasChoices && (
+                    <div className="choices-grid">
+                      {[
+                        ["A", q.opt_a],
+                        ["B", q.opt_b],
+                        ["C", q.opt_c],
+                        ["D", q.opt_d],
+                      ].map(([letter, text]) => {
+                        const isExpected = (q.expected_answer || "").toUpperCase() === letter;
+                        return (
+                          <div key={letter} className={`choice-item ${isExpected ? "is-expected" : ""}`}>
+                            <span className="choice-letter">{letter}</span>
+                            <span style={{ flex: 1, minWidth: 0 }}>{text || <em>(trống)</em>}</span>
+                            {isExpected && (
+                              <span style={{ fontSize: 11, fontWeight: 700, color: "var(--sev-ok-text)", flexShrink: 0 }}>
+                                Đáp án GV
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
-                {/* Đối chiếu chéo: hiện đúng dữ liệu 2 solver, không suy diễn */}
-                {q.ai_cross_check && (() => {
-                  const verb = hasChoices ? "chọn" : "gợi ý";
-                  return (
+                  {/* Expected answer for non-MCQ */}
+                  {!hasChoices && q.expected_answer && String(q.expected_answer).trim() && (
                     <div
                       style={{
                         marginTop: 8,
-                        marginBottom: 8,
-                        padding: "9px 12px",
-                        background: "#f8fafc",
-                        border: "1px solid #e2e8f0",
+                        padding: "7px 10px",
                         borderRadius: 8,
-                        fontSize: 12.5,
-                        color: "#334155",
-                        lineHeight: 1.55,
+                        background: "var(--sev-ok-bg)",
+                        border: "1px solid var(--sev-ok-border)",
+                        color: "var(--sev-ok-text)",
+                        fontSize: 13,
+                        whiteSpace: "pre-wrap",
                       }}
                     >
-                      <div style={{ fontWeight: 800, color: "#0f766e", marginBottom: 4 }}>
-                        Đối chiếu chéo 2 AI
-                      </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                        <div>
-                          • <strong>{q.ai_cross_check.primary_model}:</strong>{" "}
-                          {q.ai_cross_check.primary_answer
-                            ? `${verb} ${q.ai_cross_check.primary_answer}`
-                            : `không kết luận (${q.ai_cross_check.primary_status || "lỗi"})`}
-                        </div>
-                        <div>
-                          • <strong>{q.ai_cross_check.secondary_model}:</strong>{" "}
-                          {q.ai_cross_check.secondary_answer
-                            ? `${verb} ${q.ai_cross_check.secondary_answer}`
-                            : `không kết luận (${q.ai_cross_check.secondary_status || "lỗi"})`}
-                          {q.ai_cross_check.expected_answer ? ` · Đáp án GV: ${q.ai_cross_check.expected_answer}` : ""}
-                        </div>
-                      </div>
-                      {q.ai_cross_check.adjudicator_verdict && (
-                        <div style={{ marginTop: 4, fontWeight: 600 }}>
-                          Trọng tài: {q.ai_cross_check.adjudicator_verdict === "inconclusive"
-                            ? "chưa kết luận"
-                            : q.ai_cross_check.adjudicator_verdict === "teacher_correct"
-                            ? "nghiêng về đáp án GV"
-                            : "nghiêng về đáp án khác"}
-                        </div>
-                      )}
+                      <strong>Đáp án dự kiến:</strong> {q.expected_answer}
                     </div>
-                  );
-                })()}
+                  )}
 
-                {/* Hướng dẫn giáo viên khi nội dung chưa đủ để đánh giá */}
-                {q.findings?.some((f) => f.category === "noi_dung_chua_du") && (
-                  <div
-                    style={{
-                      marginTop: 8,
-                      marginBottom: 8,
-                      padding: "12px 14px",
-                      background: "#fffbeb",
-                      border: "1px solid #fde68a",
-                      borderRadius: 8,
-                      fontSize: 13,
-                      color: "#92400e",
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
-                      <span>💡 Hướng dẫn bổ sung nội dung</span>
-                    </div>
-                    <div>
-                      Câu hỏi hiện chưa đủ thông tin để SOI ĐỀ AI tiến hành thẩm định. Thầy/cô vui lòng:
-                      <ul style={{ margin: "4px 0 0 16px", padding: 0 }}>
-                        <li>Bổ sung đầy đủ câu dẫn và yêu cầu câu hỏi.</li>
-                        <li>Thêm các phương án lựa chọn A/B/C/D (nếu là câu hỏi trắc nghiệm).</li>
-                        <li>Nhập đáp án dự kiến (nếu có) để đối chiếu kết quả.</li>
-                      </ul>
-                    </div>
-                  </div>
-                )}
-
-                {/* Findings or Clean Evaluation */}
-                {visibleFindings.length === 0 ? (
-                  isIncompleteCheck ? (
-                    <div className="finding-box sev-review">
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 3 }}>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 700,
-                            padding: "2px 8px",
-                            borderRadius: 4,
-                            background: "#f59e0b",
-                            color: "white",
-                          }}
-                        >
-                          Chưa hoàn tất
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 13, color: "#92400e" }}>
-                        Phiên thẩm định chưa hoàn tất nên câu hỏi này chưa có kết quả đánh giá đầy đủ.
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="finding-box sev-ok">
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 3 }}>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 700,
-                            padding: "2px 8px",
-                            borderRadius: 4,
-                            background: "#10b981",
-                            color: "white",
-                          }}
-                        >
-                          Đạt chuẩn
-                        </span>
-                        <span style={{ fontSize: 11.5, color: "#059669", fontWeight: 600 }}>
-                          ✓ Đạt chuẩn CT GDPT 2018
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 13, color: "#065f46" }}>
-                        <strong>Đánh giá sơ bộ:</strong> Chưa phát hiện bất thường. Câu hỏi tường minh, phương án hợp lệ.
-                      </div>
-                    </div>
-                  )
-                ) : (
-                  visibleFindings.map((f) => {
-                    const isOk = isOkFindingDisplay(f);
-                    const isBlocker = f.severity === "blocker" || f.severity === "error";
-                    const isReview = f.severity === "review" || f.severity === "warning";
-                    const isHint = f.severity === "hint" || f.severity === "info";
+                  {/* Cross-check summary (human-readable AI 1 / AI 2, raw model in tooltip) */}
+                  {q.ai_cross_check && (() => {
+                    const verb = hasChoices ? "chọn" : "gợi ý";
+                    const cc = q.ai_cross_check;
                     return (
-                      <div key={f.id} className={`finding-box sev-${f.severity}`}>
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            flexWrap: "wrap",
-                            gap: 6,
-                            marginBottom: 6,
-                          }}
-                        >
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                padding: "2px 8px",
-                                borderRadius: 4,
-                                background:
-                                  isBlocker
-                                    ? "#ff4d4f"
-                                    : isReview
-                                    ? "#fa8c16"
-                                    : isHint
-                                    ? "#1677ff"
-                                    : "#10b981",
-                                color: "white",
-                              }}
-                            >
-                              {isBlocker
-                                ? "Cần sửa ngay"
-                                : isReview
-                                ? "Nên kiểm tra lại"
-                                : isHint
-                                ? "Lưu ý nhỏ"
-                                : isIncompleteCheck
-                                ? "Chưa hoàn tất"
-                                : "Đạt chuẩn"}
+                      <div className="crosscheck-box">
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
+                          <strong style={{ color: "var(--ink-primary)", fontSize: 12.5 }}>Đối chiếu độc lập 2 AI</strong>
+                          {cc.expected_answer && (
+                            <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                              Đáp án GV: <strong style={{ color: "var(--ink-primary)" }}>{cc.expected_answer}</strong>
                             </span>
-                            <span style={{ fontSize: 11.5, color: "#6b7280" }}>
-                              Trạng thái:{" "}
-                              <strong
-                                style={{
-                                  color:
-                                    f.status === "confirmed"
-                                      ? "#16a34a"
-                                      : f.status === "rejected"
-                                      ? "#dc2626"
-                                      : f.status === "needs_expert"
-                                      ? "#d97706"
-                                      : "#4b5563",
-                                }}
-                              >
-                                {f.status === "confirmed"
-                                  ? "✓ Đã xác nhận"
-                                  : f.status === "rejected"
-                                  ? "✕ Bác bỏ"
-                                  : f.status === "needs_expert"
-                                  ? "⚠ Cần chuyên gia"
-                                  : "Chờ duyệt"}
+                          )}
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px" }}>
+                          <span title={cc.primary_model}>
+                            AI 1:{" "}
+                            <strong style={{ color: "var(--ink-primary)" }}>
+                              {cc.primary_answer ? `${verb} ${cc.primary_answer}` : `chưa kết luận`}
+                            </strong>
+                          </span>
+                          <span title={cc.secondary_model}>
+                            AI 2:{" "}
+                            <strong style={{ color: "var(--ink-primary)" }}>
+                              {cc.secondary_answer ? `${verb} ${cc.secondary_answer}` : `chưa kết luận`}
+                            </strong>
+                          </span>
+                          {cc.adjudicator_verdict && (
+                            <span>
+                              Trọng tài:{" "}
+                              <strong style={{ color: "var(--ink-primary)" }}>
+                                {cc.adjudicator_verdict === "inconclusive"
+                                  ? "chưa kết luận"
+                                  : cc.adjudicator_verdict === "teacher_correct"
+                                  ? "nghiêng về đáp án GV"
+                                  : "nghiêng về đáp án khác"}
                               </strong>
                             </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Findings */}
+                  {visibleFindings.length === 0 ? (
+                    isIncompleteCheck ? (
+                      <div className="finding-item sev-review" style={{ fontSize: 13, color: "#92400e" }}>
+                        Phiên thẩm định chưa hoàn tất nên câu hỏi này chưa có đánh giá đầy đủ.
+                      </div>
+                    ) : (
+                      <div style={{ marginTop: 8, fontSize: 13, color: "var(--sev-ok-text)", display: "flex", alignItems: "center", gap: 6 }}>
+                        <IconCheck size={14} />
+                        <span>Chưa phát hiện bất thường.</span>
+                      </div>
+                    )
+                  ) : (
+                    visibleFindings.map((f) => {
+                      const isBlocker = f.severity === "blocker" || f.severity === "error";
+                      const isReview = f.severity === "review" || f.severity === "warning";
+                      const badgeCls = isBlocker ? "badge-blocker" : isReview ? "badge-review" : "badge-hint";
+                      const sevCls = isBlocker ? "sev-blocker" : isReview ? "sev-review" : "sev-hint";
+
+                      return (
+                        <div key={f.id} className={`finding-item ${sevCls}`}>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                              <span className={`badge ${badgeCls}`}>{getSeverityLabel(f.severity)}</span>
+                              <strong style={{ fontSize: 13.5, color: "var(--ink-primary)" }}>
+                                {getFindingLabel(f)}
+                              </strong>
+                              <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
+                                · {getVerificationMethodLabel(f.verification_method)}
+                              </span>
+                            </div>
+
+                            {/* Compact optional teacher decision buttons */}
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                              <button
+                                type="button"
+                                className={`btn btn-xs ${f.status === "confirmed" ? "btn-primary" : "btn-ghost"}`}
+                                onClick={() => onReview(q.id, f.id, "confirmed")}
+                                title="Đánh dấu đã xác nhận lỗi"
+                              >
+                                <IconCheck size={12} />
+                                <span>{f.status === "confirmed" ? "Đã xác nhận" : "Xác nhận"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`btn btn-xs ${f.status === "rejected" ? "btn-secondary" : "btn-ghost"}`}
+                                onClick={() => onReview(q.id, f.id, "rejected")}
+                                title="Bác bỏ cảnh báo này"
+                              >
+                                <IconX size={12} />
+                                <span>{f.status === "rejected" ? "Đã bác bỏ" : "Bác bỏ"}</span>
+                              </button>
+                            </div>
                           </div>
 
-                          {/* 3 nút duyệt câu: Đưa lên góc phải cùng hàng với nhãn Trạng thái */}
-                          {f.severity !== "ok" && f.severity !== "info" && (
-                            <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+                          <div style={{ fontSize: 13.5, color: "var(--ink-primary)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
+                            {f.evidence || f.title || "Cần giáo viên kiểm tra lại chi tiết câu hỏi."}
+                          </div>
+
+                          {f.source_reference && (
+                            <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 6, whiteSpace: "pre-wrap" }}>
+                              <strong>Nguồn đối chiếu:</strong> {f.source_reference}
+                            </div>
+                          )}
+
+                          {f.fix_suggestion && (
+                            <div className="finding-suggestion">
+                              <div style={{ flex: 1, minWidth: 200, whiteSpace: "pre-wrap" }}>
+                                <strong style={{ color: "var(--ink-secondary)" }}>Gợi ý sửa:</strong>{" "}
+                                {f.fix_suggestion}
+                              </div>
                               <button
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  color: f.status === "confirmed" ? "#ffffff" : "#16a34a",
-                                  backgroundColor: f.status === "confirmed" ? "#16a34a" : "#f0fdf4",
-                                  borderColor: "#bbf7d0",
-                                  fontWeight: 600,
-                                }}
-                                title="Xác nhận lỗi này"
-                                onClick={() => onReview(q.id, f.id, "confirmed")}
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => handleCopyText(f.fix_suggestion)}
+                                title="Sao chép gợi ý sửa"
                               >
-                                ✓ Xác nhận lỗi
-                              </button>
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  color: f.status === "rejected" ? "#ffffff" : "#dc2626",
-                                  backgroundColor: f.status === "rejected" ? "#dc2626" : "#fef2f2",
-                                  borderColor: "#fecaca",
-                                  fontWeight: 600,
-                                }}
-                                title="Bác bỏ cảnh báo (không có lỗi)"
-                                onClick={() => onReview(q.id, f.id, "rejected")}
-                              >
-                                ✕ Bác bỏ
-                              </button>
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  color: f.status === "needs_expert" ? "#ffffff" : "#d97706",
-                                  backgroundColor: f.status === "needs_expert" ? "#d97706" : "#fffbeb",
-                                  borderColor: "#fde68a",
-                                  fontWeight: 600,
-                                }}
-                                title="Cần tổ chuyên môn thẩm định"
-                                onClick={() => onReview(q.id, f.id, "needs_expert")}
-                              >
-                                ? Cần chuyên gia
+                                <IconCopy size={13} />
+                                <span>Sao chép</span>
                               </button>
                             </div>
                           )}
                         </div>
+                      );
+                    })
+                  )}
 
-                        {/* Nội dung đánh giá */}
-                        <div style={{ fontSize: 13, color: "#111827", marginBottom: 4, whiteSpace: "pre-wrap" }}>
-                          {isOk ? (
-                            <>
-                              <strong>Đánh giá sơ bộ:</strong>{" "}
-                              {f.evidence && f.evidence !== "on"
-                                ? f.evidence
-                                : (isIncompleteCheck
-                                  ? "Phiên thẩm định chưa hoàn tất nên chưa thể xác nhận đạt chuẩn."
-                                  : "Chưa phát hiện bất thường. Câu hỏi rõ ràng, đáp án hợp lệ.")}
-                            </>
-                          ) : (
-                            <>
-                              <strong>Phát hiện ({getFindingLabel(f)}):</strong>{" "}
-                              {f.evidence || f.title || "Cần giáo viên kiểm tra lại chi tiết câu hỏi."}
-                            </>
-                          )}
+                  <QuestionCitations
+                    citations={q.citations}
+                    status={q.rag_status}
+                    reason={q.rag_reason}
+                  />
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* SUB-VIEW 2: MA TRẬN & BIÊN BẢN */}
+      {subView === "report" && (
+        <div className="no-print">
+          {matrix && (() => {
+            const cog = matrix.cognitive || {};
+            const kinds = matrix.question_kinds || {};
+            const kindLabels = [
+              ["mcq", "Nhiều lựa chọn"],
+              ["true_false", "Đúng - Sai"],
+              ["short_answer", "Trả lời ngắn"],
+              ["essay", "Tự luận"],
+            ].filter(([k]) => (kinds[k] || 0) > 0);
+
+            return (
+              <div className="surface-card matrix-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: "var(--ink-primary)" }}>
+                    Ma trận phân bố đề thi ({matrix.standard || "CV 7991/BGDĐT-GDTrH"})
+                  </div>
+                  <span className={`badge ${matrix.status === "balanced" ? "badge-ok" : "badge-review"}`}>
+                    {matrix.status === "balanced" ? "Cân đối" : `${matrix.warnings?.length || 0} lưu ý cấu trúc`}
+                  </span>
+                </div>
+
+                <div className="matrix-bars">
+                  {[
+                    ["biết", "Nhận biết", "40%", "#2563eb"],
+                    ["hiểu", "Thông hiểu", "30%", "#7c3aed"],
+                    ["vận dụng", "Vận dụng", "30%", "#059669"],
+                  ].map(([key, label, target, color]) => {
+                    const item = cog[key] || { count: 0, pct: 0 };
+                    return (
+                      <div key={key} className="matrix-bar-item">
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                          <span>{label}</span>
+                          <span>Chuẩn ~{target}</span>
                         </div>
-
-                        {f.source_reference && (
-                          <div style={{ fontSize: 12, color: "#475569", marginTop: 4, whiteSpace: "pre-wrap" }}>
-                            <strong>Nguồn đối chiếu:</strong> {f.source_reference}
-                          </div>
-                        )}
-
-                        {f.fix_suggestion && (
-                          <div
-                            style={{
-                              fontSize: 12.5,
-                              background: "white",
-                              padding: "6px 10px",
-                              borderRadius: 6,
-                              marginTop: 6,
-                              border: "1px solid #f1f5f9",
-                              whiteSpace: "pre-wrap",
-                            }}
-                          >
-                            <strong>Gợi ý sửa:</strong> {f.fix_suggestion}
-                          </div>
-                        )}
+                        <div className="tabular-nums" style={{ fontSize: 16, fontWeight: 800, color: "var(--ink-primary)", marginTop: 3 }}>
+                          {item.pct}%{" "}
+                          <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--ink-muted)" }}>
+                            ({item.count} câu)
+                          </span>
+                        </div>
+                        <div className="matrix-bar-track">
+                          <div className="matrix-bar-fill" style={{ width: `${Math.min(100, item.pct || 0)}%`, background: color }} />
+                        </div>
                       </div>
                     );
-                  })
+                  })}
+                </div>
+
+                {(kindLabels.length > 0 || matrix.chapters?.length > 0) && (
+                  <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 4, fontSize: 13, color: "var(--ink-secondary)" }}>
+                    {kindLabels.length > 0 && (
+                      <div>
+                        <strong>Dạng thức:</strong>{" "}
+                        {kindLabels.map(([k, lbl]) => `${lbl}: ${kinds[k]} câu`).join(" · ")}
+                      </div>
+                    )}
+                    {matrix.chapters?.length > 0 && (
+                      <div>
+                        <strong>Độ phủ chương:</strong>{" "}
+                        {matrix.chapters.map((c) => `Chương ${c.chapter_no} (${c.count} câu · ${c.pct}%)`).join(" · ")}
+                      </div>
+                    )}
+                  </div>
                 )}
 
-                <QuestionCitations
-                  citations={q.citations}
-                  status={q.rag_status}
-                  reason={q.rag_reason}
-                />
+                {matrix.warnings?.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+                    {matrix.warnings.map((w, idx) => (
+                      <div key={w.code || idx} className="notice-banner notice-warning" style={{ marginBottom: 0, padding: "8px 12px", fontSize: 12.5 }}>
+                        <div>
+                          <strong>{w.title}:</strong> {w.detail}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             );
-          })
+          })()}
+
+          {/* Compact scope note if present */}
+          {activeReport?.scope_note && (
+            <div className="notice-banner notice-info" style={{ fontSize: 12.5 }}>
+              <div>
+                <strong>Phạm vi thẩm định:</strong> {activeReport.scope_note}
+                {activeReport.ai_coverage && (
+                  <span>
+                    {" "}· AI đã kiểm {activeReport.ai_coverage.ai_checked ?? 0}/{activeReport.ai_coverage.total_questions ?? questions.length} câu.
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Collapsible aggregated SGK citations */}
+          {Array.isArray(activeReport?.citations) && activeReport.citations.length > 0 && (
+            <div className="drawer-box" style={{ marginBottom: 16 }}>
+              <button
+                type="button"
+                className="drawer-trigger"
+                onClick={() => setShowReportCitations((v) => !v)}
+                aria-expanded={showReportCitations}
+              >
+                <span>Trích dẫn SGK đối chiếu toàn đề ({activeReport.citations.length})</span>
+                {showReportCitations ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+              </button>
+              {showReportCitations && (
+                <div className="drawer-body" style={{ gap: 8 }}>
+                  {activeReport.citations.map((cit, idx) => (
+                    <CitationBox key={getCitationKey(cit, idx)} c={cit} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Clean findings summary list */}
+          <div className="surface-card surface-card-pad">
+            <div style={{ fontSize: 15, fontWeight: 700, color: "var(--ink-primary)", marginBottom: 12 }}>
+              Tổng hợp nhận xét theo từng câu
+            </div>
+            <FindingsList
+              groupedFindings={groupedReportFindings}
+              onCopyFix={(text) => handleCopyText(text)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* OFFICIAL PRINT / PDF MINUTES (Always ready for window.print from either sub-view) */}
+      <div className="print-only">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16, textAlign: "center" }}>
+          <div style={{ width: "45%" }}>
+            <div style={{ fontSize: 12.5 }}>SỞ GIÁO DỤC VÀ ĐÀO TẠO</div>
+            <div style={{ fontSize: 12.5, fontWeight: 700 }}>TRƯỜNG THPT ....................</div>
+            <div style={{ fontSize: 12 }}>TỔ CHUYÊN MÔN: {(check.subject || "TIN HỌC").toUpperCase()}</div>
+          </div>
+          <div style={{ width: "55%" }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700 }}>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+            <div style={{ fontSize: 12.5, fontWeight: 700, textDecoration: "underline" }}>Độc lập - Tự do - Hạnh phúc</div>
+            <div style={{ fontSize: 11.5, fontStyle: "italic", marginTop: 4 }}>
+              Ngày {new Date().getDate()} tháng {new Date().getMonth() + 1} năm {new Date().getFullYear()}
+            </div>
+          </div>
+        </div>
+
+        <h2 style={{ fontSize: 16, fontWeight: 800, textAlign: "center", textTransform: "uppercase", margin: "12px 0 4px" }}>
+          BIÊN BẢN THẨM ĐỊNH ĐỀ KIỂM TRA
+        </h2>
+        <div style={{ textAlign: "center", fontSize: 12.5, marginBottom: 14 }}>
+          {check.title || `Đề kiểm tra ${check.subject || ""}`}
+          {check.grade ? ` · Khối ${check.grade}` : ""} · Tổng số: {questions.length} câu
+          {" "}· Đạt chuẩn: {counts.ok} · Nên xem lại: {counts.review} · Cần sửa ngay: {counts.blocker}
+        </div>
+
+        {printableFindings.length === 0 ? (
+          <p style={{ fontSize: 12.5, marginBottom: 20 }}>
+            Không phát hiện lỗi cần điều chỉnh. Đề kiểm tra đạt yêu cầu chuyên môn.
+          </p>
+        ) : (
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5, marginBottom: 20 }}>
+            <thead>
+              <tr>
+                <th style={{ border: "1px solid #94a3b8", padding: 6, textAlign: "left", width: "10%" }}>Câu</th>
+                <th style={{ border: "1px solid #94a3b8", padding: 6, textAlign: "left", width: "20%" }}>Mức độ &amp; Loại</th>
+                <th style={{ border: "1px solid #94a3b8", padding: 6, textAlign: "left", width: "40%" }}>Nội dung phát hiện</th>
+                <th style={{ border: "1px solid #94a3b8", padding: 6, textAlign: "left", width: "30%" }}>Gợi ý điều chỉnh</th>
+              </tr>
+            </thead>
+            <tbody>
+              {printableFindings.map((f, idx) => (
+                <tr key={f.id || idx}>
+                  <td style={{ border: "1px solid #94a3b8", padding: 6, verticalAlign: "top" }}>{formatQuestionLabel(f.ord)}</td>
+                  <td style={{ border: "1px solid #94a3b8", padding: 6, verticalAlign: "top" }}>
+                    <strong>{getSeverityLabel(f.severity)}</strong>
+                    <div>{getFindingLabel(f)}</div>
+                  </td>
+                  <td style={{ border: "1px solid #94a3b8", padding: 6, verticalAlign: "top", whiteSpace: "pre-wrap" }}>
+                    {f.evidence || ""}
+                    {f.source_reference ? `\nNguồn: ${f.source_reference}` : ""}
+                  </td>
+                  <td style={{ border: "1px solid #94a3b8", padding: 6, verticalAlign: "top", whiteSpace: "pre-wrap" }}>
+                    {f.fix_suggestion || ""}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
+
+        <div style={{ display: "flex", justifyContent: "space-between", textAlign: "center", fontSize: 12, marginTop: 32 }}>
+          <div style={{ width: "33%" }}>
+            <strong>GIÁO VIÊN RA ĐỀ</strong>
+            <div style={{ fontStyle: "italic", fontSize: 11 }}>(Ký và ghi rõ họ tên)</div>
+            <div style={{ height: 60 }} />
+            <div>.......................................</div>
+          </div>
+          <div style={{ width: "33%" }}>
+            <strong>NGƯỜI PHẢN BIỆN</strong>
+            <div style={{ fontStyle: "italic", fontSize: 11 }}>(Ký và ghi rõ họ tên)</div>
+            <div style={{ height: 60 }} />
+            <div>.......................................</div>
+          </div>
+          <div style={{ width: "33%" }}>
+            <strong>TỔ TRƯỞNG CHUYÊN MÔN</strong>
+            <div style={{ fontStyle: "italic", fontSize: 11 }}>(Ký và ghi rõ họ tên)</div>
+            <div style={{ height: 60 }} />
+            <div>.......................................</div>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,18 @@
 import React, { useState, useEffect, useRef } from "react";
 import { api, extractFile, runCheckAsync, getCheckJob, listTextbooks, uploadTextbook, getTextbookJob, deleteTextbook } from "../lib/api.js";
 import CheckResultsPanel from "../components/CheckResultsPanel.jsx";
+import {
+  IconUpload,
+  IconFileText,
+  IconPaperclip,
+  IconSliders,
+  IconChevronDown,
+  IconChevronRight,
+  IconTrash,
+  IconLock,
+  IconX,
+} from "../components/Icons.jsx";
+import { getQuestionBucket, getDefaultSeverityFilter } from "../lib/reportFindings.js";
 
 function sleepWithAbort(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -76,53 +88,66 @@ D. Nhân hóa
 };
 
 const MAX_PASTE_CHARS = 20000;
+const SUBJECTS_LIST = ["Tin học", "Toán", "Ngữ văn", "Tiếng Anh", "Vật lý", "Hóa học", "Lịch sử", "Địa lý", "Sinh học", "GDCD", "Khác"];
 
-export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, onClearCheck, user, authRequired = false, onRequireUpgrade, onToast }) {
+function computeInitialFilter(data) {
+  const counts = { blocker: 0, review: 0, hint: 0, ok: 0 };
+  for (const q of data?.questions || []) {
+    counts[getQuestionBucket(q)]++;
+  }
+  return getDefaultSeverityFilter(counts);
+}
+
+export default function CheckExamPage({
+  onDone,
+  currentCheckId,
+  onClearCheck,
+  user,
+  authRequired = false,
+  onRequireUpgrade,
+  onToast,
+}) {
   const [mode, setMode] = useState("file"); // "file" | "text"
   const [subject, setSubject] = useState("Tin học");
   const [grade, setGrade] = useState("Lớp 12");
   const [bookSeries, setBookSeries] = useState("Kết nối tri thức");
   const [checkLevel, setCheckLevel] = useState("standard"); // "standard" | "deep"
   const [answerMode, setAnswerMode] = useState("auto"); // "auto" | "yes" | "no"
-  const [questionFormat, setQuestionFormat] = useState("auto"); // "auto" | "choice" | "essay"
+  const [questionFormat, setQuestionFormat] = useState("auto"); // "auto" | "choice" | "essay" | "mixed"
   const [examText, setExamText] = useState("");
   const [fileText, setFileText] = useState("");
   const [uploadedFileName, setUploadedFileName] = useState("");
   const [uploadedFileInfo, setUploadedFileInfo] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [currentStep, setCurrentStep] = useState(0); // 0 = idle, 1..4
   const [progressPct, setProgressPct] = useState(0);
   const [stageText, setStageText] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const [byodOpen, setByodOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  // Single consolidated drawer for BYOD + Advanced options
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [byodDocs, setByodDocs] = useState([]);
   const [byodLimits, setByodLimits] = useState({ maxBooks: 1, maxMb: 5, used_books: 0 });
   const [byodUploading, setByodUploading] = useState(false);
   const [byodMsg, setByodMsg] = useState("");
 
-  const hasExam = mode === "file"
-    ? Boolean(uploadedFileName && !extracting && fileText && fileText.trim().length > 0)
-    : Boolean(examText && examText.trim().length > 0);
-
-  const STEPS = [
-    { id: 1, label: "Đọc đề", desc: "Đang phân tích nội dung và cấu trúc đề..." },
-    { id: 2, label: "Kiểm tra đáp án", desc: "Đang kiểm tra logic và đáp án từng câu..." },
-    { id: 3, label: "Đối chiếu chuẩn", desc: "Đang đối chiếu đáp án và chuẩn chương trình..." },
-    { id: 4, label: "Tổng hợp báo cáo", desc: "Đang hoàn thiện biên bản & ma trận CV 7991..." },
-  ];
-
-  // Results state if showing results on this page
+  // Unified Results + Report data
   const [resultsData, setResultsData] = useState(null);
+  const [reportData, setReportData] = useState(null);
+  const [loadingResults, setLoadingResults] = useState(false);
   const [severityFilter, setSeverityFilter] = useState("all");
+
   const abortCtrlRef = useRef(null);
   const resultsAbortRef = useRef(null);
   const resultsReqIdRef = useRef(0);
   const fileAbortRef = useRef(null);
   const fileReqIdRef = useRef(0);
 
-  const subjectsList = ["Tin học", "Toán", "Ngữ văn", "Tiếng Anh", "Vật lý", "Hóa học", "Lịch sử", "Địa lý", "Sinh học", "GDCD", "Khác"];
+  const deepLocked = authRequired && user && !user.unlimited && user.role !== "admin";
+  const hasExam = mode === "file"
+    ? Boolean(uploadedFileName && !extracting && fileText && fileText.trim().length > 0)
+    : Boolean(examText && examText.trim().length > 0);
 
   useEffect(() => {
     abortCtrlRef.current = new AbortController();
@@ -136,18 +161,20 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
   useEffect(() => {
     if (currentCheckId) {
       if (resultsData?.check?.id !== currentCheckId) {
-        loadResults(currentCheckId);
+        loadExamWorkspace(currentCheckId);
       }
     } else {
       resultsAbortRef.current?.abort();
       resultsReqIdRef.current += 1;
       setResultsData(null);
+      setReportData(null);
+      setLoadingResults(false);
     }
   }, [currentCheckId]);
 
   useEffect(() => {
-    if (byodOpen) loadByodDocs();
-  }, [byodOpen]);
+    if (optionsOpen) loadByodDocs();
+  }, [optionsOpen]);
 
   async function loadByodDocs() {
     try {
@@ -165,7 +192,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
     e.target.value = "";
     if (!file || byodUploading) return;
     setByodUploading(true);
-    setByodMsg("Đang tải tài liệu đối chiếu lên...");
+    setByodMsg("Đang nạp tài liệu...");
     const signal = abortCtrlRef.current?.signal;
     try {
       const res = await uploadTextbook({
@@ -193,14 +220,14 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
           throw pollErr;
         }
         if (job.status === "done") {
-          setByodMsg(`Đã nạp xong "${file.name}" (${job.result?.ingested?.chunks || 0} đoạn).`);
+          setByodMsg(`Đã nạp "${file.name}" (${job.result?.ingested?.chunks || 0} đoạn).`);
           await loadByodDocs();
           break;
         }
         if (job.status === "error") {
           throw new Error(job.message_vi || "Không nạp được tài liệu.");
         }
-        setByodMsg(`${job.stage || "Đang xử lý"} (${job.progress || 0}%)...`);
+        setByodMsg(`${job.stage || "Đang xử lý"} (${job.progress || 0}%)`);
         if (Date.now() > deadline) throw new Error("Quá thời gian xử lý tài liệu.");
       }
     } catch (err) {
@@ -215,31 +242,43 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
   }
 
   async function handleByodDelete(doc) {
-    if (!window.confirm(`Thầy/Cô có chắc chắn muốn xóa tài liệu "${doc.title}"?`)) return;
+    if (!window.confirm(`Xóa tài liệu "${doc.title}"?`)) return;
     try {
       await deleteTextbook(doc.id);
-      setByodMsg("Đã xóa tài liệu đối chiếu.");
+      setByodMsg("Đã xóa tài liệu.");
       await loadByodDocs();
     } catch (err) {
       setByodMsg(err.message || "Không xóa được tài liệu.");
     }
   }
 
-  async function loadResults(id) {
+  async function loadExamWorkspace(id) {
     resultsAbortRef.current?.abort();
     const ctrl = new AbortController();
     resultsAbortRef.current = ctrl;
     const reqId = ++resultsReqIdRef.current;
+    setLoadingResults(true);
     setResultsData(null);
+    setReportData(null);
     setErrorMsg("");
     try {
-      const d = await api(`/api/checks/${id}/results`, { signal: ctrl.signal });
+      const [resData, repData] = await Promise.all([
+        api(`/api/checks/${id}/results`, { signal: ctrl.signal }),
+        api(`/api/checks/${id}/report`, { signal: ctrl.signal }).catch(() => null),
+      ]);
       if (ctrl.signal.aborted || reqId !== resultsReqIdRef.current) return;
-      setResultsData(d);
+      setResultsData(resData);
+      setReportData(repData);
+      setSeverityFilter(computeInitialFilter(resData));
     } catch (err) {
       if (err?.name === "AbortError" || ctrl.signal.aborted || reqId !== resultsReqIdRef.current) return;
       setResultsData(null);
-      setErrorMsg(err?.message || "Không tải được kết quả thẩm định. Vui lòng thử lại.");
+      setReportData(null);
+      setErrorMsg(err?.message || "Không tải được kết quả kiểm tra.");
+    } finally {
+      if (!ctrl.signal.aborted && reqId === resultsReqIdRef.current) {
+        setLoadingResults(false);
+      }
     }
   }
 
@@ -253,15 +292,14 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
     setUploadedFileInfo("");
     setFileText("");
     setErrorMsg("");
-    // Trích xuất ở server bằng code (mammoth/pdf-parse/đọc UTF-8), không gửi ra ngoài.
     setExtracting(true);
     try {
       const out = await extractFile(file, { signal: ctrl.signal });
       if (ctrl.signal.aborted || reqId !== fileReqIdRef.current) return;
       setFileText(out.text || "");
-      const parts = [`Loại: ${out.fileType}`];
+      const parts = [out.fileType?.toUpperCase()];
       if (out.pageCount) parts.push(`${out.pageCount} trang`);
-      setUploadedFileInfo(parts.join(" · ") + (out.warnings?.length ? " — " + out.warnings.join(" ") : ""));
+      setUploadedFileInfo(parts.filter(Boolean).join(" · ") + (out.warnings?.length ? ` — ${out.warnings.join(" ")}` : ""));
     } catch (err) {
       if (err?.name === "AbortError" || ctrl.signal.aborted || reqId !== fileReqIdRef.current) return;
       setUploadedFileName("");
@@ -286,37 +324,31 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
 
   async function handleFileSelect(e) {
     const file = e.target.files?.[0];
-    e.target.value = ""; // cho phép chọn lại cùng file
+    e.target.value = "";
     await processFile(file);
   }
 
   async function handleCheck() {
     if (extracting) {
-      setErrorMsg("File đang được trích xuất, vui lòng đợi xong rồi bấm thẩm định.");
+      setErrorMsg("Đang đọc nội dung tệp, vui lòng đợi xong rồi bấm kiểm tra.");
       return;
     }
     if (!hasExam) {
-      setErrorMsg(
-        mode === "file"
-          ? "Vui lòng tải tệp đề (.docx, .pdf, .txt) và đợi trích xuất xong để bắt đầu thẩm định."
-          : "Vui lòng nhập/dán nội dung đề thi để bắt đầu thẩm định."
-      );
+      setErrorMsg(mode === "file" ? "Vui lòng chọn tệp đề (.docx, .pdf, .txt)." : "Vui lòng dán nội dung đề thi.");
       return;
     }
     setErrorMsg("");
     setLoading(true);
-    setCurrentStep(1); // Bước 1: Đọc đề
     setProgressPct(10);
-    setStageText("");
+    setStageText("Đang đọc cấu trúc đề...");
     const signal = abortCtrlRef.current?.signal;
 
     try {
       const title = mode === "file" && uploadedFileName
         ? `Đề ${subject} - ${uploadedFileName.replace(/\.[^/.]+$/, "")}`
-        : `Đề ${subject} - ${grade} (${bookSeries})`;
+        : `Đề ${subject} - ${grade}`;
       const textToAnalyze = mode === "file" ? fileText.trim() : examText.trim();
 
-      // Bước 1: Đọc đề & gửi dữ liệu lên server
       const c = await api("/api/checks", {
         method: "POST",
         signal,
@@ -333,10 +365,6 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
       });
       if (signal?.aborted) return;
 
-      // Bước 2: Giải mù độc lập (Blind Solving Sandbox).
-      // Chạy NỀN + poll: thẩm định có thể lâu hơn timeout proxy, nên không giữ
-      // một HTTP request mở suốt quá trình. Server trả job_id ngay.
-      setCurrentStep((prev) => Math.max(prev, 2));
       const { job_id } = await runCheckAsync(c.check_id, {}, { signal });
       if (signal?.aborted) return;
       const deadline = Date.now() + 15 * 60 * 1000;
@@ -351,7 +379,7 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
           if (pollErr?.status === 429 || pollErr?.retryable) {
             pollMs = Math.min(5000, Math.round(pollMs * 1.5));
             if (Date.now() > deadline) {
-              const e = new Error("Thẩm định quá lâu (quá 15 phút). Vui lòng thử lại.");
+              const e = new Error("Quá thời gian xử lý (15 phút). Vui lòng thử lại.");
               e.code = "TIMEOUT";
               throw e;
             }
@@ -367,33 +395,32 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
         }
         const p = Number(job.progress || 0);
         setProgressPct((prev) => Math.max(prev, Math.min(99, p)));
-        const mappedStep = p < 45 ? 1 : p < 65 ? 2 : p < 95 ? 3 : 4;
-        setCurrentStep((prev) => Math.max(prev, mappedStep));
         if (job.stage) setStageText(job.stage);
         if (Date.now() > deadline) {
-          const e = new Error("Thẩm định quá lâu (quá 15 phút). Vui lòng thử lại.");
+          const e = new Error("Quá thời gian xử lý (15 phút). Vui lòng thử lại.");
           e.code = "TIMEOUT";
           throw e;
         }
       }
 
-      // Bước 3: Đối soát đáp án & logic
-      setCurrentStep((prev) => Math.max(prev, 3));
-      const d = await api(`/api/checks/${c.check_id}/results`, { signal });
+      setProgressPct(98);
+      setStageText("Đang tổng hợp kết quả...");
+      const [resData, repData] = await Promise.all([
+        api(`/api/checks/${c.check_id}/results`, { signal }),
+        api(`/api/checks/${c.check_id}/report`, { signal }).catch(() => null),
+      ]);
       if (signal?.aborted) return;
-      setResultsData(d);
 
-      // Bước 4: Xuất báo cáo & biên bản
-      setCurrentStep(4);
+      setResultsData(resData);
+      setReportData(repData);
+      setSeverityFilter(computeInitialFilter(resData));
       setProgressPct(100);
       setStageText("");
-
       setLoading(false);
       onDone(c.check_id);
     } catch (err) {
       if (err?.name === "AbortError" || signal?.aborted) return;
       setLoading(false);
-      setCurrentStep(0);
       setProgressPct(0);
       setStageText("");
       if (err.status === 402 || err.code === "QUOTA_EXCEEDED" || err.code === "PREMIUM_REQUIRED") {
@@ -410,72 +437,121 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
         method: "PATCH",
         body: JSON.stringify({ finding_id: fid, action }),
       });
-      const d = await api(`/api/checks/${resultsData.check.id}/results`);
-      setResultsData(d);
+      const [resData, repData] = await Promise.all([
+        api(`/api/checks/${resultsData.check.id}/results`),
+        api(`/api/checks/${resultsData.check.id}/report`).catch(() => reportData),
+      ]);
+      setResultsData(resData);
+      if (repData) setReportData(repData);
     } catch (err) {
       onToast?.("Lỗi: " + (err?.message || "Không cập nhật được trạng thái duyệt."));
     }
   }
 
-  // If results exist and user wants to view them
+  if (loadingResults) {
+    return (
+      <div className="page-shell-wide">
+        <div className="skeleton" style={{ height: 110, marginBottom: 14 }} />
+        <div className="skeleton" style={{ height: 320 }} />
+      </div>
+    );
+  }
+
   if (resultsData && resultsData.questions) {
     return (
       <CheckResultsPanel
         resultsData={resultsData}
+        reportData={reportData}
         severityFilter={severityFilter}
         onSeverityFilter={setSeverityFilter}
         onReview={handleReview}
+        onToast={onToast}
         onReset={() => {
           setResultsData(null);
+          setReportData(null);
           handleClearSelectedFile();
           setSeverityFilter("all");
           setErrorMsg("");
           onClearCheck?.();
         }}
-        onGoToReport={onGoToReport}
       />
     );
   }
 
+  const hasCustomOptions =
+    bookSeries !== "Kết nối tri thức" ||
+    questionFormat !== "auto" ||
+    answerMode !== "auto" ||
+    byodDocs.length > 0;
+
   return (
-    <div className="spec-container">
-      {/* Title & Subtitle */}
-      <div style={{ textAlign: "center", marginBottom: 14 }}>
-        <h1 className="spec-hero-title">
-          Đề của bạn đã thực sự đúng?
-        </h1>
-        <p className="spec-hero-subtitle">
-          Đồng hành hỗ trợ giáo viên đối soát câu hỏi mơ hồ, lệch đáp án và chuẩn kiến thức — <strong>AI hỗ trợ, không thay thế con người</strong>.
+    <div className="page-shell">
+      <div className="hero-header">
+        <h1 className="hero-title">Kiểm tra đề thi</h1>
+        <p className="hero-subtitle">
+          Phát hiện lỗi đáp án, câu hỏi mơ hồ và đối chiếu SGK — hỗ trợ .docx, .pdf và văn bản dán trực tiếp.
         </p>
       </div>
 
-      {/* Floating Crisp Glass Card */}
-      <div className="spec-card">
-        {/* Upload Mode Tabs */}
-        <div className="upload-mode-tabs">
-          <button
-            className={`upload-mode-tab ${mode === "file" ? "active" : ""}`}
-            onClick={() => { setMode("file"); setErrorMsg(""); }}
-          >
-            Tải tệp đề
-          </button>
-          <button
-            className={`upload-mode-tab ${mode === "text" ? "active" : ""}`}
-            onClick={() => { setMode("text"); setErrorMsg(""); }}
-          >
-            Dán nội dung
-          </button>
+      <div className="surface-card surface-card-pad" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        {/* Input mode switch */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div className="segmented" style={{ minWidth: 260 }}>
+            <button
+              type="button"
+              className={`segmented-btn ${mode === "file" ? "active" : ""}`}
+              onClick={() => { setMode("file"); setErrorMsg(""); }}
+            >
+              <IconUpload size={14} />
+              <span>Tải tệp đề</span>
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn ${mode === "text" ? "active" : ""}`}
+              onClick={() => { setMode("text"); setErrorMsg(""); }}
+            >
+              <IconFileText size={14} />
+              <span>Dán nội dung</span>
+            </button>
+          </div>
+
+          {mode === "text" && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => {
+                  const sampleSubject = DEFAULT_EXAM_SAMPLES[subject] ? subject : "Tin học";
+                  if (!DEFAULT_EXAM_SAMPLES[subject]) setSubject(sampleSubject);
+                  setExamText(DEFAULT_EXAM_SAMPLES[sampleSubject]);
+                }}
+              >
+                Dùng đề mẫu
+              </button>
+              {examText.trim() && (
+                <button
+                  type="button"
+                  className="btn btn-danger-ghost btn-xs"
+                  onClick={() => setExamText("")}
+                >
+                  <IconTrash size={13} />
+                  <span>Xóa</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Tab 1: Dropzone Box */}
+        {/* File Dropzone or Textarea */}
         {mode === "file" ? (
-          <div style={{ marginBottom: 16 }}>
+          <div>
             <label
-              className="dropzone-box"
-              style={{ display: "block", marginBottom: uploadedFileName ? 8 : 0 }}
-              onDragOver={(e) => e.preventDefault()}
+              className={`dropzone ${isDragging ? "is-dragging" : ""} ${uploadedFileName ? "has-file" : ""}`}
+              onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+              onDragLeave={() => setIsDragging(false)}
               onDrop={(e) => {
                 e.preventDefault();
+                setIsDragging(false);
                 const f = e.dataTransfer?.files?.[0];
                 if (f) processFile(f);
               }}
@@ -486,505 +562,300 @@ export default function CheckExamPage({ onDone, onGoToReport, currentCheckId, on
                 style={{ display: "none" }}
                 onChange={handleFileSelect}
               />
-              <div className="dropzone-icon" style={{ marginBottom: 6 }}>
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#3b82f6"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <polyline points="14 2 14 8 20 8"></polyline>
-                  <line x1="12" y1="12" x2="12" y2="18"></line>
-                  <polyline points="9 15 12 12 15 15"></polyline>
-                </svg>
+              <div className="dropzone-icon-wrap">
+                <IconUpload size={20} />
               </div>
-              <div className="dropzone-title" style={{ fontSize: "14.5px", marginBottom: "3px" }}>
-                {extracting ? "Đang trích xuất nội dung file..." : uploadedFileName ? `Đã chọn: ${uploadedFileName}` : "Kéo thả tệp đề vào đây (DOCX, PDF, TXT) hoặc nhấp chọn"}
+              <div className="dropzone-title">
+                {extracting
+                  ? "Đang đọc nội dung tệp..."
+                  : uploadedFileName
+                  ? uploadedFileName
+                  : "Kéo thả tệp đề vào đây hoặc bấm để chọn"}
               </div>
-              <div className="dropzone-note" style={{ fontSize: "11.5px" }}>
-                {uploadedFileInfo || "Chưa hỗ trợ PDF scan; công thức và hình ảnh phức tạp chỉ nhận diện văn bản thô."}
+              <div className="dropzone-hint">
+                {uploadedFileInfo || "Hỗ trợ .docx, .pdf (có lớp chữ), .txt"}
               </div>
             </label>
+
             {uploadedFileName && (
-              <div style={{ textAlign: "center" }}>
+              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{
-                    padding: "3px 10px",
-                    fontSize: 11.5,
-                    color: "#dc2626",
-                    borderColor: "#fecaca",
-                    backgroundColor: "#fff",
-                  }}
+                  className="btn btn-danger-ghost btn-xs"
                   onClick={handleClearSelectedFile}
                 >
-                  🗑️ Bỏ chọn tệp
+                  <IconX size={13} />
+                  <span>Bỏ chọn tệp</span>
                 </button>
               </div>
             )}
           </div>
         ) : (
-          /* Tab 2: Dán nội dung */
-          <div style={{ marginBottom: 14 }}>
-            <div style={{ display: "flex", gap: 6, marginBottom: 6, justifyContent: "space-between", alignItems: "center" }}>
-              <button
-                type="button"
-                disabled={!examText || !examText.trim()}
-                className="btn btn-secondary btn-sm"
-                style={{
-                  padding: "3px 10px",
-                  fontSize: 12,
-                  color: examText && examText.trim() ? "#dc2626" : "#94a3b8",
-                  borderColor: examText && examText.trim() ? "#fca5a5" : "#e2e8f0",
-                  backgroundColor: examText && examText.trim() ? "#fef2f2" : "#f8fafc",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 5,
-                  fontWeight: 600,
-                  cursor: examText && examText.trim() ? "pointer" : "not-allowed",
-                  opacity: examText && examText.trim() ? 1 : 0.45,
-                  transition: "all 0.15s ease",
-                }}
-                title={examText && examText.trim() ? "Xóa nhanh toàn bộ nội dung trong ô văn bản" : "Ô nhập liệu đang trống"}
-                onClick={() => setExamText("")}
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                  <line x1="10" y1="11" x2="10" y2="17"></line>
-                  <line x1="14" y1="11" x2="14" y2="17"></line>
-                </svg>
-                Xóa nhanh
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ padding: "3px 10px", fontSize: 12 }}
-                onClick={() => {
-                  const sampleSubject = DEFAULT_EXAM_SAMPLES[subject] ? subject : "Tin học";
-                  if (!DEFAULT_EXAM_SAMPLES[subject]) setSubject(sampleSubject);
-                  setExamText(DEFAULT_EXAM_SAMPLES[sampleSubject]);
-                }}
-              >
-                Dùng đề mẫu
-              </button>
-            </div>
+          <div>
             <textarea
-              className="spec-textarea"
+              className="exam-textarea"
               value={examText}
-              placeholder={"Dán nội dung đề thi vào đây...\nVí dụ:\nCâu 1: Thiết bị nào sau đây là thiết bị vào của máy tính?\nA. Chuột   B. Màn hình   C. Máy in   D. Loa\nĐáp án: A"}
+              placeholder={"Dán nội dung đề thi vào đây...\n\nCâu 1: Thiết bị nào sau đây là thiết bị vào của máy tính?\nA. Chuột   B. Màn hình   C. Máy in   D. Loa\nĐáp án: A"}
               onChange={(e) => setExamText(e.target.value)}
             />
             <div
+              className="tabular-nums"
               style={{
                 display: "flex",
                 justifyContent: "flex-end",
-                fontSize: 11.5,
+                marginTop: 5,
+                fontSize: 12,
                 fontWeight: examText.length > MAX_PASTE_CHARS ? 700 : 500,
-                color: examText.length > MAX_PASTE_CHARS ? "#dc2626" : "#64748b",
+                color: examText.length > MAX_PASTE_CHARS ? "var(--sev-blocker-solid)" : "var(--ink-muted)",
               }}
             >
               {examText.length.toLocaleString("vi-VN")} / {MAX_PASTE_CHARS.toLocaleString("vi-VN")} ký tự
-              {examText.length > MAX_PASTE_CHARS ? " (vượt giới hạn khuyến nghị)" : ""}
+              {examText.length > MAX_PASTE_CHARS ? " (vượt giới hạn)" : ""}
             </div>
           </div>
         )}
 
-        {/* Môn học: Nút bấm ngang (Chips/Pills) */}
-        <div style={{ marginBottom: 12 }}>
-          <label style={{ fontSize: "13px", fontWeight: 700, color: "#374151", display: "block", marginBottom: 5 }}>
-            Môn học
-          </label>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            {subjectsList.map((s) => (
+        {/* Compact 3-Column Metadata Row */}
+        <div className="form-grid-3">
+          <div>
+            <label className="field-label" htmlFor="exam-subject">Môn học</label>
+            <select
+              id="exam-subject"
+              className="field-select"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+            >
+              {SUBJECTS_LIST.map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="exam-grade">Khối lớp</label>
+            <select
+              id="exam-grade"
+              className="field-select"
+              value={grade}
+              onChange={(e) => setGrade(e.target.value)}
+            >
+              <option value="Lớp 12">Lớp 12</option>
+              <option value="Lớp 11">Lớp 11</option>
+              <option value="Lớp 10">Lớp 10</option>
+              <option value="Lớp 9">Lớp 9</option>
+              <option value="Lớp 8">Lớp 8</option>
+              <option value="Lớp 7">Lớp 7</option>
+              <option value="Lớp 6">Lớp 6</option>
+            </select>
+          </div>
+
+          <div>
+            <span className="field-label">Mức kiểm tra</span>
+            <div className="segmented segmented-full" style={{ height: 38 }}>
               <button
-                key={s}
                 type="button"
-                className={`subject-chip-pill ${subject === s ? "active" : ""}`}
-                onClick={() => setSubject(s)}
+                className={`segmented-btn ${checkLevel === "standard" ? "active" : ""}`}
+                onClick={() => setCheckLevel("standard")}
               >
-                {s}
+                Tiêu chuẩn
               </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Lớp */}
-        <div style={{ marginBottom: 14 }}>
-          <label style={{ fontSize: "13px", fontWeight: 600, color: "#374151", display: "block", marginBottom: 5 }}>Lớp</label>
-          <select
-            className="pill-select"
-            value={grade}
-            onChange={(e) => setGrade(e.target.value)}
-          >
-            <option value="Lớp 12">Lớp 12 (THPT)</option>
-            <option value="Lớp 11">Lớp 11 (THPT)</option>
-            <option value="Lớp 10">Lớp 10 (THPT)</option>
-            <option value="Lớp 9">Lớp 9</option>
-            <option value="Lớp 8">Lớp 8</option>
-            <option value="Lớp 7">Lớp 7</option>
-            <option value="Lớp 6">Lớp 6</option>
-          </select>
-        </div>
-
-        {/* Đính kèm tài liệu đối chiếu riêng (BYOD) */}
-        <div style={{ marginBottom: 14, border: "1px solid #e2e8f0", borderRadius: 12, padding: "10px 14px", background: "#f8fafc" }}>
-          <div
-            style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
-            onClick={() => setByodOpen((v) => !v)}
-          >
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a" }}>
-              📎 Đính kèm tài liệu / đề cương đối chiếu riêng (tùy chọn)
+              <button
+                type="button"
+                className={`segmented-btn ${checkLevel === "deep" ? "active" : ""}`}
+                onClick={() => {
+                  if (deepLocked) {
+                    onRequireUpgrade?.("Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho gói Premium.");
+                    return;
+                  }
+                  setCheckLevel("deep");
+                }}
+                title="2 AI giải độc lập từng câu và đối chiếu chéo"
+              >
+                {deepLocked && <IconLock size={12} />}
+                <span>Chuyên sâu</span>
+              </button>
             </div>
-            <span style={{ fontSize: 11.5, color: "#0284c7", fontWeight: 700 }}>
-              {byodOpen ? "Thu gọn ▲" : "Mở rộng ▼"}
-            </span>
           </div>
+        </div>
 
-          {byodOpen && (
-            <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px dashed #cbd5e1" }}>
-              <p style={{ fontSize: 12, color: "#475569", marginBottom: 8 }}>
-                Tải lên đề cương ôn tập, chuyên đề hoặc chương tài liệu (.docx, .txt, .pdf có sẵn chữ; tối đa {byodLimits.maxMb}MB) cho <strong>{subject} · {grade}</strong>. Hệ thống chỉ đối chiếu trên tài liệu riêng của bạn ({byodLimits.used_books}/{byodLimits.maxBooks} tài liệu).
-              </p>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <label className="btn btn-secondary btn-sm" style={{ cursor: byodUploading ? "wait" : "pointer", fontSize: 12 }}>
-                  <input
-                    type="file"
-                    accept=".docx,.pdf,.txt"
-                    disabled={byodUploading}
-                    style={{ display: "none" }}
-                    onChange={handleByodUpload}
-                  />
-                  {byodUploading ? "Đang nạp tài liệu..." : "+ Chọn file tài liệu đối chiếu"}
-                </label>
-                {byodMsg && <span style={{ fontSize: 12, color: "#0369a1", fontWeight: 600 }}>{byodMsg}</span>}
+        {/* Single Consolidated Collapsible Drawer: BYOD + Advanced */}
+        <div className="drawer-box">
+          <button
+            type="button"
+            className="drawer-trigger"
+            onClick={() => setOptionsOpen((v) => !v)}
+            aria-expanded={optionsOpen}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <IconSliders size={15} />
+              <span>Tài liệu đối chiếu &amp; tùy chọn nâng cao</span>
+              {hasCustomOptions && (
+                <span className="badge badge-neutral" style={{ fontSize: 11, padding: "1px 7px" }}>
+                  {byodDocs.length > 0 ? `${byodDocs.length} tài liệu` : "Đã tùy chỉnh"}
+                </span>
+              )}
+            </span>
+            {optionsOpen ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+          </button>
+
+          {optionsOpen && (
+            <div className="drawer-body">
+              <div className="form-grid-3-equal">
+                <div>
+                  <label className="field-label" htmlFor="exam-series">Bộ sách</label>
+                  <select
+                    id="exam-series"
+                    className="field-select"
+                    value={bookSeries}
+                    onChange={(e) => setBookSeries(e.target.value)}
+                  >
+                    <option>Kết nối tri thức</option>
+                    <option>Cánh diều</option>
+                    <option>Chân trời sáng tạo</option>
+                    <option>Khác / Đề chung</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="field-label" htmlFor="exam-format">Dạng câu hỏi</label>
+                  <select
+                    id="exam-format"
+                    className="field-select"
+                    value={questionFormat}
+                    onChange={(e) => setQuestionFormat(e.target.value)}
+                  >
+                    <option value="auto">Tự nhận diện</option>
+                    <option value="choice">Trắc nghiệm</option>
+                    <option value="essay">Tự luận</option>
+                    <option value="mixed">Hỗn hợp</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="field-label" htmlFor="exam-answers">Đáp án trong đề</label>
+                  <select
+                    id="exam-answers"
+                    className="field-select"
+                    value={answerMode}
+                    onChange={(e) => setAnswerMode(e.target.value)}
+                  >
+                    <option value="auto">Tự nhận diện</option>
+                    <option value="yes">Có kèm đáp án</option>
+                    <option value="no">Không kèm đáp án</option>
+                  </select>
+                </div>
               </div>
 
-              {byodDocs.length > 0 && (
-                <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
-                  {byodDocs.map((doc) => {
-                    const isShared = doc.scope === "shared";
-                    const canDelete = !isShared || user?.role === "admin";
-                    return (
-                      <div
-                        key={doc.id}
-                        style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, background: "#fff", border: "1px solid #e2e8f0", borderRadius: 8, padding: "6px 10px", fontSize: 12 }}
-                      >
-                        <div>
-                          <strong>{doc.title}</strong>
-                          {isShared && (
-                            <span
-                              style={{
-                                marginLeft: 6,
-                                padding: "1px 6px",
-                                borderRadius: 9999,
-                                background: "#e0f2fe",
-                                color: "#0369a1",
-                                fontSize: 10.5,
-                                fontWeight: 700,
-                              }}
-                            >
-                              Dùng chung
-                            </span>
-                          )}{" "}
-                          <span style={{ color: "#64748b" }}>
-                            ({doc.subject}{doc.grade ? ` · Lớp ${doc.grade}` : ""} · {doc.chunk_count} đoạn)
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={!canDelete}
-                          title={canDelete ? "Xóa tài liệu này" : "Tài liệu dùng chung do quản trị viên quản lý"}
-                          onClick={() => canDelete && handleByodDelete(doc)}
+              <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600, color: "var(--ink-primary)" }}>
+                    <IconPaperclip size={14} />
+                    <span>Tài liệu đối chiếu riêng ({byodLimits.used_books}/{byodLimits.maxBooks})</span>
+                  </div>
+                  <label className="btn btn-secondary btn-xs" style={{ cursor: byodUploading ? "wait" : "pointer" }}>
+                    <input
+                      type="file"
+                      accept=".docx,.pdf,.txt"
+                      disabled={byodUploading}
+                      style={{ display: "none" }}
+                      onChange={handleByodUpload}
+                    />
+                    {byodUploading ? "Đang nạp..." : "Tải tài liệu (.docx, .pdf, .txt)"}
+                  </label>
+                </div>
+
+                {byodMsg && (
+                  <div style={{ fontSize: 12.5, color: "var(--accent)", fontWeight: 500, marginBottom: 8 }}>
+                    {byodMsg}
+                  </div>
+                )}
+
+                {byodDocs.length > 0 ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {byodDocs.map((doc) => {
+                      const isShared = doc.scope === "shared";
+                      const canDelete = !isShared || user?.role === "admin";
+                      return (
+                        <div
+                          key={doc.id}
                           style={{
-                            background: "none",
-                            border: "none",
-                            color: canDelete ? "#dc2626" : "#94a3b8",
-                            fontWeight: 700,
-                            cursor: canDelete ? "pointer" : "not-allowed",
-                            fontSize: 11.5,
-                            flexShrink: 0,
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 8,
+                            padding: "7px 10px",
+                            borderRadius: 8,
+                            border: "1px solid var(--border)",
+                            background: "var(--bg-canvas)",
+                            fontSize: 12.5,
                           }}
                         >
-                          Xóa
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Tùy chọn nâng cao (mặc định Tự nhận diện) */}
-        <div style={{ marginBottom: 14, border: "1px solid #e2e8f0", borderRadius: 12, padding: "10px 14px", background: "#f8fafc" }}>
-          <div
-            style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
-            onClick={() => setAdvancedOpen((v) => !v)}
-          >
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: "#0f172a" }}>
-              ⚙️ Tùy chọn nâng cao (bộ sách, dạng câu hỏi, đáp án)
-            </div>
-            <span style={{ fontSize: 11.5, color: "#0284c7", fontWeight: 700 }}>
-              {advancedOpen ? "Thu gọn ▲" : "Mặc định: Tự nhận diện ▼"}
-            </span>
-          </div>
-
-          {advancedOpen && (
-            <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px dashed #cbd5e1", display: "flex", flexDirection: "column", gap: 10 }}>
-              <div>
-                <label style={{ fontSize: "12.5px", fontWeight: 600, color: "#374151", display: "block", marginBottom: 4 }}>Bộ sách</label>
-                <select
-                  className="pill-select"
-                  value={bookSeries}
-                  onChange={(e) => setBookSeries(e.target.value)}
-                >
-                  <option>Kết nối tri thức</option>
-                  <option>Cánh diều</option>
-                  <option>Chân trời sáng tạo</option>
-                  <option>Khác / Đề chung</option>
-                </select>
-              </div>
-
-              <div className="custom-radio-group" style={{ marginBottom: 0 }}>
-                <div className="custom-radio-label">Dạng câu hỏi trong đề?</div>
-                <div className="custom-radio-row">
-                  {[
-                    ["auto", "Tự đoán — tự nhận diện trắc nghiệm, tự luận hoặc hỗn hợp"],
-                    ["choice", "Trắc nghiệm — kiểm đủ 4 phương án"],
-                    ["essay", "Tự luận — không đòi phương án"],
-                    ["mixed", "Hỗn hợp — đề có cả trắc nghiệm và tự luận"],
-                  ].map(([v, label]) => (
-                    <div key={v} className="custom-radio-item" onClick={() => setQuestionFormat(v)}>
-                      <div className={`custom-radio-circle ${questionFormat === v ? "checked" : ""}`}>
-                        {questionFormat === v && <div className="custom-radio-dot" />}
-                      </div>
-                      <span>{label}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="custom-radio-group" style={{ marginBottom: 0 }}>
-                <div className="custom-radio-label">Đề có kèm đáp án không?</div>
-                <div className="custom-radio-row">
-                  {[
-                    ["auto", "Tự đoán — hệ thống tự nhận biết"],
-                    ["yes", "Có — đối chiếu đáp án GV"],
-                    ["no", "Không — chỉ soi cấu trúc + gợi ý đáp án"],
-                  ].map(([v, label]) => (
-                    <div key={v} className="custom-radio-item" onClick={() => setAnswerMode(v)}>
-                      <div className={`custom-radio-circle ${answerMode === v ? "checked" : ""}`}>
-                        {answerMode === v && <div className="custom-radio-dot" />}
-                      </div>
-                      <span>{label}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Mức kiểm tra */}
-        <div className="custom-radio-group">
-          <div className="custom-radio-label">Mức kiểm tra</div>
-          <div className="custom-radio-row">
-            <div
-              className="custom-radio-item"
-              onClick={() => setCheckLevel("standard")}
-            >
-              <div className={`custom-radio-circle ${checkLevel === "standard" ? "checked" : ""}`}>
-                {checkLevel === "standard" && <div className="custom-radio-dot" />}
-              </div>
-              <span>Tiêu chuẩn — nhanh, quét nhanh lỗi cơ bản</span>
-            </div>
-
-            <div
-              className="custom-radio-item"
-              onClick={() => {
-                const deepLocked = authRequired && user && !user.unlimited && user.role !== "admin";
-                if (deepLocked) {
-                  onRequireUpgrade?.("Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho tài khoản Premium.");
-                  return;
-                }
-                setCheckLevel("deep");
-              }}
-            >
-              <div className={`custom-radio-circle ${checkLevel === "deep" ? "checked" : ""}`}>
-                {checkLevel === "deep" && <div className="custom-radio-dot" />}
-              </div>
-              <span>
-                Chuyên sâu — 2 AI giải độc lập từng câu + đối chiếu chéo
-                {authRequired && user && !user.unlimited && user.role !== "admin" ? " (Premium)" : ""}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Multi-step Progress Stepper (Hiện rõ 4 bước khi thẩm định) */}
-        {loading && (
-          <div
-            style={{
-              background: "linear-gradient(135deg, #f0fdf4 0%, #f0f9ff 100%)",
-              border: "1.5px solid #86efac",
-              borderRadius: "14px",
-              padding: "16px 18px",
-              marginTop: "14px",
-              marginBottom: "14px",
-              boxShadow: "0 4px 16px rgba(16, 185, 129, 0.08)",
-            }}
-          >
-            {/* Header tiến độ */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 16 }}>⚡</span>
-                <span style={{ fontSize: 13.5, fontWeight: 800, color: "#0f766e" }}>
-                  Tiến trình Thẩm định Đề thi:
-                </span>
-              </div>
-              <span style={{ fontSize: 12, fontWeight: 800, color: "#0284c7", background: "#e0f2fe", padding: "2px 8px", borderRadius: 9999 }}>
-                Bước {currentStep}/4 ({progressPct}%)
-              </span>
-            </div>
-
-            {/* Thanh tiến độ */}
-            <div style={{ width: "100%", height: 6, background: "#e2e8f0", borderRadius: 9999, overflow: "hidden", marginBottom: 12 }}>
-              <div style={{ width: `${progressPct}%`, height: "100%", background: "linear-gradient(90deg, #0284c7, #10b981)", transition: "width 0.35s ease" }} />
-            </div>
-
-            {/* Dải 4 bước kết nối */}
-            <div className="progress-steps-grid">
-              {STEPS.map((s) => {
-                const isDone = s.id < currentStep;
-                const isActive = s.id === currentStep;
-                return (
-                  <div
-                    key={s.id}
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "center",
-                      textAlign: "center",
-                      opacity: isDone || isActive ? 1 : 0.45,
-                      transition: "all 0.3s ease",
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: "50%",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontWeight: 800,
-                        fontSize: 12,
-                        marginBottom: 5,
-                        background: isDone
-                          ? "#16a34a"
-                          : isActive
-                          ? "#0284c7"
-                          : "#e2e8f0",
-                        color: isDone || isActive ? "#ffffff" : "#64748b",
-                        boxShadow: isActive ? "0 0 0 4px rgba(2, 132, 199, 0.2)" : "none",
-                        transition: "all 0.3s ease",
-                      }}
-                    >
-                      {isDone ? "✓" : s.id}
-                    </div>
-                    <div style={{ fontSize: 12, fontWeight: 700, color: isActive ? "#0284c7" : isDone ? "#16a34a" : "#475569" }}>
-                      {s.label}
-                    </div>
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ color: "var(--ink-primary)" }}>{doc.title}</strong>
+                            {isShared && (
+                              <span className="badge badge-hint" style={{ marginLeft: 6, fontSize: 10.5, padding: "1px 6px" }}>
+                                Dùng chung
+                              </span>
+                            )}
+                            <span style={{ color: "var(--ink-muted)", marginLeft: 6 }}>
+                              {doc.subject}{doc.grade ? ` · Lớp ${doc.grade}` : ""}
+                            </span>
+                          </div>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              className="btn btn-danger-ghost btn-xs"
+                              onClick={() => handleByodDelete(doc)}
+                              aria-label={`Xóa ${doc.title}`}
+                            >
+                              <IconTrash size={13} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                ) : (
+                  <p style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
+                    Đính kèm đề cương hoặc chương SGK (tối đa {byodLimits.maxMb} MB) cho {subject} · {grade} để hệ thống đối chiếu trực tiếp.
+                  </p>
+                )}
+              </div>
             </div>
-
-            {/* Diễn giải bước hiện tại */}
-            <div style={{ textAlign: "center", fontSize: 12, color: "#334155", fontWeight: 600, background: "rgba(255,255,255,0.7)", padding: "5px 10px", borderRadius: 8 }}>
-              ➜ {stageText || STEPS.find((s) => s.id === currentStep)?.desc || "Đang xử lý dữ liệu đề thi..."}
-            </div>
-          </div>
-        )}
-
-        {/* Black Pill Button */}
-        <button
-          className="black-pill-btn"
-          onClick={handleCheck}
-          disabled={!hasExam || loading}
-          style={{
-            opacity: !hasExam ? 0.45 : loading ? 0.85 : 1,
-            cursor: !hasExam ? "not-allowed" : loading ? "wait" : "pointer",
-            background: !hasExam ? "#64748b" : "#0f172a",
-            transition: "all 0.2s ease",
-          }}
-        >
-          {loading ? (
-            <span>Đang thẩm định đề...</span>
-          ) : (
-            <>
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
-                <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
-                <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
-                <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
-              </svg>
-              <span>Bắt đầu thẩm định</span>
-            </>
           )}
-        </button>
+        </div>
 
-        {/* Thông báo nhắc nhở khi chưa có đề */}
-        {!hasExam && (
-          <div
-            style={{
-              textAlign: "center",
-              fontSize: "12px",
-              color: "#64748b",
-              marginTop: "-4px",
-              marginBottom: "12px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-            }}
-          >
-            <span>ℹ️</span>
-            <span>
-              {mode === "file"
-                ? "Vui lòng tải tệp đề (.docx, .pdf, .txt) để bắt đầu thẩm định"
-                : "Vui lòng nhập/dán nội dung đề thi để bắt đầu thẩm định"}
-            </span>
+        {/* Slim Progress Panel when running */}
+        {loading && (
+          <div className="progress-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 13 }}>
+              <span style={{ fontWeight: 600, color: "var(--ink-primary)" }}>
+                {stageText || "Đang thẩm định đề thi..."}
+              </span>
+              <span className="tabular-nums" style={{ fontWeight: 700, color: "var(--accent)" }}>
+                {progressPct}%
+              </span>
+            </div>
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+            </div>
           </div>
         )}
 
         {errorMsg && (
-          <div style={{ textAlign: "center", color: "#dc2626", fontWeight: 600, marginBottom: 12 }}>
+          <div className="notice-banner notice-danger" style={{ marginBottom: 0 }}>
             {errorMsg}
           </div>
         )}
-      </div>
 
-      {/* Footer Note */}
-      <div className="spec-footer-note">
-        🛡️ <strong>Soi Đề AI là trợ lý phản biện chéo hỗ trợ duyệt đề, không thay thế con người.</strong> Cơ chế giải mù độc lập giúp hạn chế tối đa ảo giác AI — Quyết định chuyên môn cuối cùng luôn thuộc về Thầy/Cô và Tổ chuyên môn.
+        <button
+          type="button"
+          className="btn btn-primary btn-lg"
+          onClick={handleCheck}
+          disabled={!hasExam || loading}
+        >
+          {loading ? "Đang kiểm tra đề..." : "Bắt đầu kiểm tra"}
+        </button>
       </div>
     </div>
   );

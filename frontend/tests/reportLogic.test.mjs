@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   getQuestionBucket,
+  getDefaultSeverityFilter,
+  matchesSeverityFilter,
+  buildReportMarkdown,
   CATEGORY_LABELS,
   getFindingLabel,
   isOkFindingDisplay,
@@ -155,4 +158,42 @@ test("MOCK_SAMPLE_REPORT uses modern matrix_summary, rag, and check.status === '
   assert.ok(MOCK_SAMPLE_REPORT.matrix_summary.cognitive["vận dụng"]);
   assert.ok(MOCK_SAMPLE_REPORT.rag);
   assert.ok(MOCK_SAMPLE_REPORT.summary.question_stats);
+});
+
+test("getDefaultSeverityFilter & matchesSeverityFilter focus teachers on issues when mixed with ok questions", () => {
+  assert.equal(getDefaultSeverityFilter({ blocker: 2, review: 1, hint: 0, ok: 10 }), "issues");
+  assert.equal(getDefaultSeverityFilter({ blocker: 0, review: 0, hint: 0, ok: 10 }), "all");
+  assert.equal(getDefaultSeverityFilter({ blocker: 3, review: 0, hint: 0, ok: 0 }), "all");
+
+  const qErr = { findings: [{ severity: "blocker" }] };
+  const qOk = { findings: [{ severity: "ok" }] };
+  assert.equal(matchesSeverityFilter(qErr, "issues"), true);
+  assert.equal(matchesSeverityFilter(qOk, "issues"), false);
+  assert.equal(matchesSeverityFilter(qOk, "all"), true);
+  assert.equal(matchesSeverityFilter(qOk, "ok"), true);
+  assert.equal(matchesSeverityFilter(qErr, "blocker"), true);
+});
+
+test("buildReportMarkdown produces clean structured report including warnings and citations", () => {
+  const md = buildReportMarkdown({
+    ...MOCK_SAMPLE_REPORT,
+    citations: [
+      {
+        id: "c1",
+        title: "SGK Tin học 10 KNTT",
+        chapter: "Bài 9: An toàn trên không gian mạng",
+        page: 44,
+        page_source: "real",
+        text_source: "ocr",
+        content: "IoT kết nối các thiết bị thông minh qua mạng.",
+      },
+    ],
+  });
+  assert.match(md, /# BÁO CÁO KIỂM TRA ĐỀ/);
+  assert.match(md, /## THỐNG KÊ TỔNG QUAN/);
+  assert.match(md, /## MA TRẬN & PHÂN BỐ ĐỀ THI/);
+  assert.match(md, /## DANH SÁCH CHI TIẾT CẢNH BÁO/);
+  assert.match(md, /## TRÍCH DẪN SGK ĐỐI CHIẾU \(1\)/);
+  assert.match(md, /SGK Tin học 10 KNTT/);
+  assert.match(md, /bản OCR/);
 });

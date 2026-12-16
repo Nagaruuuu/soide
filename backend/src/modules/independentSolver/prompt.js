@@ -95,7 +95,7 @@ export function buildSolverUser(sanitized) {
         `d) ${question.opt_d || ""}`
       );
     }
-    lines.push("(Dạng trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d — hãy kết luận Đ hoặc S cho từng ý theo đúng thứ tự và ghi vào trường answer đúng định dạng: Đ, S, Đ, S)");
+    lines.push("(Dạng trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d — hãy kết luận Đ hoặc S cho từng ý theo đúng thứ tự và ghi 4 chữ cái Đ hoặc S cách nhau bằng dấu phẩy vào trường answer)");
   } else if (hasOpts) {
     lines.push(
       `A. ${question.opt_a || ""}`,

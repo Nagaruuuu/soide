@@ -1,21 +1,26 @@
 import React, { useEffect } from "react";
 
-export default function Toast({ message, onClose }) {
+export default function Toast({ toast, message, onClose }) {
+  const isObj = toast && typeof toast === "object";
+  const toastId = isObj ? toast.id : (toast ?? message);
+  const toastText = isObj ? toast.text : (toast ?? message);
+
   useEffect(() => {
-    if (!message) return;
+    if (!toastText) return;
     const timer = setTimeout(() => {
-      onClose();
+      onClose?.();
     }, 3200);
     return () => clearTimeout(timer);
-  }, [message, onClose]);
+  }, [toastId, toastText, onClose]);
 
-  if (!message) return null;
+  if (!toastText) return null;
 
   return (
-    <div className="toast">
+    <div className="toast no-print">
       <span>✨</span>
-      <span>{message}</span>
+      <span>{toastText}</span>
       <button
+        type="button"
         onClick={onClose}
         style={{
           background: "transparent",

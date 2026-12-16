@@ -118,19 +118,30 @@ export default function FindingsList({ groupedFindings, onVerify, onEdit }) {
                     )}
   
                     {/* 1 dòng đáp án dự kiến & Giải độc lập (nếu có) */}
-                    {(g.expectedAnswer || g.suggestedAnswer) && (
-                      <div
-                        style={{
-                          fontSize: "14px",
-                          color: "#1f2937",
-                          marginBottom: 10,
-                          lineHeight: 1.55,
-                        }}
-                      >
-                        Đáp án dự kiến: <strong>{g.expectedAnswer || "Chưa có"}</strong>. Kết quả giải độc lập:{" "}
-                        <strong>{g.suggestedAnswer || "Chưa có"}</strong>.
-                      </div>
-                    )}
+                    {(g.expectedAnswer || g.suggestedAnswer) && (() => {
+                      const isAnswerIssue = issueItems.some((item) =>
+                        /dap_an|solver|ai_cross|ai_solution|ai_wrong_key|ai_multiple_true|ai_no_true/.test(String(item.category || ""))
+                      );
+                      const showIndependent = Boolean(g.suggestedAnswer) || (hasRealIssues && isAnswerIssue);
+                      return (
+                        <div
+                          style={{
+                            fontSize: "14px",
+                            color: "#1f2937",
+                            marginBottom: 10,
+                            lineHeight: 1.55,
+                          }}
+                        >
+                          Đáp án dự kiến: <strong>{g.expectedAnswer || "Chưa có"}</strong>.
+                          {showIndependent && (
+                            <>
+                              {" "}Kết quả giải độc lập:{" "}
+                              <strong>{g.suggestedAnswer || "Chưa có"}</strong>.
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
   
                     {/* Danh sách gạch đầu dòng — mỗi issue 1 dòng (bỏ qua finding ok) */}
                     <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
@@ -184,7 +195,7 @@ export default function FindingsList({ groupedFindings, onVerify, onEdit }) {
                                 </span>
                                 <strong style={{ color: "#0f172a" }}>{itemTitle}</strong>
                               </div>
-                              <div>
+                              <div style={{ whiteSpace: "pre-wrap" }}>
                                 <span style={{ color: "#475569" }}>Lý do: </span>
                                 {item.evidence}
                               </div>

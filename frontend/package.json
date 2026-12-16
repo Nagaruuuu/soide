@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5176",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "docx": "^9.13.0",

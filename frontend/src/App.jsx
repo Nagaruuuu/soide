@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import CheckExamPage from "./pages/B_Input.jsx";
 import ReportPage from "./pages/E_Report.jsx";
 import HistoryPage from "./pages/A_Overview.jsx";
@@ -16,12 +16,27 @@ export default function App() {
   // Exactly 3 pages: "check", "report", "history"
   const [tab, setTab] = useState("check");
   const [selectedCheckId, setSelectedCheckId] = useState(null);
-  const [toastMsg, setToastMsg] = useState("");
+  const [toast, setToast] = useState(null);
+  const toastSeqRef = useRef(0);
   const [user, setUser] = useState(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [authLoaded, setAuthLoaded] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [upgradeState, setUpgradeState] = useState({ open: false, reason: "" });
+
+  const handleToast = useCallback((msg) => {
+    if (!msg) {
+      setToast(null);
+      return;
+    }
+    toastSeqRef.current += 1;
+    setToast({ id: toastSeqRef.current, text: msg });
+  }, []);
+
+  const handleCloseToast = useCallback(() => {
+    setToast(null);
+  }, []);
 
   useEffect(() => {
     loadQuota();
@@ -31,6 +46,8 @@ export default function App() {
     const onAuthRequired = () => {
       setAuthRequired(true);
       setAuthenticated(false);
+      setUser(null);
+      setSelectedCheckId(null);
       setShowAuthModal(true);
     };
     window.addEventListener("soide:auth-required", onAuthRequired);
@@ -48,6 +65,8 @@ export default function App() {
       }
     } catch {
       // ignore
+    } finally {
+      setAuthLoaded(true);
     }
   }
 
@@ -55,6 +74,7 @@ export default function App() {
     try {
       await authLogout();
     } catch { /* ignore */ }
+    setUser(null);
     setSelectedCheckId(null);
     setAuthenticated(false);
     await loadQuota();
@@ -74,10 +94,6 @@ export default function App() {
     setUpgradeState({ open: true, reason });
   }
 
-  function handleToast(msg) {
-    setToastMsg(msg);
-  }
-
   function handleCheckDone(id) {
     setSelectedCheckId(id);
     handleToast("Đã phân tích đề thi thành công!");
@@ -93,6 +109,8 @@ export default function App() {
     setSelectedCheckId(id);
     setTab("check");
   }
+
+  const sessionKey = `${user?.id || "anon"}-${authenticated ? 1 : 0}`;
 
   return (
     <div className="app-layout">
@@ -138,14 +156,13 @@ export default function App() {
               <span>Báo cáo</span>
             </button>
 
-<button
+            <button
               className={`spec-nav-tab ${tab === "history" ? "active" : ""}`}
               onClick={() => setTab("history")}
             >
               <IconHome size={15} />
               <span>Lịch sử</span>
             </button>
-
           </div>
 
           {/* Right Action */}
@@ -202,7 +219,11 @@ export default function App() {
 
       {/* Main Content Area: 3 Pages */}
       <main className="app-main">
-        {authRequired && !authenticated ? (
+        {!authLoaded ? (
+          <div className="spec-container" style={{ maxWidth: 760, paddingTop: 28 }}>
+            <div className="skeleton" style={{ height: 280, borderRadius: 20 }} />
+          </div>
+        ) : authRequired && !authenticated ? (
           <div className="spec-container" style={{ maxWidth: 520, textAlign: "center", paddingTop: 48 }}>
             <div className="spec-card" style={{ padding: 32 }}>
               <h2 style={{ fontSize: 20, fontWeight: 800, color: "#0f172a", marginBottom: 8 }}>
@@ -217,7 +238,7 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <>
+          <div key={sessionKey}>
             {/* Page 1: Trang Kiểm tra đề */}
             {tab === "check" && (
               <CheckExamPage
@@ -228,6 +249,7 @@ export default function App() {
                 user={user}
                 authRequired={authRequired}
                 onRequireUpgrade={openUpgrade}
+                onToast={handleToast}
               />
             )}
 
@@ -249,10 +271,11 @@ export default function App() {
                 }}
                 onSelectCheck={handleSelectCheck}
                 onGoToReport={handleGoToReport}
+                onCheckDeleted={(id) => setSelectedCheckId((cur) => (cur === id ? null : cur))}
                 onToast={handleToast}
               />
             )}
-          </>
+          </div>
         )}
       </main>
 
@@ -271,7 +294,7 @@ export default function App() {
         onToast={handleToast}
       />
 
-      <Toast message={toastMsg} onClose={() => setToastMsg("")} />
+      <Toast toast={toast} onClose={handleCloseToast} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { authLogin, authRegister } from "../lib/api.js";
 
 export default function AuthModal({ open, mandatory = false, onClose, onSuccess }) {
@@ -8,6 +8,24 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
   const [displayName, setDisplayName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) {
+      setEmail("");
+      setPassword("");
+      setDisplayName("");
+      setError("");
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || mandatory) return;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, mandatory, onClose]);
 
   if (!open) return null;
 
@@ -19,6 +37,10 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
       const res = mode === "login"
         ? await authLogin({ email, password })
         : await authRegister({ email, password, display_name: displayName });
+      setEmail("");
+      setPassword("");
+      setDisplayName("");
+      setError("");
       onSuccess?.(res.user);
     } catch (err) {
       setError(err.message || "Không thể xác thực tài khoản.");
@@ -44,7 +66,15 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
     >
       <div
         className="spec-card"
-        style={{ maxWidth: 420, width: "100%", padding: 26, margin: 0, boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)" }}
+        style={{
+          maxWidth: 420,
+          width: "100%",
+          maxHeight: "90vh",
+          overflowY: "auto",
+          padding: 26,
+          margin: 0,
+          boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -77,6 +107,7 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
               <input
                 type="text"
                 required
+                autoComplete="name"
                 placeholder="VD: Cô Lan — Toán THPT"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
@@ -92,6 +123,7 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
             <input
               type="email"
               required
+              autoComplete="email"
               placeholder="giaovien@truong.edu.vn"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -107,6 +139,7 @@ export default function AuthModal({ open, mandatory = false, onClose, onSuccess 
               type="password"
               required
               minLength={6}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
               placeholder="••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

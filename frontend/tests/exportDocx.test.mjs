@@ -175,3 +175,149 @@ test("buildReportDocx renders empty findings row with columnSpan=5 when only aff
   assert.match(xml, /Không phát hiện vấn đề cần điều chỉnh\./);
   assert.match(xml, /<w:gridSpan w:val="5"\/>/);
 });
+
+test("buildReportDocx strips unpaired UTF-16 surrogates, preserves multi-line breaks, and sets NO_TABLE_BORDERS on borderless tables", async () => {
+  const blob = await buildReportDocx({
+    check: {
+      title: "Đề có surrogate \uD800 và \uDFFF và emoji \uD83D\uDCDD",
+      subject: "Tin học",
+      grade: "10",
+      status: "done",
+    },
+    summary: { total_questions: 1, question_stats: { total: 1, ok: 0, warnings: 1, errors: 0 } },
+    citations: [
+      {
+        title: "SGK Tin học 10",
+        chapter: "Bài 2",
+        page: 15,
+        page_source: "real",
+        text_source: "digital",
+        content: "Dòng trích dẫn 1\nDòng trích dẫn 2",
+      },
+    ],
+    findings: [
+      {
+        ord: 1,
+        cognitive_level: "hiểu",
+        severity: "review",
+        title: "Lệch SGK",
+        evidence: "Tầng 1 (Công nghệ): Đúng ngoài đời.\nTầng 2 (SGK): Không khớp nguyên văn.",
+        fix_suggestion: "Sửa theo SGK",
+      },
+    ],
+  });
+  const xml = await extractDocumentXml(blob);
+
+  // Unpaired surrogates stripped, valid surrogate pair preserved
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(xml), false);
+  assert.match(xml, /\uD83D\uDCDD/);
+
+  // Multi-line evidence & citation split across distinct XML runs/paragraphs (not flattened into a single <w:t>)
+  assert.doesNotMatch(xml, /Dòng trích dẫn 1\nDòng trích dẫn 2/);
+  assert.match(xml, /Dòng trích dẫn 1[\s\S]*?Dòng trích dẫn 2/);
+  assert.doesNotMatch(xml, /Tầng 1 \(Công nghệ\): Đúng ngoài đời\.\nTầng 2/);
+  assert.match(xml, /Tầng 1 \(Công nghệ\): Đúng ngoài đời\.[\s\S]*?Tầng 2 \(SGK\): Không khớp nguyên văn\./);
+
+  // Header & signature tables must explicitly define tblBorders with none including insideH/insideV
+  const noBorderTables = xml.match(/<w:tblBorders>[\s\S]*?<w:insideH w:val="none"[\s\S]*?<w:insideV w:val="none"[\s\S]*?<\/w:tblBorders>/g) || [];
+  assert.ok(noBorderTables.length >= 2, `Expected at least 2 borderless tables (header + signature), got ${noBorderTables.length}`);
+});
+
+test("buildReportDocx warns and refuses official approval conclusion when check.status is not done", async () => {
+  const blob = await buildReportDocx({
+    check: { title: "Đề bị gián đoạn", subject: "Toán", grade: "12", status: "failed" },
+    summary: { total_questions: 2, question_stats: { total: 2, ok: 2, warnings: 0, errors: 0 } },
+    findings: [],
+    citations: [],
+  });
+  const xml = await extractDocumentXml(blob);
+
+  assert.match(xml, /chưa hoàn tất|bị lỗi/i);
+  assert.doesNotMatch(xml, /Thống nhất phê duyệt đưa vào sử dụng làm đề kiểm tra chính thức/);
+});
+
+test("buildReportDocx achieves full data parity: suggested_answer without expected_answer, source_reference, severity label, ord guard, subject header, book_series, scope_note, matrix_summary, ai_coverage, optional rag", async () => {
+  const blob = await buildReportDocx({
+    check: {
+      title: "Đề kiểm tra giữa kì",
+      subject: "Vật lý",
+      grade: "11",
+      book_series: "Kết nối tri thức",
+      status: "done",
+    },
+    scope_note: "Phạm vi kiểm tra: quy tắc cấu trúc + đối chiếu chéo 2 AI cho môn Vật lý.",
+    summary: { total_questions: 10, question_stats: { total: 10, ok: 8, warnings: 1, errors: 1 } },
+    matrix_summary: {
+      standard: "CV 7991/BGDĐT-GDTrH",
+      status: "needs_attention",
+      cognitive: {
+        "biết": { count: 4, pct: 40 },
+        "hiểu": { count: 3, pct: 30 },
+        "vận dụng": { count: 3, pct: 30 },
+      },
+      warnings: [{ code: "short_exam", severity: "hint", title: "Đề ngắn", detail: "Đề chỉ có 10 câu." }],
+    },
+    ai_coverage: {
+      total_questions: 10,
+      ai_checked: 8,
+      ai_skipped: 2,
+      skip_reasons: { het_ngan_sach_ai: 2 },
+      cross_check: { checked: 8, mismatches: 1, disagreements: 0, partial: 0, model_errors: 0, adjudicated: 1 },
+    },
+    // rag intentionally omitted!
+    citations: [],
+    findings: [
+      {
+        ord: null,
+        cognitive_level: "hieu",
+        severity: "blocker",
+        category: "ai_cross_suggest",
+        title: "Gợi ý đáp án từ 2 AI",
+        expected_answer: "",
+        suggested_answer: "D",
+        source_reference: "SGK Vật lý 11 KNTT - tr.42",
+        evidence: "Cả 2 AI chọn D.",
+        fix_suggestion: "Bổ sung đáp án D.",
+      },
+      {
+        ord: 5,
+        cognitive_level: "van_dung",
+        severity: "review",
+        category: "mo_ho",
+        title: "Diễn đạt mơ hồ",
+        evidence: "Thiếu giả thiết.",
+        fix_suggestion: "Bổ sung điều kiện.",
+      },
+    ],
+  });
+  const xml = await extractDocumentXml(blob);
+
+  // Subject in header & book_series fallback
+  assert.match(xml, /TỔ CHUYÊN MÔN: VẬT LÝ/);
+  assert.match(xml, /Kết nối tri thức/);
+
+  // scope_note replaces hardcoded Rules Engine + Solver Sandbox
+  assert.match(xml, /Phạm vi kiểm tra: quy tắc cấu trúc \+ đối chiếu chéo 2 AI/);
+  assert.doesNotMatch(xml, /Rules Engine \+ Solver Sandbox/);
+
+  // suggested_answer shown even without expected_answer
+  assert.match(xml, /D/);
+  assert.match(xml, /Giải độc lập|Đề xuất giải độc lập/);
+
+  // source_reference & severity labels
+  assert.match(xml, /SGK Vật lý 11 KNTT - tr\.42/);
+  assert.match(xml, /Cần sửa ngay/);
+  assert.match(xml, /Nên kiểm tra lại/);
+
+  // ord == null guarded as "Chung", never "Câu undefined" or "Câu null"
+  assert.doesNotMatch(xml, /Câu undefined|Câu null/);
+  assert.match(xml, /Chung/);
+
+  // matrix_summary & ai_coverage present
+  assert.match(xml, /CV 7991/);
+  assert.match(xml, /Đề chỉ có 10 câu\./);
+  assert.match(xml, /8\/10/);
+
+  // When data.rag is absent, do NOT fabricate "0 câu có nguồn, 0 câu chưa có nguồn"
+  assert.doesNotMatch(xml, /0 câu có nguồn, 0 câu chưa có nguồn/);
+});

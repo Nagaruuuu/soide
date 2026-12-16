@@ -11,6 +11,8 @@ services:
       PORT: "8010"
       PYTHON_BIN: python3
       DATABASE_PATH: /data/soide.db
+      SYLLABUS_DIR: /data/syllabus
+      TRUST_PROXY: "1"
       SERVE_FRONTEND: "1"
       ALLOW_SERVER_OCR: "0"
       AI_CACHE_ENABLED: "1"

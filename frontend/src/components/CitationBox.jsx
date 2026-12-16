@@ -1,5 +1,6 @@
 import React from "react";
 import { IconFileText, IconInfo, IconAlertTriangle } from "./Icons.jsx";
+import { getCitationKey } from "../lib/reportFindings.js";
 
 // Hiển thị trích dẫn SGK cho từng câu.
 //
@@ -49,7 +50,7 @@ export function QuestionCitations({ citations, status, reason }) {
     <div className="question-citations">
       <div className="citations-title">Đối chiếu SGK ({citations.length})</div>
       {citations.map((c, i) => (
-        <CitationBox key={c.id || `${c.textbook_id}-${c.ord ?? i}`} c={c} />
+        <CitationBox key={getCitationKey(c, i)} c={c} />
       ))}
     </div>
   );

@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect } from "react";
+import { copyToClipboard } from "../lib/reportFindings.js";
 
 const BANK_ID = import.meta.env.VITE_VIETQR_BANK || "";
 const ACCOUNT_NO = import.meta.env.VITE_VIETQR_ACCOUNT || "";
@@ -7,6 +8,15 @@ const PRICE_VND = Number(import.meta.env.VITE_PREMIUM_PRICE_VND || 49000);
 const SUPPORT_CONTACT = import.meta.env.VITE_SUPPORT_CONTACT || "Zalo / Email hỗ trợ của ban quản trị";
 
 export default function UpgradeModal({ open, user, reason = "", onClose, onToast }) {
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") onClose?.();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const shortId = user?.id ? String(user.id).slice(0, 8) : "demo";
@@ -14,6 +24,15 @@ export default function UpgradeModal({ open, user, reason = "", onClose, onToast
   const qrUrl = BANK_ID && ACCOUNT_NO
     ? `https://img.vietqr.io/image/${encodeURIComponent(BANK_ID)}-${encodeURIComponent(ACCOUNT_NO)}-compact2.png?amount=${PRICE_VND}&addInfo=${encodeURIComponent(transferNote)}&accountName=${encodeURIComponent(ACCOUNT_NAME)}`
     : "";
+
+  async function handleCopyNote() {
+    const res = await copyToClipboard(transferNote);
+    if (res.ok) {
+      onToast?.("Đã sao chép nội dung chuyển khoản!");
+    } else {
+      onToast?.(res.error || "Không thể sao chép nội dung chuyển khoản.");
+    }
+  }
 
   return (
     <div
@@ -32,7 +51,15 @@ export default function UpgradeModal({ open, user, reason = "", onClose, onToast
     >
       <div
         className="spec-card"
-        style={{ maxWidth: 500, width: "100%", padding: 26, margin: 0, boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)" }}
+        style={{
+          maxWidth: 500,
+          width: "100%",
+          maxHeight: "90vh",
+          overflowY: "auto",
+          padding: 26,
+          margin: 0,
+          boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -88,10 +115,7 @@ export default function UpgradeModal({ open, user, reason = "", onClose, onToast
               type="button"
               className="btn btn-secondary btn-sm"
               style={{ padding: "3px 8px", fontSize: 11.5 }}
-              onClick={() => {
-                navigator.clipboard?.writeText?.(transferNote);
-                onToast?.("Đã sao chép nội dung chuyển khoản!");
-              }}
+              onClick={handleCopyNote}
             >
               Sao chép
             </button>

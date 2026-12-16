@@ -16,7 +16,8 @@ RUN npm ci --omit=dev
 COPY backend/ ./
 COPY --from=frontend-build /app/frontend/dist /app/frontend/dist
 
-RUN mkdir -p /data /app/backend/uploads/books
+RUN mkdir -p /data /data/syllabus /app/backend/uploads/books \
+  && chmod +x /app/backend/scripts/backup-db.sh
 
 ENV NODE_ENV=production \
     PORT=8010 \
@@ -24,6 +25,8 @@ ENV NODE_ENV=production \
     SERVE_FRONTEND=1 \
     FRONTEND_DIST=/app/frontend/dist \
     DATABASE_PATH=/data/soide.db \
+    SYLLABUS_DIR=/data/syllabus \
+    TRUST_PROXY=1 \
     ALLOW_SERVER_OCR=0 \
     AI_CACHE_ENABLED=1 \
     AUTH_REQUIRED=1

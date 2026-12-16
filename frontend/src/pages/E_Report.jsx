@@ -1,17 +1,20 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import FindingsList from "../components/FindingsList.jsx";
 import { api } from "../lib/api.js";
-import {
-  IconCopy,
-  IconSearch,
-  IconCheckCircle,
-  IconAlertTriangle,
-  IconAlertCircle,
-  IconFileText,
-  IconX,
-} from "../components/Icons.jsx";
+import { IconCopy } from "../components/Icons.jsx";
 import { CitationBox } from "../components/CitationBox.jsx";
 import { MOCK_SAMPLE_REPORT } from "../lib/sampleReport.js";
+import {
+  getSeverityRank,
+  isAffirmativeFinding,
+  getCitationKey,
+  getCheckStatusMeta,
+  getVerificationMethodLabel,
+  isLlmVerificationMethod,
+  formatQuestionLabel,
+  summarizeAiSkipReasonsMap,
+  copyToClipboard,
+} from "../lib/reportFindings.js";
 
 const exportMenuItemStyle = {
   display: "flex",
@@ -29,10 +32,14 @@ const exportMenuItemStyle = {
   textAlign: "left",
 };
 
-// Severity ranking: blocker/error > review/warning > hint > info
-import { getSeverityRank, isAffirmativeFinding } from "../lib/reportFindings.js";
+function modalSeverityColors(severity) {
+  if (severity === "blocker" || severity === "error") return { bg: "#fee2e2", color: "#dc2626" };
+  if (severity === "review" || severity === "warning") return { bg: "#ffedd5", color: "#ea580c" };
+  if (severity === "hint" || severity === "info") return { bg: "#eff6ff", color: "#2563eb" };
+  return { bg: "#ecfdf5", color: "#16a34a" };
+}
 
-export default function ReportPage({ checkId, onToast, onBack }) {
+export default function ReportPage({ checkId, onToast }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -40,23 +47,75 @@ export default function ReportPage({ checkId, onToast, onBack }) {
   const [verifyingFinding, setVerifyingFinding] = useState(null);
   const [editingFinding, setEditingFinding] = useState(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const abortCtrlRef = useRef(null);
 
   useEffect(() => {
     setCurrentId(checkId);
   }, [checkId]);
 
-  useEffect(() => {
-    loadReportData();
+  const loadReportData = useCallback(async () => {
+    abortCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
+
+    setLoading(true);
+    setLoadError("");
+    try {
+      if (currentId === "sample-demo") {
+        setData(MOCK_SAMPLE_REPORT);
+        return;
+      }
+
+      let activeId = currentId;
+      if (!activeId) {
+        const listRes = await api("/api/checks", { signal: ctrl.signal }).catch((err) => {
+          if (err?.name === "AbortError") throw err;
+          return { checks: [] };
+        });
+        if (ctrl.signal.aborted) return;
+        activeId = (listRes.checks || [])[0]?.id;
+      }
+      if (activeId) {
+        const res = await api(`/api/checks/${activeId}/report`, { signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        setData(res);
+      } else {
+        // Không có đề nào: báo rỗng trung thực, KHÔNG dùng số liệu mẫu
+        setData(null);
+        setLoadError("Chưa có đề thi nào để lập báo cáo. Hãy tạo đề mới ở trang Kiểm tra đề.");
+      }
+    } catch (e) {
+      if (e?.name === "AbortError" || ctrl.signal.aborted) return;
+      // Lỗi API: hiện lỗi + nút thử lại, KHÔNG fallback báo cáo mẫu
+      setData(null);
+      setLoadError(e?.message || "Không tải được báo cáo. Kiểm tra mạng/server rồi thử lại.");
+    } finally {
+      if (!ctrl.signal.aborted) setLoading(false);
+    }
   }, [currentId]);
 
   useEffect(() => {
-    if (!exportOpen) return;
+    setVerifyingFinding(null);
+    setEditingFinding(null);
+    setExportOpen(false);
+    loadReportData();
+    return () => {
+      abortCtrlRef.current?.abort();
+    };
+  }, [loadReportData]);
+
+  useEffect(() => {
+    if (!exportOpen && !verifyingFinding && !editingFinding) return;
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") setExportOpen(false);
+      if (e.key === "Escape") {
+        setExportOpen(false);
+        setVerifyingFinding(null);
+        setEditingFinding(null);
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [exportOpen]);
+  }, [exportOpen, verifyingFinding, editingFinding]);
 
   // Gom findings theo câu (f.ord) — giữ đúng thứ tự xuất hiện, câu không số gom nhóm "Khác"
   // Khai báo HOOK ở đầu component TRƯỚC mọi return có điều kiện để tuân thủ React Rules of Hooks
@@ -101,38 +160,7 @@ export default function ReportPage({ checkId, onToast, onBack }) {
     return groups;
   }, [data]);
 
-  async function loadReportData() {
-    setLoading(true);
-    setLoadError("");
-    try {
-      if (currentId === "sample-demo") {
-        setData(MOCK_SAMPLE_REPORT);
-        return;
-      }
-
-      let activeId = currentId;
-      if (!activeId) {
-        const listRes = await api("/api/checks").catch(() => ({ checks: [] }));
-        activeId = (listRes.checks || [])[0]?.id;
-      }
-      if (activeId) {
-        const res = await api(`/api/checks/${activeId}/report`);
-        setData(res);
-      } else {
-        // Không có đề nào: báo rỗng trung thực, KHÔNG dùng số liệu mẫu
-        setData(null);
-        setLoadError("Chưa có đề thi nào để lập báo cáo. Hãy tạo đề mới ở trang Kiểm tra đề.");
-      }
-    } catch (e) {
-      // Lỗi API: hiện lỗi + nút thử lại, KHÔNG fallback báo cáo mẫu
-      setData(null);
-      setLoadError(e?.message || "Không tải được báo cáo. Kiểm tra mạng/server rồi thử lại.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function handleCopyMarkdown() {
+  async function handleCopyMarkdown() {
     if (!data) return;
     const c = data.check || {};
     const s = data.summary || {};
@@ -146,38 +174,86 @@ export default function ReportPage({ checkId, onToast, onBack }) {
       : (s.ok_questions ?? Math.max(0, totalQuestions - blockerCount - reviewCount));
 
     let md = `# BÁO CÁO KIỂM TRA ĐỀ — SOI ĐỀ AI\n\n`;
-    md += `- **Đề thi:** ${c.title || "Đề kiểm tra Tin học 10"}\n`;
+    if (c.status && c.status !== "done") {
+      md += `> **CẢNH BÁO:** Phiên thẩm định chưa hoàn tất hoặc bị lỗi (trạng thái: ${getCheckStatusMeta(c.status).label}) — kết quả chưa đầy đủ.\n\n`;
+    }
+    md += `- **Đề thi:** ${c.title || "Đề kiểm tra"}\n`;
     md += `- **Môn học:** ${c.subject || "Tin học"} ${c.grade ? `· Lớp ${c.grade}` : ""}\n`;
+    if (data.scope_note) md += `- **Phạm vi thẩm định:** ${data.scope_note}\n`;
     md += `- **Thời gian xuất:** ${new Date().toLocaleString("vi-VN")}\n\n`;
     md += `## THỐNG KÊ TỔNG QUAN\n`;
+    md += `- Tổng số câu hỏi: ${totalQuestions} câu\n`;
     md += `- Chưa phát hiện lỗi: ${okCount} câu\n`;
     md += `- Cần xem lại (mức Nên xem): ${reviewCount} câu\n`;
     md += `- Có dấu hiệu sai (mức Chặn lại): ${blockerCount} câu\n`;
-    if (data.ai_coverage?.cross_check?.checked) {
-      const cc = data.ai_coverage.cross_check;
-      md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${cc.disagreements + cc.mismatches + cc.partial + cc.model_errors} câu có tín hiệu lệch; ${cc.adjudicated} câu được trọng tài xem.\n`;
+    if (data.ai_coverage) {
+      md += `- Độ phủ phân tích AI: ${data.ai_coverage.ai_checked ?? 0}/${data.ai_coverage.total_questions ?? totalQuestions} câu\n`;
+      if (data.ai_coverage.cross_check?.checked) {
+        const cc = data.ai_coverage.cross_check;
+        md += `- Đối chiếu chéo 2 AI: ${cc.checked}/${data.ai_coverage.total_questions} câu; ${(cc.disagreements || 0) + (cc.mismatches || 0) + (cc.partial || 0) + (cc.model_errors || 0)} câu có tín hiệu lệch; ${cc.adjudicated || 0} câu được trọng tài xem.\n`;
+      }
     }
     md += "\n";
 
-    md += `## DANH SÁCH CHI TIẾT CẢNH BÁO\n\n`;
-
-    findingsList.forEach((f) => {
-      md += `### Câu ${f.ord}: ${f.title || (f.severity === "blocker" ? "Đáp án có thể sai" : "Cần xem lại")}\n`;
-      if (f.expected_answer || f.suggested_answer) {
-        md += `- **Đáp án dự kiến:** ${f.expected_answer || "Chưa có"}. **Giải độc lập:** ${f.suggested_answer || "Chưa có"}\n`;
+    if (data.matrix_summary) {
+      const m = data.matrix_summary;
+      const cog = m.cognitive || {};
+      md += `## MA TRẬN & PHÂN BỐ ĐỀ THI (${m.standard || "CV 7991/BGDĐT-GDTrH"})\n`;
+      md += `- Trạng thái: ${m.status === "balanced" ? "Cân đối" : `${m.warnings?.length || 0} lưu ý cấu trúc`}\n`;
+      md += `- Nhận biết: ${cog["biết"]?.pct ?? 0}% (${cog["biết"]?.count ?? 0} câu) · Thông hiểu: ${cog["hiểu"]?.pct ?? 0}% (${cog["hiểu"]?.count ?? 0} câu) · Vận dụng: ${cog["vận dụng"]?.pct ?? 0}% (${cog["vận dụng"]?.count ?? 0} câu)\n`;
+      if (m.warnings?.length) {
+        m.warnings.forEach((w) => {
+          md += `- Lưu ý: **${w.title}** — ${w.detail}\n`;
+        });
       }
-      md += `- **Lý do:** ${f.evidence}\n`;
-      if (f.source_reference) md += `- **Nguồn đối chiếu:** ${f.source_reference}\n`;
-      if (f.fix_suggestion) md += `- **Gợi ý sửa:** ${f.fix_suggestion}\n`;
-      md += `\n`;
-    });
+      md += "\n";
+    }
 
-    navigator.clipboard?.writeText?.(md);
-    onToast?.("Đã sao chép Báo cáo (Markdown) vào Clipboard!");
+    md += `## DANH SÁCH CHI TIẾT CẢNH BÁO\n\n`;
+    if (!findingsList.length) {
+      md += `_Không phát hiện vấn đề cần điều chỉnh._\n\n`;
+    } else {
+      findingsList.forEach((f) => {
+        md += `### ${formatQuestionLabel(f.ord)}: ${f.title || (f.severity === "blocker" ? "Đáp án có thể sai" : "Cần xem lại")}\n`;
+        if (f.expected_answer || f.suggested_answer) {
+          md += `- **Đáp án dự kiến:** ${f.expected_answer || "Chưa có"}. **Giải độc lập:** ${f.suggested_answer || "Chưa có"}\n`;
+        }
+        if (f.evidence) md += `- **Lý do:** ${f.evidence}\n`;
+        if (f.source_reference) md += `- **Nguồn đối chiếu:** ${f.source_reference}\n`;
+        if (f.fix_suggestion) md += `- **Gợi ý sửa:** ${f.fix_suggestion}\n`;
+        md += `\n`;
+      });
+    }
+
+    if (Array.isArray(data.citations) && data.citations.length > 0) {
+      md += `## TRÍCH DẪN SGK ĐỐI CHIẾU (${data.citations.length})\n\n`;
+      data.citations.forEach((cit) => {
+        const pageStr = cit.page != null ? ` · tr.${cit.page}${cit.page_source === "real" ? "" : " (ước lượng)"}` : "";
+        md += `- **${cit.title || "Tài liệu"}**${cit.chapter ? ` — ${cit.chapter}` : ""}${pageStr}\n`;
+        if (cit.text_source === "ocr") {
+          md += `  - _Lưu ý: Nội dung lấy từ bản OCR, có thể sai chính tả._\n`;
+        }
+        if (cit.content) {
+          md += `  > ${String(cit.content).replace(/\r?\n/g, "\n  > ")}\n`;
+        }
+      });
+      md += "\n";
+    }
+
+    const res = await copyToClipboard(md);
+    if (res.ok) {
+      onToast?.("Đã sao chép Báo cáo (Markdown) vào Clipboard!");
+    } else {
+      onToast?.(res.error || "Không thể sao chép Báo cáo vào Clipboard.");
+    }
   }
 
   async function handleExportWord() {
     if (!data) return;
+    if (data.check?.status && data.check.status !== "done") {
+      onToast?.("Phiên thẩm định chưa hoàn tất nên không thể xuất biên bản phê duyệt chính thức.");
+      return;
+    }
     try {
       // Nạp động: thư viện DOCX chỉ tải khi người dùng thực sự bấm xuất.
       const { downloadReportDocx } = await import("../lib/exportDocx.js");
@@ -190,7 +266,12 @@ export default function ReportPage({ checkId, onToast, onBack }) {
       onToast?.("Không xuất được file Word: " + (e?.message || e));
     }
   }
+
   function handleExportPDF() {
+    if (data?.check?.status && data.check.status !== "done") {
+      onToast?.("Phiên thẩm định chưa hoàn tất nên không thể in biên bản phê duyệt chính thức.");
+      return;
+    }
     onToast?.("Đang chuẩn bị trang in / xuất PDF...");
     setTimeout(() => {
       window.print();
@@ -219,7 +300,8 @@ export default function ReportPage({ checkId, onToast, onBack }) {
   const activeData = data;
   const check = activeData.check || {};
   const summary = activeData.summary || {};
-  const findings = activeData.findings || [];
+  const isIncompleteCheck = Boolean(check.status && check.status !== "done");
+  const statusMeta = getCheckStatusMeta(check.status);
 
   // Compute stat counts — ưu tiên lấy từ question_stats (đồng bộ cùng nguồn)
   const qs = summary.question_stats || null;
@@ -241,6 +323,7 @@ export default function ReportPage({ checkId, onToast, onBack }) {
   const okCount = Math.max(0, totalQuestions - blockerCount - reviewCount);
 
   const hasWarnings = (reviewCount + blockerCount) > 0;
+  const aiSkipItems = summarizeAiSkipReasonsMap(activeData.ai_coverage?.skip_reasons);
 
   return (
     <div className="spec-container" style={{ maxWidth: 880 }}>
@@ -275,22 +358,32 @@ export default function ReportPage({ checkId, onToast, onBack }) {
                 style={{
                   position: "absolute", right: 0, top: "calc(100% + 6px)", zIndex: 999,
                   background: "#fff", border: "1px solid #e2e8f0", borderRadius: 10,
-                  boxShadow: "0 10px 30px rgba(0,0,0,0.12)", minWidth: 220, overflow: "hidden",
+                  boxShadow: "0 10px 30px rgba(0,0,0,0.12)", minWidth: 240, overflow: "hidden",
                 }}
               >
                 <button
+                  disabled={isIncompleteCheck}
                   onClick={() => { setExportOpen(false); handleExportWord(); }}
-                  title="Xuất file Word (.docx) cho tổ chuyên môn"
-                  style={exportMenuItemStyle}
+                  title={isIncompleteCheck ? "Không thể xuất biên bản phê duyệt khi phiên thẩm định chưa hoàn tất" : "Xuất file Word (.docx) cho tổ chuyên môn"}
+                  style={{
+                    ...exportMenuItemStyle,
+                    opacity: isIncompleteCheck ? 0.5 : 1,
+                    cursor: isIncompleteCheck ? "not-allowed" : "pointer",
+                  }}
                 >
-                  <span>📄 Xuất Word (.docx)</span>
+                  <span>📄 Xuất Word (.docx){isIncompleteCheck ? " (Chưa hoàn tất)" : ""}</span>
                 </button>
                 <button
+                  disabled={isIncompleteCheck}
                   onClick={() => { setExportOpen(false); handleExportPDF(); }}
-                  title="Xuất PDF hoặc In biên bản duyệt đề"
-                  style={exportMenuItemStyle}
+                  title={isIncompleteCheck ? "Không thể in biên bản phê duyệt khi phiên thẩm định chưa hoàn tất" : "Xuất PDF hoặc In biên bản duyệt đề"}
+                  style={{
+                    ...exportMenuItemStyle,
+                    opacity: isIncompleteCheck ? 0.5 : 1,
+                    cursor: isIncompleteCheck ? "not-allowed" : "pointer",
+                  }}
                 >
-                  <span>🖨️ In / Xuất PDF</span>
+                  <span>🖨️ In / Xuất PDF{isIncompleteCheck ? " (Chưa hoàn tất)" : ""}</span>
                 </button>
                 <button
                   onClick={() => { setExportOpen(false); handleCopyMarkdown(); }}
@@ -305,7 +398,7 @@ export default function ReportPage({ checkId, onToast, onBack }) {
         </div>
       </div>
 
-      {/* Main Elevated Report Card (Exact Screenshot Match) */}
+      {/* Main Elevated Report Card */}
       <div className="spec-card report-spec-card">
         {/* Official Header for Print / PDF Export */}
         <div className="print-only" style={{ marginBottom: 24, textAlign: "center" }}>
@@ -328,6 +421,10 @@ export default function ReportPage({ checkId, onToast, onBack }) {
           </h2>
           <div style={{ fontSize: 12, fontStyle: "italic", color: "#444" }}>
             (Theo Chương trình GDPT 2018 - Định dạng cấu trúc trắc nghiệm mới)
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 600, marginTop: 8, color: "#111" }}>
+            {check.title || `Đề kiểm tra ${check.subject || "Tin học"}`}
+            {check.grade ? ` · Khối ${check.grade}` : ""} · Tổng số: {totalQuestions} câu
           </div>
         </div>
 
@@ -356,7 +453,7 @@ export default function ReportPage({ checkId, onToast, onBack }) {
               Báo cáo Phản biện Chéo Đề thi
             </h1>
             <div style={{ fontSize: "14.5px", color: "#6b7280", fontWeight: 500 }}>
-              {check.title ? `${check.title} · ${summary.total_questions ?? 0} câu` : `Đề kiểm tra ${check.subject || "Tin học"} ${check.grade || "10"} · ${summary.total_questions ?? 0} câu`} · Trợ lý phản biện chéo hỗ trợ giáo viên
+              {check.title ? `${check.title} · ${totalQuestions} câu` : `Đề kiểm tra ${check.subject || "Tin học"} ${check.grade || ""} · ${totalQuestions} câu`} · Trợ lý phản biện chéo hỗ trợ giáo viên
               {activeData.ai_coverage?.cross_check?.checked
                 ? ` · Đã đối chiếu chéo ${activeData.ai_coverage.cross_check.checked}/${activeData.ai_coverage.total_questions} câu`
                 : ""}
@@ -365,8 +462,21 @@ export default function ReportPage({ checkId, onToast, onBack }) {
 
           {/* Right Action Badge */}
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}>
-            {/* Warning / OK Badge */}
-            {hasWarnings ? (
+            {isIncompleteCheck ? (
+              <div
+                style={{
+                  padding: "4px 14px",
+                  borderRadius: 9999,
+                  background: statusMeta.bg,
+                  color: statusMeta.color,
+                  border: `1px solid ${statusMeta.border}`,
+                  fontSize: "12.5px",
+                  fontWeight: 700,
+                }}
+              >
+                ⚠ {statusMeta.label}
+              </div>
+            ) : hasWarnings ? (
               <div
                 style={{
                   padding: "4px 14px",
@@ -396,6 +506,79 @@ export default function ReportPage({ checkId, onToast, onBack }) {
             )}
           </div>
         </div>
+
+        {/* Cảnh báo báo cáo mẫu */}
+        {activeData.is_sample && (
+          <div className="sample-warning">
+            <strong>BÁO CÁO MẪU — DỮ LIỆU GIẢ.</strong> Dùng để xem giao diện. Không phải kết quả kiểm tra thật, các trích dẫn trong báo cáo này không lấy từ sách nào.
+          </div>
+        )}
+
+        {/* Cảnh báo phiên thẩm định chưa hoàn tất / thất bại */}
+        {isIncompleteCheck && (
+          <div
+            style={{
+              marginBottom: 16,
+              padding: "12px 14px",
+              borderRadius: 10,
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              color: "#991b1b",
+              fontSize: 13,
+              lineHeight: 1.55,
+              fontWeight: 600,
+            }}
+          >
+            ⚠️ Phiên thẩm định chưa hoàn tất hoặc bị lỗi (trạng thái: {statusMeta.label}) — kết quả chưa đầy đủ và KHÔNG dùng để phê duyệt đề thi chính thức. Thầy/Cô vui lòng chạy lại thẩm định.
+          </div>
+        )}
+
+        {/* Phạm vi thẩm định & Độ phủ AI */}
+        {(activeData.scope_note || activeData.ai_coverage) && (
+          <div
+            style={{
+              marginBottom: 16,
+              padding: "12px 14px",
+              borderRadius: 10,
+              border: "1px solid #e2e8f0",
+              background: "#f8fafc",
+              fontSize: 12.5,
+              color: "#334155",
+              lineHeight: 1.55,
+            }}
+          >
+            {activeData.scope_note && (
+              <div style={{ marginBottom: activeData.ai_coverage ? 6 : 0 }}>
+                <strong>Phạm vi thẩm định:</strong> {activeData.scope_note}
+              </div>
+            )}
+            {activeData.ai_coverage && (
+              <div>
+                <strong>Độ phủ phân tích AI:</strong>{" "}
+                {activeData.ai_coverage.ai_checked ?? 0}/{activeData.ai_coverage.total_questions ?? totalQuestions} câu đã kiểm tra AI
+                {activeData.ai_coverage.ai_skipped > 0 ? ` (${activeData.ai_coverage.ai_skipped} câu chưa dùng AI)` : ""}
+                {activeData.ai_coverage.cross_check?.checked > 0 && (
+                  <>
+                    {" · "}
+                    <strong>Đối chiếu chéo 2 AI:</strong> {activeData.ai_coverage.cross_check.checked}/{activeData.ai_coverage.total_questions} câu
+                    {activeData.ai_coverage.cross_check.adjudicated > 0
+                      ? ` (${activeData.ai_coverage.cross_check.adjudicated} câu có trọng tài xem)`
+                      : ""}
+                  </>
+                )}
+              </div>
+            )}
+            {aiSkipItems.length > 0 && (
+              <ul style={{ margin: "6px 0 0 18px", padding: 0, color: "#92400e" }}>
+                {aiSkipItems.map((item) => (
+                  <li key={item.code}>
+                    <strong>{item.count} câu:</strong> {item.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         {/* Ma trận & Cấu trúc toàn đề (CV 7991/BGDĐT-GDTrH) */}
         {activeData?.matrix_summary && (() => {
@@ -562,7 +745,7 @@ export default function ReportPage({ checkId, onToast, onBack }) {
               Trích dẫn SGK đối chiếu ({data.citations.length})
             </div>
             {data.citations.map((cit, idx) => (
-              <CitationBox key={cit.id || `${cit.textbook_id}-${cit.ord ?? idx}`} c={cit} />
+              <CitationBox key={getCitationKey(cit, idx)} c={cit} />
             ))}
           </div>
         )}
@@ -596,112 +779,129 @@ export default function ReportPage({ checkId, onToast, onBack }) {
       </div>
 
       {/* Modal 1: Xem cách kiểm chứng */}
-      {verifyingFinding && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.4)",
-            backdropFilter: "blur(4px)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 1000,
-            padding: 20,
-          }}
-          onClick={() => setVerifyingFinding(null)}
-        >
+      {verifyingFinding && (() => {
+        const badgeStyle = modalSeverityColors(verifyingFinding.severity);
+        const showAiBanner = isLlmVerificationMethod(verifyingFinding.verification_method);
+        return (
           <div
-            className="spec-card"
             style={{
-              maxWidth: 580,
-              width: "100%",
-              padding: 28,
-              margin: 0,
-              boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.4)",
+              backdropFilter: "blur(4px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+              padding: 20,
             }}
-            onClick={(e) => e.stopPropagation()}
+            onClick={() => setVerifyingFinding(null)}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span
-                  style={{
-                    padding: "3px 10px",
-                    borderRadius: 9999,
-                    background: verifyingFinding.severity === "blocker" ? "#fee2e2" : "#ffedd5",
-                    color: verifyingFinding.severity === "blocker" ? "#dc2626" : "#ea580c",
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                  }}
-                >
-                  Câu {verifyingFinding.ord}
-                </span>
-                <h3 style={{ fontSize: 17, fontWeight: 800, color: "#111827" }}>
-                  Phương pháp kiểm chứng
-                </h3>
-              </div>
-              <button
-                onClick={() => setVerifyingFinding(null)}
-                style={{ background: "none", border: "none", fontSize: 18, color: "#6b7280", cursor: "pointer" }}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: 14, color: "#374151" }}>
-              {/* Box giải thích cơ chế giải mù độc lập */}
-              <div
-                style={{
-                  background: "#f0fdf4",
-                  border: "1px solid #bbf7d0",
-                  borderRadius: 10,
-                  padding: "12px 14px",
-                  fontSize: "12.5px",
-                  color: "#166534",
-                  lineHeight: 1.55,
-                }}
-              >
-                <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
-                  <span>🛡️ Cơ chế Giải Mù Độc Lập & Hạn Chế Tối Đa Ảo Giác AI:</span>
+            <div
+              className="spec-card"
+              style={{
+                maxWidth: 580,
+                width: "100%",
+                maxHeight: "90vh",
+                overflowY: "auto",
+                padding: 28,
+                margin: 0,
+                boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span
+                    style={{
+                      padding: "3px 10px",
+                      borderRadius: 9999,
+                      background: badgeStyle.bg,
+                      color: badgeStyle.color,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                    }}
+                  >
+                    {formatQuestionLabel(verifyingFinding.ord)}
+                  </span>
+                  <h3 style={{ fontSize: 17, fontWeight: 800, color: "#111827" }}>
+                    Phương pháp kiểm chứng
+                  </h3>
                 </div>
-                AI tự động giải bài độc lập mà <strong>không đọc trước đáp án</strong> của giáo viên, loại trừ thiên kiến xác nhận và hạn chế tối đa ảo giác AI qua sandbox logic. Thầy/Cô giữ toàn quyền phán quyết chuyên môn.
+                <button
+                  type="button"
+                  onClick={() => setVerifyingFinding(null)}
+                  style={{ background: "none", border: "none", fontSize: 18, color: "#6b7280", cursor: "pointer" }}
+                >
+                  ✕
+                </button>
               </div>
 
-              <div style={{ padding: 12, background: "#f8fafc", borderRadius: 10, border: "1px solid #e2e8f0" }}>
-                <strong>Thuật toán thực thi:</strong>
-                <p style={{ marginTop: 4, color: "#0284c7", fontWeight: 600 }}>
-                  {verifyingFinding.verification_method || "Solver Sandbox độc lập + Heuristic Engine"}
-                </p>
-              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: 14, color: "#374151" }}>
+                {/* Box giải thích cơ chế giải mù độc lập — chỉ hiện khi phát hiện đến từ AI (llm-suggest) */}
+                {showAiBanner && (
+                  <div
+                    style={{
+                      background: "#f0fdf4",
+                      border: "1px solid #bbf7d0",
+                      borderRadius: 10,
+                      padding: "12px 14px",
+                      fontSize: "12.5px",
+                      color: "#166534",
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
+                      <span>🛡️ Cơ chế Giải Mù Độc Lập &amp; Hạn Chế Tối Đa Ảo Giác AI:</span>
+                    </div>
+                    AI tự động giải bài độc lập mà <strong>không đọc trước đáp án</strong> của giáo viên, loại trừ thiên kiến xác nhận và hạn chế tối đa ảo giác AI. Thầy/Cô giữ toàn quyền phán quyết chuyên môn.
+                  </div>
+                )}
 
-              <div>
-                <strong>Dẫn chứng đối chiếu:</strong>
-                <p style={{ marginTop: 4, color: "#4b5563", lineHeight: 1.6 }}>
-                  {verifyingFinding.evidence}
-                </p>
-              </div>
-
-              {verifyingFinding.fix_suggestion && (
-                <div style={{ padding: 12, background: "#ecfdf5", borderRadius: 10, border: "1px solid #a7f3d0" }}>
-                  <strong style={{ color: "#065f46" }}>Khuyến nghị sư phạm:</strong>
-                  <p style={{ marginTop: 4, color: "#047857", lineHeight: 1.6 }}>
-                    {verifyingFinding.fix_suggestion}
+                <div style={{ padding: 12, background: "#f8fafc", borderRadius: 10, border: "1px solid #e2e8f0" }}>
+                  <strong>Phương thức đối chiếu:</strong>
+                  <p style={{ marginTop: 4, color: "#0284c7", fontWeight: 600 }}>
+                    {getVerificationMethodLabel(verifyingFinding.verification_method)}
                   </p>
                 </div>
-              )}
-            </div>
 
-            <div style={{ marginTop: 20, textAlign: "right" }}>
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => setVerifyingFinding(null)}
-              >
-                Đã hiểu
-              </button>
+                <div>
+                  <strong>Dẫn chứng đối chiếu:</strong>
+                  <p style={{ marginTop: 4, color: "#4b5563", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
+                    {verifyingFinding.evidence || "Không có dẫn chứng bổ sung."}
+                  </p>
+                </div>
+
+                {verifyingFinding.source_reference && (
+                  <div style={{ padding: 10, background: "#f8fafc", borderRadius: 8, border: "1px solid #e2e8f0", fontSize: 13 }}>
+                    <strong>Nguồn đối chiếu:</strong>{" "}
+                    <span style={{ color: "#334155", whiteSpace: "pre-wrap" }}>{verifyingFinding.source_reference}</span>
+                  </div>
+                )}
+
+                {verifyingFinding.fix_suggestion && (
+                  <div style={{ padding: 12, background: "#ecfdf5", borderRadius: 10, border: "1px solid #a7f3d0" }}>
+                    <strong style={{ color: "#065f46" }}>Khuyến nghị sư phạm:</strong>
+                    <p style={{ marginTop: 4, color: "#047857", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>
+                      {verifyingFinding.fix_suggestion}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ marginTop: 20, textAlign: "right" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setVerifyingFinding(null)}
+                >
+                  Đã hiểu
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal 2: Sửa đề */}
       {editingFinding && (
@@ -724,6 +924,8 @@ export default function ReportPage({ checkId, onToast, onBack }) {
             style={{
               maxWidth: 580,
               width: "100%",
+              maxHeight: "90vh",
+              overflowY: "auto",
               padding: 28,
               margin: 0,
               boxShadow: "0 25px 50px -12px rgba(0,0,0,0.25)",
@@ -742,13 +944,14 @@ export default function ReportPage({ checkId, onToast, onBack }) {
                     fontWeight: 700,
                   }}
                 >
-                  Câu {editingFinding.ord}
+                  {formatQuestionLabel(editingFinding.ord)}
                 </span>
                 <h3 style={{ fontSize: 17, fontWeight: 800, color: "#111827" }}>
                   Trợ lý sửa đề thi
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setEditingFinding(null)}
                 style={{ background: "none", border: "none", fontSize: 18, color: "#6b7280", cursor: "pointer" }}
               >
@@ -769,6 +972,7 @@ export default function ReportPage({ checkId, onToast, onBack }) {
                     fontSize: 14,
                     color: "#1e293b",
                     lineHeight: 1.6,
+                    whiteSpace: "pre-wrap",
                   }}
                 >
                   {editingFinding.fix_suggestion || "Đổi đáp án đúng hoặc bổ sung ngữ cảnh chuẩn cho câu hỏi."}
@@ -777,18 +981,24 @@ export default function ReportPage({ checkId, onToast, onBack }) {
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 10 }}>
                 <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => setEditingFinding(null)}
                 >
                   Đóng
                 </button>
                 <button
+                  type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() => {
+                  onClick={async () => {
                     const fallbackFix = editingFinding.fix_suggestion || "Đổi đáp án đúng hoặc bổ sung ngữ cảnh chuẩn cho câu hỏi.";
-                    navigator.clipboard?.writeText?.(fallbackFix);
-                    onToast?.("Đã sao chép gợi ý sửa!");
-                    setEditingFinding(null);
+                    const res = await copyToClipboard(fallbackFix);
+                    if (res.ok) {
+                      onToast?.("Đã sao chép gợi ý sửa!");
+                      setEditingFinding(null);
+                    } else {
+                      onToast?.(res.error || "Không thể sao chép gợi ý sửa.");
+                    }
                   }}
                 >
                   <IconCopy size={14} />

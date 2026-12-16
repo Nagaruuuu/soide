@@ -31,6 +31,8 @@ logs/
 *.log
 scratch*
 *.scratch.*
+__pycache__/
+*.pyc
 
 # OCR cache (sinh ra lại được, theo sha256 file) + gói ngôn ngữ Tesseract tải về
 # Xem PLAN-CODE.md mục "Cài OCR" để tạo lại hai thư mục này.

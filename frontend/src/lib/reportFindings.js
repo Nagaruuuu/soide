@@ -37,6 +37,31 @@ export function matchesSeverityFilter(q, filter) {
   return bucket === filter;
 }
 
+export function formatCompactAnswerBadge(ans) {
+  if (ans == null) return null;
+  const trimmed = String(ans).replace(/\s+/g, " ").trim();
+  if (!trimmed || trimmed.length > 14) return null;
+  return trimmed;
+}
+
+export function matchesQuestionSearch(q, rawQuery) {
+  const query = String(rawQuery || "").trim().toLowerCase();
+  if (!query) return true;
+  const numMatch = query.match(/^(?:câu|cau)?\s*(\d+(?:\.\d+)?)$/);
+  if (numMatch && String(q?.ord ?? "") === numMatch[1]) return true;
+  const haystack = [
+    q?.ord != null ? `câu ${q.ord} cau ${q.ord}` : "",
+    q?.content || "",
+    q?.opt_a || "",
+    q?.opt_b || "",
+    q?.opt_c || "",
+    q?.opt_d || "",
+    q?.expected_answer || "",
+    ...(q?.findings || []).map((f) => `${f?.evidence || ""} ${f?.title || ""} ${f?.fix_suggestion || ""}`),
+  ].join(" ").toLowerCase();
+  return haystack.includes(query);
+}
+
 export const CATEGORY_LABELS = {
   ok: "Đánh giá sơ bộ",
   on: "Đánh giá sơ bộ",

@@ -868,6 +868,37 @@ textarea:focus-visible {
   border-color: var(--border-strong);
 }
 
+.compact-ans-badge {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 520px) {
+  .question-compact-row {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .compact-ans-badge {
+    display: none;
+  }
+}
+
+.extract-preview-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
 .question-num {
   display: inline-flex;
   align-items: center;

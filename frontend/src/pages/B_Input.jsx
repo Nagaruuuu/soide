@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useRef } from "react";
-import { api, extractFile, runCheckAsync, getCheckJob, listTextbooks, uploadTextbook, getTextbookJob, deleteTextbook } from "../lib/api.js";
-import CheckResultsPanel from "../components/CheckResultsPanel.jsx";
+import React, { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { api, extractFile, previewExam, runCheckAsync, getCheckJob, listTextbooks, uploadTextbook, getTextbookJob, deleteTextbook } from "../lib/api.js";
 import {
   IconUpload,
   IconFileText,
@@ -11,8 +10,12 @@ import {
   IconTrash,
   IconLock,
   IconX,
+  IconEye,
+  IconAlertTriangle,
 } from "../components/Icons.jsx";
 import { getQuestionBucket, getDefaultSeverityFilter } from "../lib/reportFindings.js";
+
+const CheckResultsPanel = lazy(() => import("../components/CheckResultsPanel.jsx"));
 
 function sleepWithAbort(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -101,6 +104,8 @@ function computeInitialFilter(data) {
 export default function CheckExamPage({
   onDone,
   currentCheckId,
+  fromHistory = false,
+  onBackToHistory,
   onClearCheck,
   user,
   authRequired = false,
@@ -118,6 +123,8 @@ export default function CheckExamPage({
   const [fileText, setFileText] = useState("");
   const [uploadedFileName, setUploadedFileName] = useState("");
   const [uploadedFileInfo, setUploadedFileInfo] = useState("");
+  const [filePreviewCount, setFilePreviewCount] = useState(null);
+  const [showFilePreview, setShowFilePreview] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -136,6 +143,9 @@ export default function CheckExamPage({
   const [resultsData, setResultsData] = useState(null);
   const [reportData, setReportData] = useState(null);
   const [loadingResults, setLoadingResults] = useState(false);
+  const [loadResultsError, setLoadResultsError] = useState("");
+  const [rerunning, setRerunning] = useState(false);
+  const [rerunStatus, setRerunStatus] = useState("");
   const [severityFilter, setSeverityFilter] = useState("all");
 
   const abortCtrlRef = useRef(null);
@@ -169,6 +179,9 @@ export default function CheckExamPage({
       setResultsData(null);
       setReportData(null);
       setLoadingResults(false);
+      setLoadResultsError("");
+      setRerunning(false);
+      setRerunStatus("");
     }
   }, [currentCheckId]);
 
@@ -258,6 +271,7 @@ export default function CheckExamPage({
     resultsAbortRef.current = ctrl;
     const reqId = ++resultsReqIdRef.current;
     setLoadingResults(true);
+    setLoadResultsError("");
     setResultsData(null);
     setReportData(null);
     setErrorMsg("");
@@ -274,7 +288,7 @@ export default function CheckExamPage({
       if (err?.name === "AbortError" || ctrl.signal.aborted || reqId !== resultsReqIdRef.current) return;
       setResultsData(null);
       setReportData(null);
-      setErrorMsg(err?.message || "Không tải được kết quả kiểm tra.");
+      setLoadResultsError(err?.message || "Không tải được kết quả kiểm tra.");
     } finally {
       if (!ctrl.signal.aborted && reqId === resultsReqIdRef.current) {
         setLoadingResults(false);
@@ -290,21 +304,33 @@ export default function CheckExamPage({
     const reqId = ++fileReqIdRef.current;
     setUploadedFileName(file.name);
     setUploadedFileInfo("");
+    setFilePreviewCount(null);
+    setShowFilePreview(false);
     setFileText("");
     setErrorMsg("");
     setExtracting(true);
     try {
       const out = await extractFile(file, { signal: ctrl.signal });
       if (ctrl.signal.aborted || reqId !== fileReqIdRef.current) return;
-      setFileText(out.text || "");
+      const extracted = out.text || "";
+      setFileText(extracted);
+      const preview = extracted.trim()
+        ? await previewExam(extracted.slice(0, MAX_PASTE_CHARS), { signal: ctrl.signal }).catch(() => null)
+        : null;
+      if (ctrl.signal.aborted || reqId !== fileReqIdRef.current) return;
+      const count = Array.isArray(preview?.questions) ? preview.questions.length : null;
+      setFilePreviewCount(count);
       const parts = [out.fileType?.toUpperCase()];
       if (out.pageCount) parts.push(`${out.pageCount} trang`);
+      if (count != null) parts.push(`Đã nhận diện ${count} câu`);
       setUploadedFileInfo(parts.filter(Boolean).join(" · ") + (out.warnings?.length ? ` — ${out.warnings.join(" ")}` : ""));
     } catch (err) {
       if (err?.name === "AbortError" || ctrl.signal.aborted || reqId !== fileReqIdRef.current) return;
       setUploadedFileName("");
       setFileText("");
       setUploadedFileInfo("");
+      setFilePreviewCount(null);
+      setShowFilePreview(false);
       setErrorMsg(err.message + (err.code ? ` [${err.code}]` : ""));
     } finally {
       if (!ctrl.signal.aborted && reqId === fileReqIdRef.current) {
@@ -319,6 +345,8 @@ export default function CheckExamPage({
     setExtracting(false);
     setUploadedFileName("");
     setUploadedFileInfo("");
+    setFilePreviewCount(null);
+    setShowFilePreview(false);
     setFileText("");
   }
 
@@ -448,6 +476,54 @@ export default function CheckExamPage({
     }
   }
 
+  async function handleRerunCheck(checkId) {
+    if (!checkId || rerunning) return;
+    const signal = abortCtrlRef.current?.signal;
+    setRerunning(true);
+    setRerunStatus("Đang khởi động lại...");
+    try {
+      const { job_id } = await runCheckAsync(checkId, {}, { signal });
+      if (signal?.aborted) return;
+      const deadline = Date.now() + 15 * 60 * 1000;
+      let pollMs = 1000;
+      for (;;) {
+        await sleepWithAbort(pollMs, signal);
+        let job;
+        try {
+          job = await getCheckJob(job_id, { signal });
+          pollMs = 1000;
+        } catch (pollErr) {
+          if (pollErr?.status === 429 || pollErr?.retryable) {
+            pollMs = Math.min(5000, Math.round(pollMs * 1.5));
+            if (Date.now() > deadline) throw new Error("Quá thời gian xử lý (15 phút).");
+            continue;
+          }
+          throw pollErr;
+        }
+        if (job.status === "done") break;
+        if (job.status === "error") {
+          throw new Error(job.message_vi || "Chạy lại thẩm định thất bại.");
+        }
+        const p = Number(job.progress || 0);
+        setRerunStatus(`${job.stage || "Đang xử lý"} (${p}%)`);
+        if (Date.now() > deadline) throw new Error("Quá thời gian xử lý (15 phút).");
+      }
+      await loadExamWorkspace(checkId);
+      onDone?.(checkId);
+    } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted) return;
+      if (err.status === 402 || err.code === "QUOTA_EXCEEDED" || err.code === "PREMIUM_REQUIRED") {
+        onRequireUpgrade?.(err.message);
+      }
+      onToast?.(err?.message || "Không thể chạy lại thẩm định.");
+    } finally {
+      if (!signal?.aborted) {
+        setRerunning(false);
+        setRerunStatus("");
+      }
+    }
+  }
+
   if (loadingResults) {
     return (
       <div className="page-shell-wide">
@@ -457,24 +533,69 @@ export default function CheckExamPage({
     );
   }
 
+  if (currentCheckId && loadResultsError && !resultsData) {
+    return (
+      <div className="page-shell">
+        <div className="surface-card surface-card-pad" style={{ textAlign: "center", padding: "36px 24px" }}>
+          <div style={{ color: "var(--sev-blocker-solid)", marginBottom: 10, display: "inline-flex" }}>
+            <IconAlertTriangle size={24} />
+          </div>
+          <div style={{ fontSize: 15.5, fontWeight: 700, color: "var(--ink-primary)", marginBottom: 6 }}>
+            {loadResultsError}
+          </div>
+          <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => loadExamWorkspace(currentCheckId)}>
+              Thử tải lại
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setLoadResultsError("");
+                onClearCheck?.();
+              }}
+            >
+              Quay lại nhập đề
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (resultsData && resultsData.questions) {
     return (
-      <CheckResultsPanel
-        resultsData={resultsData}
-        reportData={reportData}
-        severityFilter={severityFilter}
-        onSeverityFilter={setSeverityFilter}
-        onReview={handleReview}
-        onToast={onToast}
-        onReset={() => {
-          setResultsData(null);
-          setReportData(null);
-          handleClearSelectedFile();
-          setSeverityFilter("all");
-          setErrorMsg("");
-          onClearCheck?.();
-        }}
-      />
+      <Suspense
+        fallback={
+          <div className="page-shell-wide">
+            <div className="skeleton" style={{ height: 110, marginBottom: 14 }} />
+            <div className="skeleton" style={{ height: 320 }} />
+          </div>
+        }
+      >
+        <CheckResultsPanel
+          resultsData={resultsData}
+          reportData={reportData}
+          severityFilter={severityFilter}
+          onSeverityFilter={setSeverityFilter}
+          onReview={handleReview}
+          onRerun={handleRerunCheck}
+          rerunning={rerunning}
+          rerunStatus={rerunStatus}
+          fromHistory={fromHistory}
+          onBackToHistory={onBackToHistory}
+          onToast={onToast}
+          onReset={() => {
+            setResultsData(null);
+            setReportData(null);
+            setLoadResultsError("");
+            handleClearSelectedFile();
+            setSeverityFilter("all");
+            setErrorMsg("");
+            onClearCheck?.();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -578,15 +699,58 @@ export default function CheckExamPage({
             </label>
 
             {uploadedFileName && (
-              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-danger-ghost btn-xs"
-                  onClick={handleClearSelectedFile}
-                >
-                  <IconX size={13} />
-                  <span>Bỏ chọn tệp</span>
-                </button>
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    {fileText && !extracting && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => setShowFilePreview((v) => !v)}
+                        >
+                          <IconEye size={13} />
+                          <span>{showFilePreview ? "Ẩn nội dung" : "Xem nhanh nội dung"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => {
+                            setExamText(fileText);
+                            setMode("text");
+                            setShowFilePreview(false);
+                          }}
+                        >
+                          <span>Chỉnh sửa văn bản</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost btn-xs"
+                    onClick={handleClearSelectedFile}
+                  >
+                    <IconX size={13} />
+                    <span>Bỏ chọn tệp</span>
+                  </button>
+                </div>
+
+                {filePreviewCount === 0 && !extracting && (
+                  <div className="notice-banner notice-warning" style={{ marginTop: 8, marginBottom: 0, padding: "8px 12px", fontSize: 12.5 }}>
+                    <IconAlertTriangle size={15} />
+                    <span>
+                      Chưa tách được câu hỏi rõ ràng từ tệp này. Thầy/Cô có thể bấm "Xem nhanh nội dung" hoặc "Chỉnh sửa văn bản" trước khi kiểm tra.
+                    </span>
+                  </div>
+                )}
+
+                {showFilePreview && fileText && (
+                  <div className="extract-preview-box">
+                    {fileText.slice(0, 3000)}
+                    {fileText.length > 3000 ? "\n… (đã rút gọn phần hiển thị xem trước)" : ""}
+                  </div>
+                )}
               </div>
             )}
           </div>

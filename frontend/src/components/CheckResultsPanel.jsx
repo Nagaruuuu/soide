@@ -14,10 +14,15 @@ import {
   IconCheck,
   IconX,
   IconBarChart,
+  IconArrowLeft,
+  IconRefresh,
+  IconSearch,
 } from "./Icons.jsx";
 import {
   getQuestionBucket,
   matchesSeverityFilter,
+  formatCompactAnswerBadge,
+  matchesQuestionSearch,
   getFindingLabel,
   getSeverityLabel,
   getSeverityRank,
@@ -87,6 +92,11 @@ export default function CheckResultsPanel({
   severityFilter,
   onSeverityFilter,
   onReview,
+  onRerun,
+  rerunning = false,
+  rerunStatus = "",
+  fromHistory = false,
+  onBackToHistory,
   onReset,
   onToast,
 }) {
@@ -94,12 +104,14 @@ export default function CheckResultsPanel({
   const [exportOpen, setExportOpen] = useState(false);
   const [expandedOkIds, setExpandedOkIds] = useState({});
   const [showReportCitations, setShowReportCitations] = useState(false);
+  const [questionQuery, setQuestionQuery] = useState("");
 
   useEffect(() => {
     setSubView("questions");
     setExportOpen(false);
     setExpandedOkIds({});
     setShowReportCitations(false);
+    setQuestionQuery("");
   }, [resultsData?.check?.id]);
 
   useEffect(() => {
@@ -177,7 +189,9 @@ export default function CheckResultsPanel({
   const statusMeta = getCheckStatusMeta(check.status);
   const crossChecked = questions.filter((q) => q.ai_cross_check).length;
   const skipBanners = summarizeAiSkipReasons(questions);
-  const filteredQuestions = questions.filter((q) => matchesSeverityFilter(q, severityFilter));
+  const filteredQuestions = questions.filter(
+    (q) => matchesSeverityFilter(q, severityFilter) && matchesQuestionSearch(q, questionQuery)
+  );
   const hasRealWarnings = counts.blocker + counts.review > 0;
 
   async function handleExportWord() {
@@ -224,6 +238,15 @@ export default function CheckResultsPanel({
 
   return (
     <div className="page-shell-wide">
+      {fromHistory && onBackToHistory && (
+        <div className="no-print" style={{ marginBottom: 10 }}>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={onBackToHistory}>
+            <IconArrowLeft size={14} />
+            <span>Quay lại Lịch sử</span>
+          </button>
+        </div>
+      )}
+
       {/* Header bar */}
       <div className="workspace-header no-print">
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -315,11 +338,24 @@ export default function CheckResultsPanel({
 
       {/* Incomplete / AI coverage notices */}
       {isIncompleteCheck && (
-        <div className="notice-banner notice-danger no-print">
-          <IconAlertTriangle size={16} />
-          <div>
-            Phiên kiểm tra chưa hoàn tất ({statusMeta.label}) — kết quả chưa đầy đủ và không dùng để phê duyệt đề thi. Vui lòng chạy lại.
+        <div className="notice-banner notice-danger no-print" style={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10, flex: 1, minWidth: 220 }}>
+            <IconAlertTriangle size={16} />
+            <div>
+              Phiên kiểm tra chưa hoàn tất ({statusMeta.label}) — kết quả chưa đầy đủ và không dùng để phê duyệt đề thi.
+            </div>
           </div>
+          {onRerun && check.id && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={rerunning}
+              onClick={() => onRerun(check.id)}
+            >
+              <IconRefresh size={13} />
+              <span>{rerunning ? (rerunStatus || "Đang chạy lại...") : "Chạy lại thẩm định"}</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -449,20 +485,52 @@ export default function CheckResultsPanel({
           </button>
         </div>
 
-        {subView === "questions" && severityFilter !== "all" && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--ink-secondary)" }}>
-            <span>
-              Đang hiển thị <strong>{filteredQuestions.length}</strong>/{questions.length} câu
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => onSeverityFilter("all")}
-            >
-              Xem tất cả
-            </button>
-          </div>
-        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {subView === "questions" && questions.length > 10 && (
+            <div style={{ position: "relative", width: 210 }}>
+              <span
+                style={{
+                  position: "absolute",
+                  left: 10,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  color: "var(--ink-muted)",
+                  display: "inline-flex",
+                  pointerEvents: "none",
+                }}
+              >
+                <IconSearch size={13} />
+              </span>
+              <input
+                type="search"
+                className="field-input"
+                style={{ height: 32, paddingLeft: 30, fontSize: 12.5 }}
+                value={questionQuery}
+                onChange={(e) => setQuestionQuery(e.target.value)}
+                placeholder="Tìm câu (vd: 12, vectơ)..."
+                aria-label="Tìm câu hỏi"
+              />
+            </div>
+          )}
+
+          {subView === "questions" && (severityFilter !== "all" || questionQuery.trim()) && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+              <span>
+                Hiển thị <strong>{filteredQuestions.length}</strong>/{questions.length} câu
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => {
+                  onSeverityFilter("all");
+                  setQuestionQuery("");
+                }}
+              >
+                Xem tất cả
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* SUB-VIEW 1: CHI TIẾT TỪNG CÂU */}
@@ -476,7 +544,10 @@ export default function CheckResultsPanel({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => onSeverityFilter("all")}
+                onClick={() => {
+                  onSeverityFilter("all");
+                  setQuestionQuery("");
+                }}
               >
                 Xem tất cả ({questions.length} câu)
               </button>
@@ -490,6 +561,7 @@ export default function CheckResultsPanel({
 
               if (isCleanOk && !isExpanded) {
                 const preview = String(qContent || "").replace(/\s+/g, " ").trim();
+                const compactAns = formatCompactAnswerBadge(q.expected_answer);
                 return (
                   <button
                     key={q.id}
@@ -512,9 +584,9 @@ export default function CheckResultsPanel({
                       </span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                      {q.expected_answer && (
-                        <span className="badge badge-neutral" style={{ fontSize: 11.5 }}>
-                          ĐA: <MathText text={q.expected_answer} inlineOnly />
+                      {compactAns && (
+                        <span className="badge badge-neutral compact-ans-badge" style={{ fontSize: 11.5 }}>
+                          ĐA: <MathText text={compactAns} inlineOnly />
                         </span>
                       )}
                       <span className="badge badge-ok" style={{ fontSize: 11.5 }}>
@@ -618,7 +690,7 @@ export default function CheckResultsPanel({
                           <strong style={{ color: "var(--ink-primary)", fontSize: 12.5 }}>Đối chiếu độc lập 2 AI</strong>
                           {cc.expected_answer && (
                             <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                              Đáp án GV: <strong style={{ color: "var(--ink-primary)" }}>{cc.expected_answer}</strong>
+                              Đáp án GV: <strong style={{ color: "var(--ink-primary)" }}><MathText text={cc.expected_answer} inlineOnly /></strong>
                             </span>
                           )}
                         </div>
@@ -626,13 +698,17 @@ export default function CheckResultsPanel({
                           <span title={cc.primary_model}>
                             AI 1:{" "}
                             <strong style={{ color: "var(--ink-primary)" }}>
-                              {cc.primary_answer ? `${verb} ${cc.primary_answer}` : `chưa kết luận`}
+                              {cc.primary_answer ? (
+                                <>{verb} <MathText text={cc.primary_answer} inlineOnly /></>
+                              ) : "chưa kết luận"}
                             </strong>
                           </span>
                           <span title={cc.secondary_model}>
                             AI 2:{" "}
                             <strong style={{ color: "var(--ink-primary)" }}>
-                              {cc.secondary_answer ? `${verb} ${cc.secondary_answer}` : `chưa kết luận`}
+                              {cc.secondary_answer ? (
+                                <>{verb} <MathText text={cc.secondary_answer} inlineOnly /></>
+                              ) : "chưa kết luận"}
                             </strong>
                           </span>
                           {cc.adjudicator_verdict && (
@@ -713,7 +789,7 @@ export default function CheckResultsPanel({
 
                           {f.source_reference && (
                             <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 6, whiteSpace: "pre-wrap" }}>
-                              <strong>Nguồn đối chiếu:</strong> {f.source_reference}
+                              <strong>Nguồn đối chiếu:</strong> <MathText text={f.source_reference} inlineOnly />
                             </div>
                           )}
 

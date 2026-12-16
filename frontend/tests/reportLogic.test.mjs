@@ -4,6 +4,8 @@ import {
   getQuestionBucket,
   getDefaultSeverityFilter,
   matchesSeverityFilter,
+  formatCompactAnswerBadge,
+  matchesQuestionSearch,
   buildReportMarkdown,
   CATEGORY_LABELS,
   getFindingLabel,
@@ -196,4 +198,32 @@ test("buildReportMarkdown produces clean structured report including warnings an
   assert.match(md, /## TRÍCH DẪN SGK ĐỐI CHIẾU \(1\)/);
   assert.match(md, /SGK Tin học 10 KNTT/);
   assert.match(md, /bản OCR/);
+});
+
+test("formatCompactAnswerBadge shows short MCQ/numeric keys and omits long essay answers", () => {
+  assert.equal(formatCompactAnswerBadge("A"), "A");
+  assert.equal(formatCompactAnswerBadge("  3.10^8 m/s "), "3.10^8 m/s");
+  assert.equal(formatCompactAnswerBadge(""), null);
+  assert.equal(formatCompactAnswerBadge(null), null);
+  assert.equal(formatCompactAnswerBadge("Hồ Chí Minh đọc Tuyên ngôn Độc lập tại Quảng trường Ba Đình"), null);
+});
+
+test("matchesQuestionSearch matches by question number, 'câu N', content, options, or findings", () => {
+  const q12 = {
+    ord: 12,
+    content: "Tính vận tốc của vật rơi tự do khi h = 20 m?",
+    opt_a: "10 m/s",
+    opt_b: "20 m/s",
+    findings: [{ evidence: "Thiếu gia tốc trọng trường g", category: "thieu_du_kien" }],
+  };
+  const q3 = { ord: 3, content: "Thủ đô của Việt Nam là gì?", opt_a: "Hà Nội", findings: [] };
+
+  assert.equal(matchesQuestionSearch(q12, ""), true);
+  assert.equal(matchesQuestionSearch(q12, "12"), true);
+  assert.equal(matchesQuestionSearch(q3, "12"), false);
+  assert.equal(matchesQuestionSearch(q12, "Câu 12"), true);
+  assert.equal(matchesQuestionSearch(q12, "cau 12"), true);
+  assert.equal(matchesQuestionSearch(q12, "rơi tự do"), true);
+  assert.equal(matchesQuestionSearch(q12, "gia tốc"), true);
+  assert.equal(matchesQuestionSearch(q3, "gia tốc"), false);
 });

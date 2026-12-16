@@ -100,7 +100,7 @@ export default function FindingsList({ groupedFindings = [], onCopyFix }) {
 
                     {item.source_reference && (
                       <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 5, whiteSpace: "pre-wrap" }}>
-                        <strong>Nguồn đối chiếu:</strong> {item.source_reference}
+                        <strong>Nguồn đối chiếu:</strong> <MathText text={item.source_reference} inlineOnly />
                       </div>
                     )}
 

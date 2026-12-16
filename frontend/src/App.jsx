@@ -11,6 +11,7 @@ export default function App() {
   // 2 clear workspaces: "check" (input + unified results/report) and "history"
   const [tab, setTab] = useState("check");
   const [selectedCheckId, setSelectedCheckId] = useState(null);
+  const [openedFromHistory, setOpenedFromHistory] = useState(false);
   const [toast, setToast] = useState(null);
   const toastSeqRef = useRef(0);
   const [user, setUser] = useState(null);
@@ -93,17 +94,20 @@ export default function App() {
 
   function handleCheckDone(id) {
     setSelectedCheckId(id);
+    setOpenedFromHistory(false);
     handleToast("Đã hoàn tất kiểm tra đề thi.");
     loadQuota();
   }
 
   function handleSelectCheck(id) {
     setSelectedCheckId(id);
+    setOpenedFromHistory(true);
     setTab("check");
   }
 
   function handleStartNew() {
     setSelectedCheckId(null);
+    setOpenedFromHistory(false);
     setTab("check");
   }
 
@@ -201,7 +205,12 @@ export default function App() {
               <CheckExamPage
                 onDone={handleCheckDone}
                 currentCheckId={selectedCheckId}
-                onClearCheck={() => setSelectedCheckId(null)}
+                fromHistory={openedFromHistory}
+                onBackToHistory={() => setTab("history")}
+                onClearCheck={() => {
+                  setSelectedCheckId(null);
+                  setOpenedFromHistory(false);
+                }}
                 user={user}
                 authRequired={authRequired}
                 onRequireUpgrade={openUpgrade}

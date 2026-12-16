@@ -12,6 +12,7 @@ import { referencesBlock } from "../knowledge/attach.js";
 import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "./cache.js";
 import { normLetter, normalizeTrueFalseAnswer } from "../util/answerMatch.js";
 import { requestProviderJSON, fullJitterBackoff, getProviderPacer } from "./transport.js";
+import { SCHEMA_SOLVER_MCQ, SCHEMA_SOLVER_TRUE_FALSE, SCHEMA_SOLVER_ESSAY, SCHEMA_ARGUE } from "./schemas.js";
 
 const SEV = ["blocker", "review", "hint", "ok"];
 const CONF = ["thấp", "vừa", "cao"];
@@ -46,6 +47,7 @@ export const SYSTEM_SOLVER = [
   "Bạn là giáo viên ra đề, giải bài toán trắc nghiệm độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Nếu có trích dẫn SGK đính kèm: ưu tiên tuyệt đối nguyên văn định nghĩa, từ hạn định và vế điều kiện trong SGK hơn kiến thức bên ngoài.",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"A|B|C|D","steps":"lời giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
   "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là đoạn văn thiếu câu hỏi.",
@@ -57,6 +59,7 @@ export const SYSTEM_SOLVER_ESSAY = [
   "Bạn là giáo viên ra đề, giải câu hỏi tự luận / trả lời ngắn độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Nếu có trích dẫn SGK đính kèm: ưu tiên tuyệt đối nguyên văn định nghĩa và từ khóa trong SGK.",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"kết quả cuối cùng ngắn gọn (với trả lời ngắn chỉ ghi giá trị/số) hoặc tóm tắt hướng dẫn giải chính","steps":"các bước giải ngắn gọn","confidence":"thấp|vừa|cao","isQuestion":true}',
   "- isQuestion: true nếu nội dung thực sự là câu hỏi/bài tập có yêu cầu rõ ràng; false nếu chỉ là danh sách/bảng hành chính/đoạn văn thiếu yêu cầu.",
@@ -66,6 +69,7 @@ export const SYSTEM_SOLVER_TRUE_FALSE = [
   "Bạn là giáo viên ra đề, giải câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý (a, b, c, d) độc lập.",
   "QUY TẮC:",
   "- KHÔNG nhìn/tự đoán đáp án của giáo viên (nếu có, hãy bỏ qua nó).",
+  "- Nếu có trích dẫn SGK đính kèm: ưu tiên tuyệt đối nguyên văn định nghĩa, từ hạn định và vế điều kiện trong SGK.",
   "- Đánh giá Đúng (Đ) hoặc Sai (S) cho từng ý a, b, c, d theo đúng thứ tự.",
   "- Trả về DUY NHẤT một JSON hợp lệ, không thêm chữ ngoài JSON:",
   '  {"answer":"Đ, S, Đ, S","steps":"giải thích ngắn gọn cho từng ý a, b, c, d","confidence":"thấp|vừa|cao","isQuestion":true}',
@@ -239,7 +243,12 @@ export async function solveBlind(question, citations = null, refsBlock = null, c
       const p = solverPrompt(question, citations, refsBlock, { isEssay: isFreeForm, questionKind: kind });
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
-        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg });
+        const responseSchema = isTrueFalse
+          ? SCHEMA_SOLVER_TRUE_FALSE
+          : (isFreeForm ? SCHEMA_SOLVER_ESSAY : SCHEMA_SOLVER_MCQ);
+        const thinkEnv = process.env.GEMINI_SOLVE_THINKING_BUDGET;
+        const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensSolve, signal, cfg, responseSchema, thinkingBudget });
         addUsage(acc, r);
         const validated = isTrueFalse
           ? validateTrueFalseSolverJSON(r.text)
@@ -280,7 +289,9 @@ export async function counterArgue(question, solverAns, citations = null, refsBl
       const p = arguePrompt(question, solverAns, citations, refsBlock);
       const { signal, done } = withTimeout(cfg.timeoutMs);
       try {
-        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg });
+        const thinkEnv = process.env.GEMINI_ARGUE_THINKING_BUDGET;
+        const thinkingBudget = thinkEnv != null && thinkEnv !== "" ? thinkEnv : 0;
+        const r = await callLLM({ ...p, maxTokens: cfg.maxTokensArgue, signal, cfg, responseSchema: SCHEMA_ARGUE, thinkingBudget });
         addUsage(acc, r);
         const finding = validateFindingJSON(r.text);
         const rawSa = finding.suggested_answer == null ? "" : String(finding.suggested_answer).trim();

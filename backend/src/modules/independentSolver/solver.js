@@ -7,6 +7,7 @@ import { referencesBlock, questionTextOf } from "../knowledge/attach.js";
 import { solveNumeric, optNumber } from "../solver/solver.js";
 import { mapLimit } from "../util/mapLimit.js";
 import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
+import { SCHEMA_INDEPENDENT_SOLVER } from "../llm/schemas.js";
 
 const DEEP_SOLVER_HASH = hashPromptTemplate(SOLVER_SYSTEM);
 
@@ -62,6 +63,7 @@ async function callAttempt(provider, user, cfg) {
       user,
       maxTokens: cfg.maxOutputTokens,
       signal,
+      responseSchema: SCHEMA_INDEPENDENT_SOLVER,
       thinkingBudget,
       maxRetries,
     });

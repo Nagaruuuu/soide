@@ -4,6 +4,7 @@
 import { estimateTokens, withTimeout } from "../aiReview/provider.js";
 import { referencesBlock } from "../knowledge/attach.js";
 import { buildQuestionCacheKey, getCachedAiResult, setCachedAiResult, hashPromptTemplate } from "../llm/cache.js";
+import { SCHEMA_ADJUDICATOR } from "../llm/schemas.js";
 
 export const ADJUDICATOR_SYSTEM = [
   "Bạn là trọng tài thẩm định đề thi phổ thông. Bạn nhận 2 lời giải độc lập, đáp án GV và trích dẫn SGK (nếu có).",
@@ -88,6 +89,7 @@ async function callAttempt(provider, system, user, cfg) {
       user,
       maxTokens: cfg?.maxOutputTokens || 500,
       signal,
+      responseSchema: SCHEMA_ADJUDICATOR,
       thinkingBudget,
       maxRetries,
     });

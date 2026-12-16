@@ -8,8 +8,9 @@ import { initDb, purgeOld, db } from "./db/db.js";
 import apiRouter from "./routes/index.js";
 import { rateLimit, inputLimit } from "./middleware/rateLimit.js";
 import { errorHandler } from "./middleware/errorHandler.js";
-import { corsOrigins, validateEnv, authRequired } from "./config.js";
+import { corsOrigins, validateEnv } from "./config.js";
 import { resolveAuthMiddleware } from "./modules/auth/auth.js";
+import { waitForActiveCheckJobs } from "./routes/checks.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,19 +20,42 @@ if (envProblems.length) {
   process.exit(1);
 }
 
+function resolveTrustProxy() {
+  const raw = process.env.TRUST_PROXY;
+  if (raw == null || raw === "") return process.env.NODE_ENV === "production" ? 1 : false;
+  const low = String(raw).trim().toLowerCase();
+  if (low === "false" || low === "0") return false;
+  if (low === "true") return true;
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 0) return n;
+  return raw;
+}
+
 const app = express();
 const PORT = process.env.PORT || 8010;
 
-app.set("trust proxy", 1);
+app.disable("x-powered-by");
+app.set("trust proxy", resolveTrustProxy());
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (req.secure) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
 // Chỉ cho phép origin khai báo (mặc định Vite dev). Cần mở rộng thì đặt CORS_ORIGIN.
 app.use(cors({ origin: corsOrigins(), credentials: true }));
 app.use(express.json({ limit: "200kb" }));
-app.use(resolveAuthMiddleware);
-app.use(inputLimit);
+
 const rlWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000);
 const rlMax = Number(process.env.RATE_LIMIT_MAX || 30);
 const rlPollMax = Number(process.env.RATE_LIMIT_POLL_MAX || 180);
 const isPollRoute = (req) => req.method === "GET" && /^\/(?:check-jobs|textbooks\/jobs)\/[^/]+$/.test(req.path || "");
+// Chỉ gắn auth + inputLimit + rateLimit trên /api để static assets & /health không query SQLite.
+app.use("/api", resolveAuthMiddleware, inputLimit);
 app.use("/api", rateLimit({ windowMs: rlWindowMs, max: rlMax, skip: isPollRoute }));
 app.use("/api", rateLimit({ windowMs: rlWindowMs, max: rlPollMax, skip: (req) => !isPollRoute(req) }));
 
@@ -45,15 +69,21 @@ app.get("/health", (_req, res) => {
 });
 
 initDb();
-if (authRequired() && (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 16)) {
-  console.warn("[soide] CẢNH BÁO: AUTH_SECRET chưa cấu hình đủ mạnh cho production!");
-}
 try { const n = purgeOld(30); if (n) console.log(`[soide] purged ${n} checks >30d`); } catch {}
+setInterval(() => {
+  try {
+    const n = purgeOld(30);
+    if (n) console.log(`[soide] purged ${n} checks >30d`);
+  } catch {}
+}, 24 * 3600 * 1000).unref();
+
 // Job nạp sách chạy trong RAM; sau restart phải nối lại hoặc báo thất bại,
 // không được để người dùng nhìn thanh tiến độ đứng yên mãi.
+let scheduleIngestRun = null;
 try {
-  const { recoverJobs } = await import("./modules/knowledge/jobs.js");
-  recoverJobs();
+  const jobsMod = await import("./modules/knowledge/jobs.js");
+  scheduleIngestRun = jobsMod.scheduleRun;
+  jobsMod.recoverJobs();
 } catch (e) { console.error("[job] không khôi phục được job cũ:", e?.message || e); }
 try {
   const { recoverCheckJobs } = await import("./routes/checks.js");
@@ -71,6 +101,7 @@ if (serveStatic && fs.existsSync(frontendDist)) {
   app.get("*", (_req, res) => {
     res.sendFile(path.join(frontendDist, "index.html"));
   });
+  app.use((_req, res) => res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy đường dẫn.", retryable: false }));
 } else {
   app.get("/", (_req, res) => res.json({ ok: true, service: "soide-backend", api: "/api" }));
   app.use((_req, res) => res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy API.", retryable: false }));
@@ -89,7 +120,21 @@ function shutdown(signal) {
     process.exit(1);
   }, 10_000);
   force.unref();
-  server.close(() => {
+  server.close(async () => {
+    // Chờ ngắn (tối đa 5s) cho các job đang chạy dở kết thúc sạch trước khi đóng SQLite.
+    try {
+      const waits = [waitForActiveCheckJobs(5000)];
+      if (typeof scheduleIngestRun === "function") {
+        const hasRunningIngest = Boolean(db.prepare("SELECT 1 FROM ingest_jobs WHERE status='processing' LIMIT 1").get());
+        if (hasRunningIngest) {
+          waits.push(Promise.race([
+            Promise.resolve(scheduleIngestRun()),
+            new Promise((resolve) => { const t = setTimeout(resolve, 5000); t.unref?.(); }),
+          ]));
+        }
+      }
+      await Promise.allSettled(waits);
+    } catch {}
     // Gộp WAL về DB chính rồi truncate để file .db-wal không phình mãi.
     try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch {}
     try { db.close(); } catch {}

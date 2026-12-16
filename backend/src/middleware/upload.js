@@ -15,10 +15,20 @@ function fileFilter(_req, file, cb) {
   cb(null, true);
 }
 
+export function truncateFilenamePreservingExt(name, maxLen = 200) {
+  const s = String(name || "");
+  if (s.length <= maxLen) return s;
+  const m = s.match(/(\.[a-z0-9]{1,10})$/i);
+  if (!m) return s.slice(0, maxLen);
+  const ext = m[1];
+  const baseMax = Math.max(0, maxLen - ext.length);
+  return s.slice(0, baseMax) + ext;
+}
+
 export function makeUploader(maxMb) {
   return multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 10 },
+    limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 10, fieldSize: 4096 },
     fileFilter,
   }).single("file");
 }
@@ -31,7 +41,6 @@ const EXTRACT_MAX_MB = (() => {
   return Number.isFinite(v) && v > 0 ? Math.min(v, _limits.maxMb) : Math.min(5, _limits.maxMb);
 })();
 
-export const uploadSingle = makeUploader(_limits.maxMb);
 export const uploadSmall = makeUploader(EXTRACT_MAX_MB);
 // T14: route nạp SGK dùng limit SÁCH (mặc định 30MB), không dùng FILE_MAX_MB (10MB)
 // vì 1 chương SGK PDF thường nặng hơn đề thi.

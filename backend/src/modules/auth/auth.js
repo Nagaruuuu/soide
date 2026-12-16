@@ -1,11 +1,17 @@
 // Auth 0đ phụ thuộc: scrypt (Node built-in) + HMAC-SHA256 JWT trong HttpOnly cookie.
 // Hỗ trợ chế độ dev (fallback CURRENT_USER khi AUTH_REQUIRED!=1) và production (AUTH_REQUIRED=1).
 import crypto from "node:crypto";
+import { promisify } from "node:util";
 import { db } from "../../db/db.js";
 import { CURRENT_USER, adminApiKey, authRequired, authSecret } from "../../config.js";
 
+const scryptAsync = promisify(crypto.scrypt);
 const COOKIE_NAME = "soide_token";
 const TOKEN_TTL_SEC = 30 * 24 * 3600; // 30 ngày
+
+// Hash giả cố định dùng để cân bằng thời gian khi email không tồn tại (chống timing oracle).
+const DUMMY_SALT = "0123456789abcdef0123456789abcdef";
+export const DUMMY_PASSWORD_HASH = `${DUMMY_SALT}:${crypto.scryptSync("soide-dummy-timing-guard", DUMMY_SALT, 64).toString("hex")}`;
 
 function b64uEncode(buf) {
   return Buffer.from(buf).toString("base64url");
@@ -15,25 +21,34 @@ function b64uDecode(str) {
   return Buffer.from(str, "base64url").toString("utf8");
 }
 
-export function hashPassword(password) {
-  const pw = String(password || "");
-  if (pw.length < 6) {
+function assertValidPasswordInput(password) {
+  if (typeof password !== "string") {
+    const e = new Error("Mật khẩu phải là chuỗi hợp lệ.");
+    e.code = "BAD_PASSWORD"; e.status = 400;
+    throw e;
+  }
+  if (password.length < 6) {
     const e = new Error("Mật khẩu phải có ít nhất 6 ký tự.");
     e.code = "BAD_PASSWORD"; e.status = 400;
     throw e;
   }
-  if (pw.length > 200) {
+  if (password.length > 200) {
     const e = new Error("Mật khẩu tối đa 200 ký tự.");
     e.code = "BAD_PASSWORD"; e.status = 400;
     throw e;
   }
+  return password;
+}
+
+export function hashPassword(password) {
+  const pw = assertValidPasswordInput(typeof password === "string" ? password : String(password || ""));
   const salt = crypto.randomBytes(16).toString("hex");
   const derived = crypto.scryptSync(pw, salt, 64).toString("hex");
   return `${salt}:${derived}`;
 }
 
 export function verifyPassword(password, stored) {
-  const pw = String(password || "");
+  const pw = typeof password === "string" ? password : String(password || "");
   if (!pw || pw.length > 200) return false;
   const parts = String(stored || "").split(":");
   if (parts.length !== 2) return false;
@@ -45,13 +60,35 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(expected, actual);
 }
 
-export function signToken({ sub, role = "teacher", email = "" }) {
+// Phiên bản bất đồng bộ cho HTTP routes (không chặn event loop khi nhiều user đăng nhập đồng thời).
+export async function hashPasswordAsync(password) {
+  const pw = assertValidPasswordInput(password);
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = await scryptAsync(pw, salt, 64);
+  return `${salt}:${Buffer.from(derived).toString("hex")}`;
+}
+
+export async function verifyPasswordAsync(password, stored) {
+  if (typeof password !== "string" || !password || password.length > 200) return false;
+  const parts = String(stored || "").split(":");
+  if (parts.length !== 2) return false;
+  const [salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = Buffer.from(await scryptAsync(password, salt, 64));
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+export function signToken({ sub, role = "teacher", email = "", tv = 1 }) {
   const header = b64uEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const now = Math.floor(Date.now() / 1000);
+  const tokenVersion = Number.isInteger(tv) && tv >= 1 ? tv : 1;
   const payload = b64uEncode(JSON.stringify({
     sub,
     role,
     email,
+    tv: tokenVersion,
     iat: now,
     exp: now + TOKEN_TTL_SEC,
   }));
@@ -100,8 +137,13 @@ function isSecureCookie(req) {
   if (process.env.COOKIE_SECURE === "1") return true;
   if (process.env.COOKIE_SECURE === "0") return false;
   if (req?.secure) return true;
-  const xfProto = String(req?.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  return xfProto === "https";
+  // Khi đi qua Express (có req.app), Express đã tính req.secure dựa trên cấu hình trust proxy;
+  // không tin raw X-Forwarded-Proto do client giả mạo khi req.secure === false.
+  if (req?.app && typeof req.app.get === "function") return false;
+  // Fallback an toàn cho unit test mock req không có req.app (lấy giá trị ngoài cùng bên phải).
+  const raw = String(req?.headers?.["x-forwarded-proto"] || "");
+  const parts = raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return parts.length > 0 && parts[parts.length - 1] === "https";
 }
 
 export function setAuthCookie(res, token, req = null) {
@@ -142,19 +184,34 @@ export function resolveAuthMiddleware(req, _res, next) {
   const payload = verifyToken(token);
   if (payload?.sub) {
     try {
-      const u = db.prepare("SELECT id, email, display_name, plan, role FROM users WHERE id=?").get(payload.sub);
+      const u = db.prepare("SELECT id, email, display_name, plan, role, token_version FROM users WHERE id=?").get(payload.sub);
       if (u) {
-        req.user = {
-          id: u.id,
-          email: u.email || payload.email || null,
-          display_name: u.display_name,
-          plan: u.plan || "free",
-          role: u.role || "teacher",
-          authenticated: true,
-        };
-        return next();
+        const dbTv = Number(u.token_version ?? 1);
+        const tokTv = payload.tv;
+        const tvValid = tokTv === undefined ? dbTv === 1 : tokTv === dbTv;
+        if (tvValid) {
+          req.user = {
+            id: u.id,
+            email: u.email || payload.email || null,
+            display_name: u.display_name,
+            plan: u.plan || "free",
+            role: u.role || "teacher",
+            authenticated: true,
+          };
+          return next();
+        }
       }
     } catch { /* fallback below */ }
+  }
+  if (hasValidAdminKey(req)) {
+    req.user = {
+      id: "admin-key",
+      display_name: "Admin API",
+      role: "admin",
+      plan: "premium",
+      authenticated: true,
+    };
+    return next();
   }
   req.user = { id: CURRENT_USER, role: "teacher", authenticated: false };
   next();

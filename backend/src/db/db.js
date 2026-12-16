@@ -3,13 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normKey } from "../modules/knowledge/keys.js";
+import { authRequired, freeQuota } from "../config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.join(__dirname, "..", "..", "data");
 fs.mkdirSync(dataDir, { recursive: true });
 // DATABASE_PATH cho phép tách DB test/production; tương đối tính theo cwd.
 const configuredDbPath = process.env.DATABASE_PATH;
-const dbPath = configuredDbPath
+export const dbPath = configuredDbPath
   ? (path.isAbsolute(configuredDbPath) ? configuredDbPath : path.resolve(process.cwd(), configuredDbPath))
   : path.join(dataDir, "soide.db");
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -96,9 +97,6 @@ export function initDb() {
       created_at TEXT
     );
   `);
-  if (!db.prepare("SELECT 1 FROM users WHERE id=?").get("demo-teacher")) {
-    db.prepare("INSERT INTO users(id, display_name) VALUES(?,?)").run("demo-teacher", "GV Demo");
-  }
   // Migration: đề có kèm đáp án hay không (1 = có, 0 = không). DB cũ thiếu cột -> thêm.
   addColumn("checks", "has_answer", "ALTER TABLE checks ADD COLUMN has_answer INTEGER DEFAULT 1");
   // Migration: định dạng đề (choice = trắc nghiệm, essay = tự luận). Mặc định choice để tương thích cũ.
@@ -123,11 +121,15 @@ export function initDb() {
   addColumn("findings", "source_reference", "ALTER TABLE findings ADD COLUMN source_reference TEXT");
   // Migration: token cache-hit của DeepSeek (giá rẻ hơn input thường ~98%).
   addColumn("ai_cost_log", "cached_tokens", "ALTER TABLE ai_cost_log ADD COLUMN cached_tokens INTEGER DEFAULT 0");
-  // Migration T18: cột tháng để reset quota, tổng câu đã dùng (không reset).
+  // Migration T18: cột tháng để reset quota.
   if (addColumn("users", "quota_month", "ALTER TABLE users ADD COLUMN quota_month TEXT")) {
     db.prepare("UPDATE users SET quota_month=? WHERE quota_month IS NULL").run(new Date().toISOString().slice(0, 7));
   }
+  // Giữ cột used_ai_month để tương thích ngược schema DB cũ.
   addColumn("users", "used_ai_month", "ALTER TABLE users ADD COLUMN used_ai_month INTEGER DEFAULT 0");
+  addColumn("users", "token_version", "ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1");
+  addColumn("users", "byod_ingests_month", "ALTER TABLE users ADD COLUMN byod_ingests_month INTEGER DEFAULT 0");
+  addColumn("textbooks", "embed_engine", "ALTER TABLE textbooks ADD COLUMN embed_engine TEXT");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_q_check ON questions(check_id);
     CREATE INDEX IF NOT EXISTS idx_f_q ON findings(question_id);
     CREATE INDEX IF NOT EXISTS idx_cross_check ON ai_cross_checks(check_id, question_id);
@@ -135,6 +137,8 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_books_meta ON textbooks(subject, grade, book_series);
     CREATE INDEX IF NOT EXISTS idx_cit_q ON citations(question_id);
     CREATE INDEX IF NOT EXISTS idx_syll ON syllabus(subject, grade);
+    CREATE INDEX IF NOT EXISTS idx_checks_user_created ON checks(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_cost_user ON ai_cost_log(user_id);
     PRAGMA journal_mode=WAL;`);
   migrateChunkVectors();
   migrateBookTextSource();
@@ -143,6 +147,14 @@ export function initDb() {
   migrateIngestJobs();
   migrateCheckJobs();
   migrateAuthAndByod();
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_books_keys ON textbooks(subject_key, grade_key, book_series_key, user_id);
+    CREATE INDEX IF NOT EXISTS idx_ai_cache_created ON ai_question_cache(created_at);`);
+  // Chỉ tự tạo demo-teacher ở chế độ dev (!authRequired). Production phải đăng ký/đăng nhập.
+  if (!authRequired() && !db.prepare("SELECT 1 FROM users WHERE id=?").get("demo-teacher")) {
+    db.prepare(
+      "INSERT OR IGNORE INTO users(id, display_name, plan, monthly_quota, used_this_month, quota_month) VALUES(?,?,?,?,?,?)"
+    ).run("demo-teacher", "GV Demo", "free", freeQuota(), 0, new Date().toISOString().slice(0, 7));
+  }
   // Mục lục chương trình KHÔNG nạp ở đây để tránh phụ thuộc vòng db <-> syllabus;
   // nó tự nạp lazy lần đầu dùng (xem modules/knowledge/syllabus.js).
 }
@@ -158,6 +170,7 @@ function migrateAuthAndByod() {
   db.exec("CREATE INDEX IF NOT EXISTS idx_books_user ON textbooks(user_id);");
 
   addColumn("ingest_jobs", "user_id", "ALTER TABLE ingest_jobs ADD COLUMN user_id TEXT");
+  addColumn("ingest_jobs", "mimetype", "ALTER TABLE ingest_jobs ADD COLUMN mimetype TEXT");
 
   db.exec(`CREATE TABLE IF NOT EXISTS ai_question_cache(
     cache_key TEXT PRIMARY KEY,
@@ -199,7 +212,8 @@ function migrateBookKeys(normKey) {
   let n = 0;
   for (const r of db.prepare(
     `SELECT id, subject, grade, book_series FROM textbooks
-     WHERE subject_key IS NULL OR grade_key IS NULL OR book_series_key IS NULL`
+     WHERE subject_key IS NULL OR grade_key IS NULL OR book_series_key IS NULL
+        OR subject_key IN ('diali', 'vatli', 'sinhli', 'mithuat')`
   ).all()) {
     up.run(normKey(r.subject), normKey(r.grade), normKey(r.book_series), r.id);
     n++;
@@ -276,16 +290,25 @@ function migrateChunkVectors() {
 
 export function purgeOld(days = 30) {
   const cutoff = new Date(Date.now() - days * 864e5).toISOString();
-  const ids = db.prepare("SELECT id FROM checks WHERE created_at < ?").all(cutoff).map((r) => r.id);
-  for (const id of ids) {
-    db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
-    db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(id);
-    db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
-    db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
-    db.prepare("DELETE FROM check_jobs WHERE check_id=?").run(id);
-    db.prepare("DELETE FROM questions WHERE check_id=?").run(id);
-    db.prepare("DELETE FROM checks WHERE id=?").run(id);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const ids = db.prepare("SELECT id FROM checks WHERE created_at < ?").all(cutoff).map((r) => r.id);
+    for (const id of ids) {
+      db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
+      db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(id);
+      db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
+      db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(id);
+      db.prepare("DELETE FROM check_jobs WHERE check_id=?").run(id);
+      db.prepare("DELETE FROM questions WHERE check_id=?").run(id);
+      db.prepare("DELETE FROM checks WHERE id=?").run(id);
+    }
+    db.prepare("DELETE FROM ai_question_cache WHERE created_at < ?").run(cutoff);
+    db.prepare("DELETE FROM ingest_jobs WHERE status IN ('done','error') AND finished_at IS NOT NULL AND finished_at < ?").run(cutoff);
+    db.exec("COMMIT");
+    return ids.length;
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw e;
   }
-  return ids.length;
 }
 

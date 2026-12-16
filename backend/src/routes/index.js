@@ -27,7 +27,10 @@ r.get("/checks", listChecks);
 r.post("/checks", createCheckWithAI);
 r.post("/checks/preview", (req, res) => {
   const { exam_text = "" } = req.body ?? {};
-  if (String(exam_text).length > 20_000) return res.status(413).json({ error_code: "INPUT_TOO_LONG", message_vi: "Nội dung quá dài (tối đa ~20.000 ký tự).", retryable: false });
+  if (exam_text != null && typeof exam_text !== "string") {
+    return res.status(400).json({ error_code: "BAD_REQUEST", message_vi: "exam_text phải là chuỗi văn bản.", retryable: false });
+  }
+  if (exam_text.length > 20_000) return res.status(413).json({ error_code: "INPUT_TOO_LONG", message_vi: "Nội dung quá dài (tối đa ~20.000 ký tự).", retryable: false });
   const parsed = parseExamText(exam_text);
   res.json({ questions: parsed.slice(0, 50), warnings: parsed.warnings || [] });
 });

@@ -42,10 +42,19 @@ r.get("/admin/stats", (_req, res, next) => {
 r.post("/admin/upgrade", (req, res, next) => {
   try {
     const { user_id, email, plan = "premium", monthly_quota } = req.body ?? {};
-    const targetPlan = String(plan).toLowerCase() === "free" ? "free" : "premium";
+    const uidStr = typeof user_id === "string" ? user_id.trim() : "";
+    const emailStr = typeof email === "string" ? email.trim().toLowerCase() : "";
+    if (!uidStr && !emailStr) {
+      return res.status(400).json({ error_code: "BAD_REQUEST", message_vi: "Cần truyền user_id hoặc email.", retryable: false });
+    }
+    const rawPlan = typeof plan === "string" ? plan.trim().toLowerCase() : "";
+    if (rawPlan !== "free" && rawPlan !== "premium") {
+      return res.status(400).json({ error_code: "BAD_PLAN", message_vi: "Gói không hợp lệ (chỉ nhận 'free' hoặc 'premium').", retryable: false });
+    }
+    const targetPlan = rawPlan;
     let u = null;
-    if (user_id) u = db.prepare("SELECT * FROM users WHERE id=?").get(String(user_id));
-    else if (email) u = db.prepare("SELECT * FROM users WHERE lower(email)=?").get(String(email).trim().toLowerCase());
+    if (uidStr) u = db.prepare("SELECT * FROM users WHERE id=?").get(uidStr);
+    else if (emailStr) u = db.prepare("SELECT * FROM users WHERE lower(email)=?").get(emailStr);
     if (!u) {
       return res.status(404).json({ error_code: "NOT_FOUND", message_vi: "Không tìm thấy người dùng.", retryable: false });
     }

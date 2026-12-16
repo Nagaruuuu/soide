@@ -11,14 +11,14 @@ import { createProvider } from "../modules/aiReview/provider.js";
 import { runCrossCheck } from "../modules/crossCheck/runCrossCheck.js";
 import { crossCheckConfig } from "../modules/crossCheck/crossCheck.js";
 import { buildQuestionStats } from "../modules/stats/stats.js";
-import { checkQuota, consumeQuota, refundQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
+import { reserveQuota, releaseQuota, refundQuota, ensureUser, totalCost, recordCost } from "../modules/quota/quota.js";
 import { retrieveMany, ragConfig, hasAnyTextbook } from "../modules/knowledge/retrieve.js";
 import { syllabusFor } from "../modules/knowledge/syllabus.js";
 import { classifyCognitiveLevel, matchQuestionChapter, analyzeExamMatrix } from "../modules/matrix/cv7991.js";
 import { questionTextOf } from "../modules/knowledge/attach.js";
 import { mapLimit } from "../modules/util/mapLimit.js";
 import { CURRENT_USER, authRequired, freeQuota, quotaUnlimited } from "../config.js";
-import { reqUserId } from "../modules/auth/auth.js";
+import { hasValidAdminKey, reqUserId } from "../modules/auth/auth.js";
 
 // T18/adapter: usage lấy thật từ provider. Cộng dồn vào bộ đếm của lần chạy.
 function addUsage(acc, u) {
@@ -30,10 +30,46 @@ function addUsage(acc, u) {
   acc.calls += u.calls ?? 1;
 }
 
-const MAX_QUESTIONS = 50;
+function calcLlmCost(u = {}, cfg = {}) {
+  const inTok = u.inputTokens || 0;
+  const cached = Math.min(u.cachedInputTokens || 0, inTok);
+  const miss = Math.max(0, inTok - cached);
+  const cachePrice = cfg.cacheHitPriceIn ?? cfg.priceIn ?? 0;
+  return (miss / 1e6) * (cfg.priceIn || 0)
+    + (cached / 1e6) * cachePrice
+    + ((u.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
+}
 
-// Danh mục môn cho phép (khớp dropdown frontend) — chặn tên rác kiểu "Ton".
-const ALLOWED_SUBJECTS = ["Tin học", "Toán", "Ngữ văn", "Tiếng Anh", "Vật lý", "Hóa học", "Lịch sử", "Địa lý", "Sinh học", "GDCD", "Khác"];
+function normAnsLetter(v) {
+  const m = String(v ?? "").trim().match(/^([A-F])(?![\p{L}\d])(?:\s*[).:\-–]|$)/iu);
+  return m ? m[1].toUpperCase() : null;
+}
+
+function isAdminRequest(req) {
+  return req?.user?.role === "admin" || hasValidAdminKey(req);
+}
+
+const MAX_QUESTIONS = 50;
+const VALID_GROUPS = new Set(["T", "N", "H"]);
+const VALID_LEVELS = new Set(["standard", "deep"]);
+const CHECK_JOB_PATCH_COLS = new Set(["status", "stage", "progress", "error_code", "message_vi", "result", "finished_at"]);
+
+// Danh mục môn cho phép (khớp dropdown frontend, chấp nhận cả biến thể i/y tiếng Việt) — chặn tên rác kiểu "Ton".
+const ALLOWED_SUBJECTS = [
+  "Tin học", "Toán", "Ngữ văn", "Tiếng Anh",
+  "Vật lý", "Vật lí", "Hóa học", "Lịch sử",
+  "Địa lý", "Địa lí", "Sinh học", "GDCD", "Khác",
+];
+
+function premiumRequiredError() {
+  const e = err("PREMIUM_REQUIRED", "Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho tài khoản Premium.", 402);
+  e.upgrade_hint = {
+    code: "PREMIUM_REQUIRED",
+    plan: "premium",
+    message_vi: "Nâng cấp Premium để dùng chế độ Chuyên sâu (đối chiếu chéo 2 AI).",
+  };
+  return e;
+}
 
 function cleanText(s, maxLen) {
   return String(s ?? "")
@@ -79,13 +115,38 @@ export function createCheck(req, res, next) {
     if (!ALLOWED_SUBJECTS.some((s) => s.toLowerCase() === cleanSubject.toLowerCase())) {
       throw err("BAD_SUBJECT", `Môn không hợp lệ. Chọn trong: ${ALLOWED_SUBJECTS.join(", ")}.`, 400);
     }
+    if (exam_text != null && typeof exam_text !== "string") {
+      throw err("BAD_REQUEST", "exam_text phải là chuỗi văn bản.", 400);
+    }
     if (questions != null && !Array.isArray(questions)) {
       throw err("BAD_REQUEST", "questions phải là mảng câu hỏi.", 400);
     }
+    if (Array.isArray(questions) && questions.some((q) => !q || typeof q !== "object" || Array.isArray(q))) {
+      throw err("BAD_REQUEST", "Mỗi phần tử trong questions phải là đối tượng câu hỏi hợp lệ.", 400);
+    }
+    let group;
+    if (group_kind != null && String(group_kind).trim() !== "") {
+      const gk = String(group_kind).trim().toUpperCase();
+      if (!VALID_GROUPS.has(gk)) {
+        throw err("BAD_REQUEST", "group_kind phải là T, N hoặc H.", 400);
+      }
+      group = gk;
+    } else {
+      group = guessGroup(cleanSubject);
+    }
+    // check_level từ FE (standard|deep): lưu vào level_expect để run dùng
+    const rawLevel = check_level || level_expect || "standard";
+    const level = typeof rawLevel === "string" ? rawLevel.trim().toLowerCase() : "";
+    if (!VALID_LEVELS.has(level)) {
+      throw err("BAD_REQUEST", "Mức thẩm định không hợp lệ (chỉ nhận 'standard' hoặc 'deep').", 400);
+    }
+
     const cleanGrade = cleanText(grade, 20);
     const examLen = typeof exam_text === "string" ? exam_text.length : 0;
     const qsLen = Array.isArray(questions) ? JSON.stringify(questions).length : 0;
-    if (examLen > 20_000 || qsLen > 20_000) throw err("INPUT_TOO_LONG", "Nội dung quá dài (tối đa ~20.000 ký tự). Hãy chia nhỏ.", 413);
+    if (examLen > 20_000 || (!req?._fromAiParser && qsLen > 20_000)) {
+      throw err("INPUT_TOO_LONG", "Nội dung quá dài (tối đa ~20.000 ký tự). Hãy chia nhỏ.", 413);
+    }
 
     let parsed = questions;
     if (exam_text && (!questions || questions.length === 0)) {
@@ -101,17 +162,15 @@ export function createCheck(req, res, next) {
     }
     if (!parsed || parsed.length === 0) throw err("INPUT_EMPTY", "Chưa tách được câu hỏi nào. Hãy kiểm tra định dạng A/B/C/D.", 400);
     if (parsed.length > MAX_QUESTIONS) throw err("INPUT_TOO_LONG", `Tối đa ${MAX_QUESTIONS} câu/lần.`, 413);
-    // T18 paywall: chặn TRƯỚC khi tạo để free không dùng vô hạn.
-    const quota = checkQuota(parsed.length, userId);
+
+    const u = ensureUser(userId);
+    const userUnlimited = String(u.plan || "free").toLowerCase() === "premium" || quotaUnlimited();
+    const deepLocked = authRequired() && !userUnlimited && !isAdminRequest(req) && process.env.DEEP_FREE_ALLOWED !== "1";
+    if (level === "deep" && deepLocked) {
+      throw premiumRequiredError();
+    }
 
     const id = randomUUID();
-    const group = group_kind || guessGroup(cleanSubject);
-    // check_level từ FE (standard|deep): lưu vào level_expect để run dùng
-    const level = check_level || level_expect || "standard";
-    const deepLocked = authRequired() && !quota.unlimited && req?.user?.role !== "admin" && process.env.DEEP_FREE_ALLOWED !== "1";
-    if (level === "deep" && deepLocked) {
-      throw err("PREMIUM_REQUIRED", "Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho tài khoản Premium.", 402);
-    }
     // has_answer: true | false | "auto" (mặc định). auto: <30% câu (hoặc câu trắc nghiệm trong đề hỗn hợp) có đáp án -> coi như không có.
     const choiceQs = parsed.filter((q) => [q.opt_a, q.opt_b, q.opt_c, q.opt_d].some((o) => String(o ?? "").trim() !== ""));
     const optCount = choiceQs.length;
@@ -125,14 +184,32 @@ export function createCheck(req, res, next) {
     const hasAnswer = has_answer === "auto" || has_answer == null
       ? detectedHasAnswer
       : has_answer === true || has_answer === 1 || has_answer === "true";
-    db.exec("BEGIN");
+
+    const preReserved = Math.max(0, Math.floor(Number(req?._preReservedQuota || 0)));
+    let quota;
+    db.exec("BEGIN IMMEDIATE");
     try {
+      // T18 paywall: đặt chỗ quota nguyên tử trong transaction tạo đề (không có khe TOCTOU).
+      if (preReserved > 0) {
+        if (parsed.length > preReserved) {
+          quota = reserveQuota(parsed.length - preReserved, userId);
+        } else {
+          if (parsed.length < preReserved) releaseQuota(preReserved - parsed.length, userId);
+          const cur = db.prepare("SELECT plan, monthly_quota, used_this_month FROM users WHERE id=?").get(userId);
+          const isPrem = String(cur?.plan || "free").toLowerCase() === "premium" || quotaUnlimited();
+          const qLim = Number(cur?.monthly_quota ?? freeQuota());
+          const qUsed = Number(cur?.used_this_month ?? 0);
+          quota = { ok: true, plan: isPrem ? "premium" : (cur?.plan || "free"), quota_left: isPrem ? null : Math.max(0, qLim - qUsed), unlimited: isPrem };
+        }
+      } else {
+        quota = reserveQuota(parsed.length, userId);
+      }
       db.prepare("INSERT INTO checks(id,user_id,title,subject,grade,book_series,level_expect,group_kind,has_answer,question_format,quota_charged,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .run(id, userId, cleanTitle, cleanSubject, cleanGrade, cleanBookSeries || null, level, group, hasAnswer ? 1 : 0, format, parsed.length, "created", new Date().toISOString());
       const qins = db.prepare("INSERT INTO questions(id,check_id,ord,content,opt_a,opt_b,opt_c,opt_d,expected_answer,explanation,question_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
       parsed.forEach((q, i) => qins.run(randomUUID(), id, i + 1, q.content ?? "", q.opt_a ?? "", q.opt_b ?? "", q.opt_c ?? "", q.opt_d ?? "", q.expected_answer ?? "", q.explanation ?? "", q.question_kind || detectQuestionKind(q)));
-      consumeQuota(parsed.length, userId);
       db.exec("COMMIT");
+      if (req && preReserved > 0) req._preReservedSettled = true;
     } catch (txErr) {
       try { db.exec("ROLLBACK"); } catch {}
       throw txErr;
@@ -144,10 +221,19 @@ export function createCheck(req, res, next) {
 // Endpoint wrapper cho POST /api/checks: khi khách chọn Chế độ Chuyên sâu ("deep") và có exam_text,
 // dùng AI phân tích cấu trúc đề trước để tách đúng câu hỏi và sửa lỗi ngắt dòng PDF.
 export async function createCheckWithAI(req, res, next) {
+  let preReserved = 0;
+  let userId = null;
   try {
     const b = req.body ?? {};
-    const userId = reqUserId(req);
-    const level = b.check_level || b.level_expect || "standard";
+    userId = reqUserId(req);
+    if (b.exam_text != null && typeof b.exam_text !== "string") {
+      throw err("BAD_REQUEST", "exam_text phải là chuỗi văn bản.", 400);
+    }
+    const rawLevel = b.check_level || b.level_expect || "standard";
+    const level = typeof rawLevel === "string" ? rawLevel.trim().toLowerCase() : "";
+    if (!VALID_LEVELS.has(level)) {
+      throw err("BAD_REQUEST", "Mức thẩm định không hợp lệ (chỉ nhận 'standard' hoặc 'deep').", 400);
+    }
     const cleanSubject = cleanText(b.subject, 30) || "Toán";
     if (!ALLOWED_SUBJECTS.some((s) => s.toLowerCase() === cleanSubject.toLowerCase())) {
       throw err("BAD_SUBJECT", `Môn không hợp lệ. Chọn trong: ${ALLOWED_SUBJECTS.join(", ")}.`, 400);
@@ -155,34 +241,99 @@ export async function createCheckWithAI(req, res, next) {
     const hasExamText = typeof b.exam_text === "string" && b.exam_text.trim().length > 0;
     const noPreParsed = !Array.isArray(b.questions) || b.questions.length === 0;
     if (level === "deep" && hasExamText && noPreParsed && b.exam_text.length <= 20_000) {
-      // Kiểm tra quota & quyền Premium TRƯỚC khi gọi LLM phân tích đề
-      const quota = checkQuota(1, userId);
-      const deepLocked = authRequired() && !quota.unlimited && req?.user?.role !== "admin" && process.env.DEEP_FREE_ALLOWED !== "1";
+      // Kiểm tra quyền Premium & đặt chỗ quota ước lượng TRƯỚC khi gọi LLM phân tích đề
+      const u = ensureUser(userId);
+      const isUnlimited = String(u.plan || "free").toLowerCase() === "premium" || quotaUnlimited();
+      const deepLocked = authRequired() && !isUnlimited && !isAdminRequest(req) && process.env.DEEP_FREE_ALLOWED !== "1";
       if (deepLocked) {
-        throw err("PREMIUM_REQUIRED", "Chế độ Chuyên sâu (đối chiếu chéo 2 AI) dành cho tài khoản Premium.", 402);
+        throw premiumRequiredError();
       }
+      const roughParsed = parseExamText(b.exam_text);
+      const estCount = Math.max(1, Math.min(MAX_QUESTIONS, roughParsed.length || 1));
+      reserveQuota(estCount, userId);
+      preReserved = estCount;
+      req._preReservedQuota = preReserved;
+      req._preReservedSettled = false;
+
       const cfg = llmConfig();
       if (cfg.hasKey) {
         const aiQuestions = await parseExamWithAI(b.exam_text, {
           subject: b.subject || "",
           questionFormat: b.question_format || "auto",
           cfg,
-          onUsage: (u) => {
-            if (!u) return;
-            const costUSD = ((u.inputTokens || 0) / 1e6) * (cfg.priceIn || 0) + ((u.outputTokens || 0) / 1e6) * (cfg.priceOut || 0);
-            recordCost({ checkId: null, userId, model: `${cfg.provider}/${cfg.model}`, inputTokens: u.inputTokens || 0, outputTokens: u.outputTokens || 0, cachedTokens: u.cachedInputTokens || 0, costUSD });
+          onUsage: (uUse) => {
+            if (!uUse) return;
+            const costUSD = calcLlmCost(uUse, cfg);
+            recordCost({ checkId: null, userId, model: `${cfg.provider}/${cfg.model}`, inputTokens: uUse.inputTokens || 0, outputTokens: uUse.outputTokens || 0, cachedTokens: uUse.cachedInputTokens || 0, costUSD });
           },
         });
         if (aiQuestions && aiQuestions.length > 0) {
           req.body = { ...b, questions: aiQuestions };
+          req._fromAiParser = true;
         }
       }
     }
-    return createCheck(req, res, next);
-  } catch (e) { next(e); }
+    return createCheck(req, res, (errCreate) => {
+      if (preReserved > 0 && !req._preReservedSettled && userId) {
+        try { releaseQuota(preReserved, userId); } catch {}
+        req._preReservedSettled = true;
+      }
+      next(errCreate);
+    });
+  } catch (e) {
+    if (preReserved > 0 && !req?._preReservedSettled && userId) {
+      try { releaseQuota(preReserved, userId); } catch {}
+    }
+    next(e);
+  }
 }
 
 const activeCheckRuns = new Set();
+const activeCheckUsers = new Map();
+const activePipelinePromises = new Set();
+let activeGlobalSlots = 0;
+const globalSlotWaiters = [];
+
+function getCheckJobConcurrency() {
+  const n = Number(process.env.CHECK_JOB_CONCURRENCY || 3);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3;
+}
+
+function getMaxActiveJobsPerUser() {
+  const n = Number(process.env.MAX_ACTIVE_JOBS_PER_USER || 2);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 2;
+}
+
+function countActiveForUser(userId) {
+  const activeIds = new Set();
+  for (const r of db.prepare("SELECT check_id FROM check_jobs WHERE user_id=? AND status IN ('queued','processing')").all(userId)) {
+    activeIds.add(r.check_id);
+  }
+  for (const [cid, owner] of activeCheckUsers) {
+    if (owner === userId) activeIds.add(cid);
+  }
+  return activeIds.size;
+}
+
+function acquireGlobalSlot() {
+  const limit = getCheckJobConcurrency();
+  if (activeGlobalSlots < limit) {
+    activeGlobalSlots++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    globalSlotWaiters.push(resolve);
+  });
+}
+
+function releaseGlobalSlot() {
+  if (globalSlotWaiters.length > 0 && activeGlobalSlots <= getCheckJobConcurrency()) {
+    const next = globalSlotWaiters.shift();
+    next();
+  } else {
+    activeGlobalSlots = Math.max(0, activeGlobalSlots - 1);
+  }
+}
 
 export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [], force = false, only_ord = null, onProgress = null } = {}) {
   void criteria;
@@ -190,11 +341,22 @@ export async function runCheckPipeline({ id, userId = CURRENT_USER, criteria = [
     throw err("CHECK_ALREADY_RUNNING", "Đề này đang được thẩm định, vui lòng đợi phiên chạy hiện tại hoàn tất.", 409, true);
   }
   activeCheckRuns.add(id);
-  try {
-  return await runCheckPipelineLocked({ id, userId, force, only_ord, onProgress });
-  } finally {
+  activeCheckUsers.set(id, userId);
+  let p;
+  p = (async () => {
+    await acquireGlobalSlot();
+    try {
+      return await runCheckPipelineLocked({ id, userId, force, only_ord, onProgress });
+    } finally {
+      releaseGlobalSlot();
+    }
+  })().finally(() => {
     activeCheckRuns.delete(id);
-  }
+    activeCheckUsers.delete(id);
+    activePipelinePromises.delete(p);
+  });
+  activePipelinePromises.add(p);
+  return p;
 }
 
 async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false, only_ord = null, onProgress = null } = {}) {
@@ -220,7 +382,9 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
           return { ...q, cognitive_level: cog, question_kind: qk, chapter_no: cno };
         });
         const matrixSummary = analyzeExamMatrix(enriched, check, syllabus);
-        db.prepare("UPDATE checks SET status='done', matrix_summary=? WHERE id=?").run(JSON.stringify(matrixSummary), id);
+        db.prepare("UPDATE checks SET status='done', quota_charged=0, matrix_summary=? WHERE id=?").run(JSON.stringify(matrixSummary), id);
+      } else if (Number(check.quota_charged || 0) > 0) {
+        db.prepare("UPDATE checks SET quota_charged=0 WHERE id=? AND status='done'").run(id);
       }
       const n = db.prepare("SELECT COUNT(*) AS c FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").get(id).c;
       return { check_id: id, status: "done", finding_count: n, elapsed_ms: 0 };
@@ -296,11 +460,12 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
         }
         const cinIns = db.prepare("INSERT INTO citations(id,question_id,ord,textbook_id,title,chapter,page,page_source,score,content,text_source,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
         const now = new Date().toISOString();
-        questions.forEach((q, i) => {
-          for (const c of citationsByQ.get(q.id) || []) {
-            cinIns.run(randomUUID(), q.id, i + 1, c.textbook_id || null, c.title || "", c.chapter || null, c.page ?? null, c.page_source || "estimated", c.score ?? null, c.content || "", c.text_source || null, now);
-          }
-        });
+        for (const q of questions) {
+          const list = citationsByQ.get(q.id) || [];
+          list.forEach((c, cIdx) => {
+            cinIns.run(randomUUID(), q.id, cIdx + 1, c.textbook_id || null, c.title || "", c.chapter || null, c.page ?? null, c.page_source || "estimated", c.score ?? null, c.content || "", c.text_source || null, now);
+          });
+        }
       }
     } catch (e) {
       ragOn = false;
@@ -386,13 +551,32 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
     }
     if (primaryProvider && secondaryProvider) {
       deepCrossUsed = true;
+      for (const it of phase1Items) {
+        if (it.isInsufficient) setAi.run(0, "khong_du_du_lieu", it.q.id);
+      }
       const eligible = phase1Items.filter((it) => !it.isInsufficient);
       const selected = eligible.slice(0, effectiveAiBudget);
       const citationsMap = new Map(selected.map((it) => [it.q.id, it.myCitations]));
       const codeMap = new Map(selected.map((it) => [it.q.id, it.solver]));
       const skipFindingQids = new Set(phase1Items
-        .filter((it) => it.ruleFindings.some((f) => f.category === "dap_an_sai" && f.severity === "blocker"))
+        .filter((it) => {
+          if (it.ruleFindings.some((f) => f.category === "dap_an_sai" && f.severity === "blocker")) return true;
+          if (check.group_kind === "T" && it.solver && typeof it.solver.value === "number" && !it.solver.unavailable) {
+            const expNorm = normAnsLetter(it.q.expected_answer);
+            if (it.solver.matchLetter && expNorm && it.solver.matchLetter !== expNorm) return true;
+          }
+          return false;
+        })
         .map((it) => it.q.id));
+      const sgkVerifyUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
+      const verifySgkOnMatch = (!adjudicatorProvider && cfg.hasKey)
+        ? async ({ question, primary, citations }) => {
+          const out = await counterArgue(question, primary?.answer || "", citations);
+          if (out?.usage) addUsage(sgkVerifyUsage, out.usage);
+          if (!out || out.status || out.severity === "ok" || out.category === "dap_an_dung") return null;
+          return out;
+        }
+        : null;
       onProgress?.({ stage: "Đang đối chiếu chéo 2 model", progress: 60 });
       let x;
       try {
@@ -411,6 +595,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
           concurrency: deepCfg.concurrency,
           maxCostUSD: deepCfg.maxCostUSD,
           skipFindingQuestionIds: skipFindingQids,
+          ...(verifySgkOnMatch ? { verifySgkOnMatch } : {}),
         });
       } catch (e) {
         console.error("[cross-check] lỗi cả đợt, hạ về 1 model:", e?.code || e?.message || e);
@@ -456,6 +641,14 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
         addUsage(usage, x.usage.primary);
         addUsage(usage, x.usage.secondary);
         addUsage(usage, x.usage.adjudicator);
+        if (sgkVerifyUsage.calls > 0) {
+          addUsage(usage, sgkVerifyUsage);
+          recordCost({
+            checkId: id, userId: check.user_id, model: `${cfg.provider}/${cfg.model}`,
+            inputTokens: sgkVerifyUsage.inputTokens, outputTokens: sgkVerifyUsage.outputTokens,
+            cachedTokens: sgkVerifyUsage.cachedInputTokens, costUSD: calcLlmCost(sgkVerifyUsage, cfg),
+          });
+        }
         recordCost({
           checkId: id, userId: check.user_id, model: x.models.primary || "primary",
           inputTokens: x.usage.primary.inputTokens, outputTokens: x.usage.primary.outputTokens,
@@ -504,7 +697,8 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       const q = it.q;
       if (it.isInsufficient) { setAi.run(0, "khong_du_du_lieu", q.id); continue; }
       if (!cfg.hasKey) { setAi.run(0, (deep && !deepCfg?.secondary?.hasKey) ? "thieu_model_doi_chieu" : "chua_cau_hinh_key", q.id); continue; }
-      const needArgue = it.solver?.matchLetter && q.expected_answer && it.solver.matchLetter !== q.expected_answer;
+      const expNorm = normAnsLetter(q.expected_answer);
+      const needArgue = Boolean(it.solver?.matchLetter && expNorm && it.solver.matchLetter !== expNorm);
       const needQuestionCheck = it.ruleFindings.some((f) => f.category === "cau_chu");
       const lowConf = it.ruleFindings.some((f) => f.confidence === "thấp" || (hasAns && f.category === "thieu_dap_an")) || (hasAns && it.missingAnswer);
       const hasCitations = Array.isArray(it.myCitations) && it.myCitations.length > 0;
@@ -519,7 +713,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       stage: candidates.length ? "Đang gọi AI phản biện" : "Không câu nào cần AI",
       progress: candidates.length ? 60 : 90,
     });
-    await mapLimit(candidates, llmConc, async (it) => {
+    const phase2Res = await mapLimit(candidates, llmConc, async (it) => {
       const hasOpts = [it.q.opt_a, it.q.opt_b, it.q.opt_c, it.q.opt_d].some((o) => String(o ?? "").trim() !== "");
       const isEssayQ = check.question_format === "essay" || (check.question_format === "mixed" && !hasOpts);
       const blind = await solveBlind(it.q, it.myCitations, null, undefined, { isEssay: isEssayQ });
@@ -537,22 +731,45 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
         llm = blind;
       }
       addUsage(usage, blind?.usage);
-      addUsage(usage, llm?.usage);
+      if (llm && llm !== blind) addUsage(usage, llm?.usage);
       // Ghi đè findings của câu: xoá bản pha 1 rồi insert bản đầy đủ (không nhân bản).
       delFins.run(it.q.id);
       writeFindings(it.q, aggregate(it.q, check, it.ruleFindings, { solver: it.solver, llm, citations: it.myCitations }));
-      setAi.run(1, null, it.q.id);
+      const blindOk = Boolean(blind && !blind.status);
+      const argueOk = !it.q.expected_answer || Boolean(llm && !llm.status);
+      if (blindOk && argueOk) {
+        setAi.run(1, null, it.q.id);
+      } else {
+        const errCode = (blind?.status ? blind.error_code : llm?.error_code) || "";
+        const reason = errCode === "RATE_LIMITED" ? "gioi_han_toc_do" : "loi_ai";
+        setAi.run(0, reason, it.q.id);
+      }
     });
+    for (let idx = 0; idx < phase2Res.length; idx++) {
+      if (phase2Res[idx]?._error) {
+        const errCode = phase2Res[idx]._error?.code || "";
+        setAi.run(0, errCode === "RATE_LIMITED" ? "gioi_han_toc_do" : "loi_ai", candidates[idx].q.id);
+      }
+    }
   }
 
   const allQuestions = db.prepare("SELECT * FROM questions WHERE check_id=? ORDER BY ord").all(id);
-  const aiSkipped = allQuestions.filter((q) => !q.ai_checked).length;
+  const aiCheckedCount = allQuestions.filter((q) => Number(q.ai_checked) === 1).length;
+  const aiSkipped = allQuestions.length - aiCheckedCount;
   // Ghi log chi phí AI (T18). costUSD = 0 nếu chưa điền giá.
   const costUSD = deepCrossUsed
     ? (deepSummary?.usage_by_model?.primary?.costUSD || 0) + (deepSummary?.usage_by_model?.secondary?.costUSD || 0) + (deepSummary?.usage_by_model?.adjudicator?.costUSD || 0)
-    : (usage.inputTokens / 1e6) * cfg.priceIn + (usage.outputTokens / 1e6) * cfg.priceOut;
+    : calcLlmCost(usage, cfg);
   if (!deepCrossUsed) {
-    recordCost({ checkId: id, userId: check.user_id, model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only", ...usage, costUSD });
+    recordCost({
+      checkId: id,
+      userId: check.user_id,
+      model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only",
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedTokens: usage.cachedInputTokens || 0,
+      costUSD,
+    });
   }
   const syllabus = syllabusFor(check.subject, check.grade, check.book_series || "");
   const updQMeta = db.prepare("UPDATE questions SET cognitive_level=?, question_kind=?, chapter_no=? WHERE id=?");
@@ -565,12 +782,18 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
     return { ...q, cognitive_level: cog, question_kind: qk, chapter_no: cno };
   });
   const matrixSummary = analyzeExamMatrix(enrichedQuestions, check, syllabus);
-  db.prepare("UPDATE checks SET status='done', matrix_summary=? WHERE id=?").run(JSON.stringify(matrixSummary), id);
+  const allFinished = only_ord == null || allQuestions.every((q) => Number(q.ai_checked) === 1 || (q.ai_skip_reason && q.ai_skip_reason !== "pending"));
+  if (allFinished) {
+    db.prepare("UPDATE checks SET status='done', quota_charged=0, matrix_summary=? WHERE id=?").run(JSON.stringify(matrixSummary), id);
+  } else {
+    db.prepare("UPDATE checks SET matrix_summary=? WHERE id=?").run(JSON.stringify(matrixSummary), id);
+  }
+  const exactFindingCount = db.prepare("SELECT COUNT(*) AS n FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").get(id).n;
   onProgress?.({ stage: "Hoàn tất", progress: 100 });
   return {
     check_id: id,
-    status: "done",
-    finding_count: count,
+    status: allFinished ? "done" : check.status,
+    finding_count: exactFindingCount,
     matrix_summary: matrixSummary,
     elapsed_ms: Date.now() - started,
     phase1_ms: phase1Ms,
@@ -584,7 +807,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       ? deepSummary
       : {
         mode: deep ? "deep-single-model" : "standard",
-        checked: candidates.length,
+        checked: aiCheckedCount,
         skipped: aiSkipped,
         budget: effectiveAiBudget,
         total_questions: allQuestions.length,
@@ -594,16 +817,45 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
 
 // Route đồng bộ (giữ cho tương thích + test). FE dùng run-async để không bị timeout.
 export async function runCheck(req, res, next) {
+  let reservedForRerun = 0;
+  let userId = null;
   try {
     const b = req.body ?? {};
+    userId = reqUserId(req);
+    const check = getOwnedCheck(req.params.id, userId);
+    const isAdmin = isAdminRequest(req);
+    const force = Boolean(b.force);
+    const onlyOrd = b.only_ord ?? null;
+    if (!isAdmin && countActiveForUser(userId) >= getMaxActiveJobsPerUser()) {
+      throw err("TOO_MANY_CONCURRENT_JOBS", `Bạn đang có quá ${getMaxActiveJobsPerUser()} phiên thẩm định chạy song song. Vui lòng đợi hoàn tất.`, 429, true);
+    }
+    const needsCharge = !isAdmin && (
+      (force && (check.status === "done" || Number(check.quota_charged || 0) === 0))
+      || (!force && check.status === "failed" && Number(check.quota_charged || 0) === 0)
+    );
+    if (needsCharge) {
+      const qCount = onlyOrd != null
+        ? (db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=? AND ord=?").get(check.id, Number(onlyOrd)).c || 0)
+        : (db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=?").get(check.id).c || 0);
+      if (qCount > 0) {
+        reserveQuota(qCount, userId);
+        reservedForRerun = qCount;
+      }
+    }
     const out = await runCheckPipeline({
       id: req.params.id,
-      userId: reqUserId(req),
-      force: Boolean(b.force),
-      only_ord: b.only_ord ?? null,
+      userId,
+      force,
+      only_ord: onlyOrd,
     });
+    reservedForRerun = 0; // Đã hoàn tất -> giữ quota đã trừ
     res.json(out);
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (reservedForRerun > 0 && userId) {
+      try { releaseQuota(reservedForRerun, userId); } catch {}
+    }
+    next(e);
+  }
 }
 
 // ================= Chạy thẩm định NỀN (job + polling) =================
@@ -611,7 +863,7 @@ export async function runCheck(req, res, next) {
 // proxy/browser cắt timeout -> GV thấy lỗi dù server vẫn đang làm. Job lưu DB
 // để FE poll và để khôi phục sau restart.
 let checkQueue = [];
-let checkRunning = null;
+const activeJobWorkers = new Set();
 
 function nowISO() {
   return new Date().toISOString();
@@ -622,7 +874,9 @@ function getCheckJobRow(id) {
 }
 
 function patchCheckJob(id, fields) {
-  const keys = Object.keys(fields);
+  if (!fields || typeof fields !== "object") return;
+  const keys = Object.keys(fields).filter((k) => CHECK_JOB_PATCH_COLS.has(k));
+  if (!keys.length) return;
   db.prepare(`UPDATE check_jobs SET ${keys.map((k) => `${k}=?`).join(", ")}, updated_at=? WHERE id=?`)
     .run(...keys.map((k) => fields[k]), nowISO(), id);
 }
@@ -648,17 +902,43 @@ function publicCheckJob(row) {
 }
 
 export function createCheckJob(checkId, userId = CURRENT_USER) {
-  getOwnedCheck(checkId, userId);
+  const check = getOwnedCheck(checkId, userId);
   const existing = db.prepare(
     "SELECT * FROM check_jobs WHERE check_id=? AND status IN ('queued','processing') ORDER BY created_at DESC LIMIT 1"
   ).get(checkId);
   if (existing) return { job: publicCheckJob(existing), reused: true };
 
+  if (activeCheckRuns.has(checkId)) {
+    throw err("CHECK_ALREADY_RUNNING", "Đề này đang được thẩm định, vui lòng đợi phiên chạy hiện tại hoàn tất.", 409, true);
+  }
+  if (check.status === "done") {
+    throw err("CHECK_ALREADY_DONE", "Đề này đã hoàn tất thẩm định. Hãy dùng chức năng chạy lại nếu cần thẩm định lại.", 409, false);
+  }
+  if (countActiveForUser(userId) >= getMaxActiveJobsPerUser()) {
+    throw err("TOO_MANY_CONCURRENT_JOBS", `Bạn đang có quá ${getMaxActiveJobsPerUser()} phiên thẩm định đang chờ/chạy. Vui lòng đợi hoàn tất.`, 429, true);
+  }
+
+  // Nếu chạy lại đề trước đó đã thất bại và được hoàn quota (quota_charged = 0):
+  // bắt buộc đặt chỗ lại quota trước khi xếp hàng chạy.
   const id = randomUUID();
   const now = nowISO();
-  db.prepare(
-    "INSERT INTO check_jobs(id,check_id,user_id,status,stage,progress,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)"
-  ).run(id, checkId, userId, "queued", "Đang chờ xử lý", 0, now, now);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (Number(check.quota_charged || 0) === 0) {
+      const qCount = db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=?").get(checkId).c || 0;
+      if (qCount > 0) {
+        reserveQuota(qCount, userId);
+        db.prepare("UPDATE checks SET quota_charged=?, status='created' WHERE id=?").run(qCount, checkId);
+      }
+    }
+    db.prepare(
+      "INSERT INTO check_jobs(id,check_id,user_id,status,stage,progress,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)"
+    ).run(id, checkId, userId, "queued", "Đang chờ xử lý", 0, now, now);
+    db.exec("COMMIT");
+  } catch (txErr) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw txErr;
+  }
   checkQueue.push(id);
   scheduleCheckJobs();
   return { job: publicCheckJob(getCheckJobRow(id)), reused: false };
@@ -672,18 +952,39 @@ export function getCheckJob(jobId, userId = null) {
 }
 
 function scheduleCheckJobs() {
-  if (checkRunning) return checkRunning;
-  checkRunning = (async () => {
-    while (checkQueue.length) {
-      const id = checkQueue.shift();
+  const limit = getCheckJobConcurrency();
+  while (checkQueue.length > 0 && activeJobWorkers.size < limit) {
+    const id = checkQueue.shift();
+    let p;
+    p = (async () => {
       try {
         await runCheckJob(id);
       } catch (e) {
         console.error("[check-job] lỗi ngoài dự kiến:", e?.message || e);
       }
-    }
-  })().finally(() => { checkRunning = null; });
-  return checkRunning;
+    })().finally(() => {
+      activeJobWorkers.delete(p);
+      if (checkQueue.length > 0) scheduleCheckJobs();
+    });
+    activeJobWorkers.add(p);
+  }
+}
+
+export async function waitForActiveCheckJobs(timeoutMs = 5000) {
+  const pending = [...activePipelinePromises, ...activeJobWorkers];
+  if (!pending.length) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function runCheckJob(id) {
@@ -707,10 +1008,12 @@ async function runCheckJob(id) {
       message_vi: e?.message || "Không chạy được thẩm định đề.",
       finished_at: nowISO(),
     });
-    db.prepare("UPDATE checks SET status='failed' WHERE id=? AND status!='done'").run(row.check_id);
-    // Không để GV mất quota vì lỗi hệ thống: hoàn đúng số câu đã trừ khi tạo đề.
-    const refunded = refundQuota(row.check_id);
-    if (refunded) console.error(`[check-job] hoàn ${refunded} câu quota cho check ${row.check_id}`);
+    // Không bao giờ hoàn quota khi trùng phiên đang chạy hoặc đề đã hoàn tất 'done'.
+    if (e?.code !== "CHECK_ALREADY_RUNNING") {
+      db.prepare("UPDATE checks SET status='failed' WHERE id=? AND status!='done'").run(row.check_id);
+      const refunded = refundQuota(row.check_id);
+      if (refunded) console.error(`[check-job] hoàn ${refunded} câu quota cho check ${row.check_id}`);
+    }
     console.error(`[check-job] ${id} thất bại: ${e?.code || ""} ${e?.message || e}`);
   }
 }
@@ -756,7 +1059,7 @@ export function getResults(req, res, next) {
     for (const f of findings) byQ.get(f.question_id)?.findings.push(f);
     // T17: trích dẫn SGK theo từng câu (màn C hiển thị nguồn cho từng câu).
     for (const c of db.prepare(
-      "SELECT question_id, ord, textbook_id, title, chapter, page, page_source, score, content, text_source FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) ORDER BY ord, score DESC"
+      "SELECT id, question_id, ord, textbook_id, title, chapter, page, page_source, score, content, text_source FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) ORDER BY ord, score DESC"
     ).all(id)) {
       byQ.get(c.question_id)?.citations.push(c);
     }
@@ -823,7 +1126,17 @@ export function getReport(req, res, next) {
     const confirmed = findings.filter((f) => f.status === "confirmed");
     const pending = findings.filter((f) => f.status === "pending");
     const needsExpert = findings.filter((f) => f.status === "needs_expert");
-    const okQ = db.prepare("SELECT COUNT(*) AS c FROM questions WHERE check_id=? AND id NOT IN (SELECT question_id FROM findings WHERE severity NOT IN ('ok', 'info') AND category != 'khong_kem_dap_an')").get(id).c;
+    const okQ = db.prepare(
+      `SELECT COUNT(*) AS c FROM questions
+       WHERE check_id=?
+         AND id NOT IN (
+           SELECT f.question_id FROM findings f
+           JOIN questions q2 ON q2.id=f.question_id
+           WHERE q2.check_id=?
+             AND f.severity NOT IN ('ok', 'info')
+             AND COALESCE(f.category, '') != 'khong_kem_dap_an'
+         )`
+    ).get(id, id).c;
     // Đếm theo MỨC ĐỘ để bảng tổng khớp màu thẻ cảnh báo (không theo trạng thái duyệt)
     const sev = db.prepare("SELECT severity, COUNT(*) AS c FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) GROUP BY severity").all(id);
     const severity_counts = { blocker: 0, review: 0, warning: 0, hint: 0, info: 0 };
@@ -831,7 +1144,7 @@ export function getReport(req, res, next) {
     const cfg = llmConfig();
     // T17: trích dẫn SGK theo câu + thống kê RAG (bao nhiêu câu có/không có nguồn).
     const citations = db.prepare(
-      "SELECT question_id, ord, textbook_id, title, chapter, page, page_source, score, content, text_source FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) ORDER BY ord, score DESC"
+      "SELECT id, question_id, ord, textbook_id, title, chapter, page, page_source, score, content, text_source FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?) ORDER BY ord, score DESC"
     ).all(id);
     const citedQids = new Set(citations.map((c) => c.question_id));
     // Lý do bỏ qua AI theo mã (hang_dieu_ke... -> số câu) để báo cáo nói rõ.
@@ -842,7 +1155,7 @@ export function getReport(req, res, next) {
       skipReasons[k] = (skipReasons[k] || 0) + 1;
     }
     const crossRows = db.prepare(
-      "SELECT verdict, severity, adjudicator_verdict FROM ai_cross_checks WHERE check_id=?"
+      "SELECT primary_model, secondary_model, verdict, severity, adjudicator_verdict FROM ai_cross_checks WHERE check_id=?"
     ).all(id);
     const crossCoverage = {
       checked: crossRows.length,
@@ -852,6 +1165,9 @@ export function getReport(req, res, next) {
       model_errors: crossRows.filter((r) => r.verdict === "model_error").length,
       adjudicated: crossRows.filter((r) => r.adjudicator_verdict).length,
     };
+    const reportModel = crossRows.length > 0 && (crossRows[0].primary_model || crossRows[0].secondary_model)
+      ? `${crossRows[0].primary_model || "model-1"} + ${crossRows[0].secondary_model || "model-2"}`
+      : (cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only");
     let matrixSummary = null;
     if (check.matrix_summary) {
       try { matrixSummary = JSON.parse(check.matrix_summary); } catch { matrixSummary = null; }
@@ -880,7 +1196,7 @@ export function getReport(req, res, next) {
         cross_check: crossCoverage,
       },
       scope_note: scopeNote(check),
-      model: cfg.hasKey ? `${cfg.provider}/${cfg.model}` : "rules-only",
+      model: reportModel,
       generated_at: new Date().toISOString(),
     });
   } catch (e) { next(e); }
@@ -890,13 +1206,24 @@ export function removeCheck(req, res, next) {
   try {
     const userId = reqUserId(req);
     getOwnedCheck(req.params.id, userId); // chặn xóa đề của người khác
-    db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
-    db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(req.params.id);
-    db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
-    db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
-    db.prepare("DELETE FROM check_jobs WHERE check_id=?").run(req.params.id);
-    db.prepare("DELETE FROM questions WHERE check_id=?").run(req.params.id);
-    db.prepare("DELETE FROM checks WHERE id=?").run(req.params.id);
+    const runningJob = db.prepare("SELECT 1 FROM check_jobs WHERE check_id=? AND status IN ('queued','processing') LIMIT 1").get(req.params.id);
+    if (activeCheckRuns.has(req.params.id) || runningJob) {
+      throw err("CHECK_ALREADY_RUNNING", "Không thể xóa đề đang được thẩm định. Vui lòng đợi hoàn tất.", 409, true);
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("DELETE FROM citations WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
+      db.prepare("DELETE FROM ai_cross_checks WHERE check_id=?").run(req.params.id);
+      db.prepare("DELETE FROM findings WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
+      db.prepare("DELETE FROM decisions_log WHERE question_id IN (SELECT id FROM questions WHERE check_id=?)").run(req.params.id);
+      db.prepare("DELETE FROM check_jobs WHERE check_id=?").run(req.params.id);
+      db.prepare("DELETE FROM questions WHERE check_id=?").run(req.params.id);
+      db.prepare("DELETE FROM checks WHERE id=?").run(req.params.id);
+      db.exec("COMMIT");
+    } catch (txErr) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw txErr;
+    }
     res.json({ ok: true });
   } catch (e) { next(e); }
 }
@@ -909,6 +1236,25 @@ export function getMe(req, res, next) {
         user: null,
         authenticated: false,
         auth_required: true,
+      });
+    }
+    if (req?.user?.id === "admin-key" && req?.user?.role === "admin") {
+      return res.json({
+        authenticated: true,
+        auth_required: authRequired(),
+        user: {
+          id: "admin-key",
+          email: null,
+          display_name: "Admin API",
+          role: "admin",
+          plan: "premium",
+          monthly_quota: 999999,
+          used_this_month: 0,
+          quota_left: null,
+          unlimited: true,
+          byod_count: 0,
+        },
+        ai_cost: totalCost(null),
       });
     }
     const userId = reqUserId(req);
@@ -940,7 +1286,8 @@ export function getMe(req, res, next) {
 
 function guessGroup(subject = "") {
   const s = subject.toLowerCase();
-  if (/toán|toan|lý|ly|hóa|hoa|vật lý|vat ly/.test(s)) return "T";
+  if (/địa\s*l[ýí]|dia\s*l[yi]/.test(s)) return "H";
+  if (/toán|toan|vật\s*l[ýí]|vat\s*l[yi]|hóa|hoa/.test(s)) return "T";
   if (/anh|tiếng anh|tieng anh|tin học|tin hoc/.test(s)) return "N";
   return "H";
 }

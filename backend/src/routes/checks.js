@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../db/db.js";
 import { detectQuestionKind, parseExamText } from "../modules/parser/parser.js";
-import { parseExamWithAI } from "../modules/parser/aiParser.js";
+import { parseExamWithAI, needsAiStructureParse } from "../modules/parser/aiParser.js";
 import { parseAnswerTable } from "../modules/validator/rules/format.js";
 import { runRules, CATEGORY_TITLES } from "../modules/rules/rules.js";
 import { aggregate } from "../modules/aggregator/aggregator.js";
@@ -277,7 +277,8 @@ export async function createCheckWithAI(req, res, next) {
       req._preReservedSettled = false;
 
       const cfg = llmConfig();
-      if (cfg.hasKey) {
+      const parseGate = needsAiStructureParse(b.exam_text, roughParsed);
+      if (cfg.hasKey && parseGate.needed) {
         const aiQuestions = await parseExamWithAI(b.exam_text, {
           subject: b.subject || "",
           questionFormat: b.question_format || "auto",
@@ -447,13 +448,14 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
   // T18 + adapter: đếm usage THẬT (input/output tokens + số lượt gọi + độ trễ).
   const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
 
-  // ---- T17: RAG trong pipeline, 1 lượt cho cả đề ----
+  // ---- T17 + PHA 1 chạy SONG SONG: RAG retrieveMany ∥ rules + solver Python ----
   // Fail-soft: lỗi RAG KHÔNG được làm hỏng cả đợt — thiếu sách/timeout/embedding
   // hỏng thì câu đó chỉ không có trích dẫn, các rule/solver vẫn chạy như cũ.
   let ragOn = ragConfig().inPipeline;
   let ragTruncated = false;
   const citationsByQ = new Map();
-  if (ragOn && questions.length) {
+  const ragPromise = (async () => {
+    if (!ragOn || !questions.length) return;
     try {
       if (!hasAnyTextbook(check.user_id)) {
         ragOn = false;
@@ -463,8 +465,6 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
         const ragTimer = setTimeout(() => ragAbort.abort(), ragConfig().timeoutMs);
         let res;
         try {
-          // Abort thật sự cuộc gọi embedding/HTTP, không chỉ bỏ Promise.race
-          // (nếu không, request Gemini vẫn chạy nền và tiếp tục tốn quota).
           res = await retrieveMany({
             items, subject: check.subject, grade: check.grade, bookSeries: check.book_series,
             userId: check.user_id,
@@ -474,8 +474,6 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
           clearTimeout(ragTimer);
         }
         for (const [k, v] of res) {
-          // `truncated` = kho SGK lớn hơn giới hạn quét, KHÔNG phải "không có nguồn".
-          // Phải báo ra thay vì im lặng để GV không tưởng đã đối chiếu hết.
           if (v?.truncated) ragTruncated = true;
           if (v?.status === "found" && v.citations?.length) citationsByQ.set(k, v.citations);
         }
@@ -492,10 +490,9 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       ragOn = false;
       console.error("[rag] bỏ qua RAG trong pipeline:", e?.code || e?.message || e);
     }
-  }
+  })();
 
-  // ================= PHA 1: rules + solver (nhanh, chạy cho MỌI câu) =================
-  // Solver nhóm T spawn tiến trình Python nên cũng phải giới hạn số luồng.
+  // ================= PHA 1: rules + solver (chạy song song cùng RAG) =================
   const phase1Items = questions.map((q) => {
     const ruleFindings = runRules(q, check, allQs);
     return {
@@ -503,7 +500,7 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       ruleFindings,
       missingAnswer: ruleFindings.some((f) => f.category === "thieu_dap_an"),
       noAnswer: ruleFindings.some((f) => f.category === "khong_kem_dap_an"),
-      myCitations: citationsByQ.get(q.id) || null,
+      myCitations: null,
       isInsufficient: ruleFindings.some((f) => f.category === "noi_dung_chua_du" || f.category === "khong_phai_cau_hoi"),
       solver: null,
       solverNote: null,
@@ -540,7 +537,8 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       }
     }
   }
-  await mapLimit(
+
+  const solverPromise = mapLimit(
     phase1Items.filter((it) => !it.isInsufficient && check.group_kind === "T"),
     solverConc,
     async (it) => {
@@ -551,6 +549,10 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
       }
     }
   );
+  await Promise.all([ragPromise, solverPromise]);
+  for (const it of phase1Items) {
+    it.myCitations = citationsByQ.get(it.q.id) || null;
+  }
   // Ghi kết quả pha 1 vào DB TRƯỚC khi gọi AI: nếu pha 2 lỗi/timeout thì câu nào
   // đã có kết luận vẫn còn, thay vì mất trắng cả đợt.
   for (const it of phase1Items) {
@@ -587,13 +589,6 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
     }
     if (primaryProvider && secondaryProvider) {
       deepCrossUsed = true;
-      for (const it of phase1Items) {
-        if (it.isInsufficient) setAi.run(0, "khong_du_du_lieu", it.q.id);
-      }
-      const eligible = phase1Items.filter((it) => !it.isInsufficient);
-      const selected = eligible.slice(0, effectiveAiBudget);
-      const citationsMap = new Map(selected.map((it) => [it.q.id, it.myCitations]));
-      const codeMap = new Map(selected.map((it) => [it.q.id, it.solver]));
       const skipFindingQids = new Set(phase1Items
         .filter((it) => {
           if (it.ruleFindings.some((f) => f.category === "dap_an_sai" && f.severity === "blocker")) return true;
@@ -604,6 +599,20 @@ async function runCheckPipelineLocked({ id, userId = CURRENT_USER, force = false
           return false;
         })
         .map((it) => it.q.id));
+      const skipSolverProven = process.env.DEEP_SKIP_SOLVER_PROVEN === "1";
+      const solverProvenNoCites = skipSolverProven
+        ? new Set(phase1Items
+          .filter((it) => !it.isInsufficient && skipFindingQids.has(it.q.id) && !(Array.isArray(it.myCitations) && it.myCitations.length > 0))
+          .map((it) => it.q.id))
+        : new Set();
+      for (const it of phase1Items) {
+        if (it.isInsufficient) setAi.run(0, "khong_du_du_lieu", it.q.id);
+        else if (solverProvenNoCites.has(it.q.id)) setAi.run(0, "khong_can_ai", it.q.id);
+      }
+      const eligible = phase1Items.filter((it) => !it.isInsufficient && !solverProvenNoCites.has(it.q.id));
+      const selected = eligible.slice(0, effectiveAiBudget);
+      const citationsMap = new Map(selected.map((it) => [it.q.id, it.myCitations]));
+      const codeMap = new Map(selected.map((it) => [it.q.id, it.solver]));
       const sgkVerifyUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, latencyMs: 0, calls: 0 };
       const verifySgkOnMatch = (!adjudicatorProvider && cfg.hasKey)
         ? async ({ question, primary, citations }) => {

@@ -8,7 +8,7 @@ export function questionTextOf(q = {}) {
 
 export function referencesBlock(citations = []) {
   if (!citations?.length) return "";
-  return `<references>\n${formatCitations(citations)}\n(Chỉ sử dụng và dẫn đúng các [Nguồn N] trên; tuyệt đối không bịa nguồn ngoài danh sách.)</references>`;
+  return `<references>\n${formatCitations(citations)}\n(Chỉ sử dụng và dẫn đúng các [Nguồn N] trên; KHÔNG được bịa nguồn ngoài danh sách.)</references>`;
 }
 
 // refProvider(questionText, question) -> citations[]; used thu lại để trả về response.
